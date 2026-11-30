@@ -13,6 +13,9 @@ after deployment; see [enter AI model prices after deployment](runbooks/operatio
 
 ## Conventions
 
+`SLA_SWEEP_INTERVAL_SECONDS` controls the breach worker interval. It is read by the server at
+startup and accepts 1 through 86,400 seconds; unset or invalid values default to 15 seconds.
+
 - **Required** means the application **exits with an error** if the variable is
   missing. The only exception is the `test` environment, where
   `APP_AI_KEY_ENCRYPTION_KEY` may be omitted.

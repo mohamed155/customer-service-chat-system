@@ -494,6 +494,7 @@
     }
   },
   "notifications": {
+    "slaBreached": "SLA breached",
     "label": "Notifications",
     "empty": {
       "title": "No notifications",

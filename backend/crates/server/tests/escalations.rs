@@ -66,7 +66,12 @@ fn app_state(pool: sqlx::PgPool) -> AppState {
     AppState {
         config: Arc::new(test_config()),
         db: pool.clone(),
-        cache: Arc::new(cache::Cache::new("redis://127.0.0.1:6379").unwrap()),
+        cache: Arc::new(
+            cache::Cache::new(
+                &std::env::var("REDIS_URL").unwrap_or_else(|_| "redis://127.0.0.1:6379".into()),
+            )
+            .unwrap(),
+        ),
         health_checks: vec![],
         escalations,
         ai: ai::AiService::from_config(pool.clone(), &test_config()).unwrap(),
@@ -2713,7 +2718,7 @@ async fn capacity_increase_and_freed_load_drain_queue_in_order_without_loss() {
         serde_json::json!({
             "tenantId": tenant,
             "conversationId": initial_conversation,
-            "prevStatus": "open",
+            "oldStatus": "open",
             "newStatus": "resolved"
         }),
     )
@@ -2894,4 +2899,658 @@ async fn concurrent_escalations_respect_each_agent_capacity_and_preserve_queue_t
         i64::try_from(created_ids.len()).unwrap(),
         counts.0 + counts.1
     );
+}
+
+#[tokio::test]
+#[serial_test::serial(escalations_db)]
+async fn sla_settings_validate_permissions_audit_and_snapshot_deadlines() {
+    let Some(pool) = get_pool().await else { return };
+    setup(&pool).await;
+    let seed = db::testing::seed_pool();
+    let tenant = seed_tenant(&seed, "SLA").await;
+    let other = seed_tenant(&seed, "Other SLA").await;
+    let admin = seed_admin(&seed, tenant, "sla-admin@example.test").await;
+    let agent = seed_member(&seed, tenant, "sla-agent@example.test", "agent").await;
+    let state = app_state(pool.clone());
+    let settings = serde_json::json!({"first_response_target_seconds": 60, "resolution_target_seconds": 120, "pause_while_waiting_on_customer": true});
+    assert_eq!(
+        send_get(&state, agent.user_id, tenant, "/api/v1/tenant/sla")
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        send_put(
+            &state,
+            agent.user_id,
+            tenant,
+            "/api/v1/tenant/sla",
+            &settings
+        )
+        .await
+        .status(),
+        StatusCode::FORBIDDEN
+    );
+    for target in ["first_response_target_seconds", "resolution_target_seconds"] {
+        for invalid in [0, 59, 2_592_001] {
+            let mut bad = settings.clone();
+            bad[target] = invalid.into();
+            assert_eq!(
+                send_put(&state, admin.user_id, tenant, "/api/v1/tenant/sla", &bad)
+                    .await
+                    .status(),
+                StatusCode::UNPROCESSABLE_ENTITY
+            );
+        }
+    }
+    assert_eq!(
+        send_put(
+            &state,
+            admin.user_id,
+            tenant,
+            "/api/v1/tenant/sla",
+            &settings
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    assert_ne!(
+        send_get(&state, admin.user_id, other, "/api/v1/tenant/sla")
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    let customer = seed_customer(&seed, tenant, "SLA customer", None, None).await;
+    let conv = seed_conversation(&seed, tenant, customer, "widget", "open", None).await;
+    assert_eq!(
+        send_post(
+            &state,
+            admin.user_id,
+            tenant,
+            &format!("/api/v1/tenant/conversations/{conv}/escalate"),
+            &serde_json::json!({"reason":"help"})
+        )
+        .await
+        .status(),
+        StatusCode::CREATED
+    );
+    let row: (chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>, bool) = sqlx::query_as("SELECT escalated_at, first_response_due_at, resolution_due_at, sla_pause_enabled FROM escalations WHERE tenant_id=$1 AND conversation_id=$2").bind(tenant).bind(conv).fetch_one(&seed).await.unwrap();
+    assert_eq!((row.1 - row.0).num_seconds(), 60);
+    assert_eq!((row.2 - row.0).num_seconds(), 120);
+    assert!(row.3);
+    let off = serde_json::json!({"first_response_target_seconds":null,"resolution_target_seconds":null,"pause_while_waiting_on_customer":false});
+    assert_eq!(
+        send_put(&state, admin.user_id, tenant, "/api/v1/tenant/sla", &off)
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    let unchanged: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(
+        "SELECT first_response_due_at FROM escalations WHERE tenant_id=$1 AND conversation_id=$2",
+    )
+    .bind(tenant)
+    .bind(conv)
+    .fetch_one(&seed)
+    .await
+    .unwrap();
+    assert_eq!(unchanged, row.1);
+    seed_availability(&pool, tenant, agent.membership_id, "available").await;
+    let _presence = connect_presence(&state, agent.user_id, tenant).await;
+    let off_conv = seed_conversation(&seed, tenant, customer, "web_chat", "open", None).await;
+    let response = send_post(
+        &state,
+        admin.user_id,
+        tenant,
+        &format!("/api/v1/tenant/conversations/{off_conv}/escalate"),
+        &serde_json::json!({"reason":"off"}),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    assert_eq!(body_json(response).await["status"], "assigned");
+    let off_due: (Option<chrono::DateTime<chrono::Utc>>, Option<chrono::DateTime<chrono::Utc>>) = sqlx::query_as("SELECT first_response_due_at,resolution_due_at FROM escalations WHERE tenant_id=$1 AND conversation_id=$2").bind(tenant).bind(off_conv).fetch_one(&seed).await.unwrap();
+    assert_eq!(off_due, (None, None));
+    let changed = serde_json::json!({"first_response_target_seconds":120,"resolution_target_seconds":240,"pause_while_waiting_on_customer":false});
+    assert_eq!(
+        send_put(
+            &state,
+            admin.user_id,
+            tenant,
+            "/api/v1/tenant/sla",
+            &changed
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    let next = seed_conversation(&seed, tenant, customer, "web_chat", "open", None).await;
+    assert_eq!(
+        send_post(
+            &state,
+            admin.user_id,
+            tenant,
+            &format!("/api/v1/tenant/conversations/{next}/escalate"),
+            &serde_json::json!({"reason":"changed"})
+        )
+        .await
+        .status(),
+        StatusCode::CREATED
+    );
+    let next_due: (chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>) = sqlx::query_as("SELECT escalated_at, first_response_due_at, resolution_due_at FROM escalations WHERE tenant_id=$1 AND conversation_id=$2").bind(tenant).bind(next).fetch_one(&seed).await.unwrap();
+    assert_eq!((next_due.1 - next_due.0).num_seconds(), 120);
+    assert_eq!((next_due.2 - next_due.0).num_seconds(), 240);
+    let audit: Vec<serde_json::Value> = sqlx::query_scalar(
+        "SELECT details FROM audit_logs WHERE tenant_id=$1 AND action='sla.settings_changed'",
+    )
+    .bind(tenant)
+    .fetch_all(&seed)
+    .await
+    .unwrap();
+    assert_eq!(audit.len(), 3);
+    assert!(!format!("{audit:?}").contains("SLA customer"));
+}
+
+#[tokio::test]
+#[serial_test::serial(escalations_db)]
+async fn sla_replies_and_resolution_clear_their_deadlines() {
+    let Some(pool) = get_pool().await else { return };
+    setup(&pool).await;
+    let seed = db::testing::seed_pool();
+    let tenant = seed_tenant(&seed, "reply SLA").await;
+    let admin = seed_admin(&seed, tenant, "sla-reply@example.test").await;
+    let customer = seed_customer(&seed, tenant, "customer", None, None).await;
+    let conv = seed_conversation(&seed, tenant, customer, "web_chat", "open", None).await;
+    let state = app_state(pool.clone());
+    let settings = serde_json::json!({"first_response_target_seconds":60,"resolution_target_seconds":120,"pause_while_waiting_on_customer":false});
+    assert_eq!(
+        send_put(
+            &state,
+            admin.user_id,
+            tenant,
+            "/api/v1/tenant/sla",
+            &settings
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        send_post(
+            &state,
+            admin.user_id,
+            tenant,
+            &format!("/api/v1/tenant/conversations/{conv}/escalate"),
+            &serde_json::json!({"reason":"help"})
+        )
+        .await
+        .status(),
+        StatusCode::CREATED
+    );
+    for kind in ["note", "reply"] {
+        assert_eq!(
+            send_post(
+                &state,
+                admin.user_id,
+                tenant,
+                &format!("/api/v1/tenant/conversations/{conv}/messages"),
+                &serde_json::json!({"kind":kind,"body":"hello"})
+            )
+            .await
+            .status(),
+            StatusCode::OK
+        );
+        process_outbox(&state).await;
+        let row: (Option<chrono::DateTime<chrono::Utc>>, Option<chrono::DateTime<chrono::Utc>>) = sqlx::query_as("SELECT first_response_due_at, first_response_met_at FROM escalations WHERE tenant_id=$1 AND conversation_id=$2").bind(tenant).bind(conv).fetch_one(&seed).await.unwrap();
+        assert_eq!(row.0.is_none(), kind == "reply");
+        assert_eq!(row.1.is_some(), kind == "reply");
+    }
+    let response = send(
+        &state,
+        json_patch(
+            &format!("/api/v1/tenant/conversations/{conv}"),
+            admin.user_id,
+            tenant,
+            serde_json::json!({"status":"resolved"}),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    process_outbox(&state).await;
+    let due: Option<chrono::DateTime<chrono::Utc>> = sqlx::query_scalar(
+        "SELECT resolution_due_at FROM escalations WHERE tenant_id=$1 AND conversation_id=$2",
+    )
+    .bind(tenant)
+    .bind(conv)
+    .fetch_one(&seed)
+    .await
+    .unwrap();
+    assert!(due.is_none());
+}
+
+#[tokio::test]
+#[serial_test::serial(escalations_db)]
+async fn sla_sweeper_is_idempotent_across_concurrent_runs_and_restart() {
+    let Some(pool) = get_pool().await else { return };
+    setup(&pool).await;
+    let seed = db::testing::seed_pool();
+    let tenant = seed_tenant(&seed, "sweep SLA").await;
+    let manager = seed_admin(&seed, tenant, "sla-manager@example.test").await;
+    let agent = seed_member(&seed, tenant, "sla-assignee@example.test", "agent").await;
+    let viewer = seed_member(&seed, tenant, "sla-viewer@example.test", "viewer").await;
+    let other = seed_tenant(&seed, "other SLA").await;
+    let other_admin = seed_admin(&seed, other, "sla-other@example.test").await;
+    let customer = seed_customer(&seed, tenant, "customer", None, None).await;
+    let conv = seed_conversation(&seed, tenant, customer, "web_chat", "open", None).await;
+    let escalation: Uuid = sqlx::query_scalar("INSERT INTO escalations (tenant_id, conversation_id, reason, status, assigned_membership_id, routing_reason, assigned_at, first_response_due_at, resolution_due_at) VALUES ($1,$2,'help','assigned',$3,'manual_claim',now(),now()-interval '1 minute',now()-interval '1 minute') RETURNING id").bind(tenant).bind(conv).bind(agent.membership_id).fetch_one(&seed).await.unwrap();
+    let (a, b) = tokio::join!(
+        escalations::sla_sweeper::sweep(&pool),
+        escalations::sla_sweeper::sweep(&pool)
+    );
+    a.unwrap();
+    b.unwrap();
+    escalations::sla_sweeper::sweep(&pool).await.unwrap();
+    // A replay with stale deadline markers models recovery from duplicated work. The unique
+    // breach record must still prevent another event and notification request.
+    sqlx::query("UPDATE escalations SET first_response_breached_at = NULL, resolution_breached_at = NULL WHERE tenant_id = $1 AND id = $2")
+        .bind(tenant).bind(escalation).execute(&seed).await.unwrap();
+    escalations::sla_sweeper::sweep(&pool).await.unwrap();
+    let rows: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM sla_breaches WHERE tenant_id=$1 AND escalation_id=$2",
+    )
+    .bind(tenant)
+    .bind(escalation)
+    .fetch_one(&seed)
+    .await
+    .unwrap();
+    assert_eq!(rows, 2);
+    let events: i64 = sqlx::query_scalar("SELECT count(*) FROM outbox_events WHERE tenant_id=$1 AND event_type='sla.breached' AND aggregate_id=$2").bind(tenant.to_string()).bind(escalation.to_string()).fetch_one(&seed).await.unwrap();
+    assert_eq!(events, 2);
+    let state = app_state(pool.clone());
+    while notifications::worker::process_notification_outbox_once(&pool, &state.escalations)
+        .await
+        .unwrap()
+    {}
+    let recipients: Vec<Uuid> = sqlx::query_scalar("SELECT recipient_membership_id FROM notifications WHERE tenant_id=$1 AND kind='sla.breached' ORDER BY recipient_membership_id").bind(tenant).fetch_all(&seed).await.unwrap();
+    assert_eq!(recipients.len(), 4);
+    assert_eq!(
+        recipients
+            .iter()
+            .filter(|id| **id == manager.membership_id)
+            .count(),
+        2
+    );
+    assert_eq!(
+        recipients
+            .iter()
+            .filter(|id| **id == agent.membership_id)
+            .count(),
+        2
+    );
+    assert!(!recipients.contains(&viewer.membership_id));
+    assert!(!recipients.contains(&other_admin.membership_id));
+    let queued_conv = seed_conversation(&seed, tenant, customer, "web_chat", "open", None).await;
+    let queued: Uuid = sqlx::query_scalar("INSERT INTO escalations (tenant_id, conversation_id, reason, status, resolution_due_at) VALUES ($1,$2,'help','queued',now()-interval '1 minute') RETURNING id").bind(tenant).bind(queued_conv).fetch_one(&seed).await.unwrap();
+    escalations::sla_sweeper::sweep(&pool).await.unwrap();
+    while notifications::worker::process_notification_outbox_once(&pool, &state.escalations)
+        .await
+        .unwrap()
+    {}
+    let queued_recipients: Vec<Uuid> = sqlx::query_scalar("SELECT recipient_membership_id FROM notifications WHERE tenant_id=$1 AND subject_id=$2 AND kind='sla.breached'").bind(tenant).bind(queued).fetch_all(&seed).await.unwrap();
+    assert_eq!(queued_recipients, vec![manager.membership_id]);
+}
+
+#[tokio::test]
+#[serial_test::serial(escalations_db)]
+async fn sla_pause_extends_deadlines_and_suppresses_sweeps() {
+    let Some(pool) = get_pool().await else { return };
+    setup(&pool).await;
+    let seed = db::testing::seed_pool();
+    let tenant = seed_tenant(&seed, "pause SLA").await;
+    let admin = seed_admin(&seed, tenant, "sla-pause@example.test").await;
+    let customer = seed_customer(&seed, tenant, "customer", None, None).await;
+    let conv = seed_conversation(&seed, tenant, customer, "web_chat", "open", None).await;
+    let state = app_state(pool.clone());
+    let settings = serde_json::json!({"first_response_target_seconds":60,"resolution_target_seconds":120,"pause_while_waiting_on_customer":true});
+    assert_eq!(
+        send_put(
+            &state,
+            admin.user_id,
+            tenant,
+            "/api/v1/tenant/sla",
+            &settings
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        send_post(
+            &state,
+            admin.user_id,
+            tenant,
+            &format!("/api/v1/tenant/conversations/{conv}/escalate"),
+            &serde_json::json!({"reason":"help"})
+        )
+        .await
+        .status(),
+        StatusCode::CREATED
+    );
+    let deadline: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(
+        "SELECT first_response_due_at FROM escalations WHERE tenant_id=$1 AND conversation_id=$2",
+    )
+    .bind(tenant)
+    .bind(conv)
+    .fetch_one(&seed)
+    .await
+    .unwrap();
+    assert_eq!(
+        send(
+            &state,
+            json_patch(
+                &format!("/api/v1/tenant/conversations/{conv}"),
+                admin.user_id,
+                tenant,
+                serde_json::json!({"status":"pending"})
+            )
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    process_outbox(&state).await;
+    let paused: bool = sqlx::query_scalar("SELECT sla_paused_at IS NOT NULL FROM escalations WHERE tenant_id=$1 AND conversation_id=$2").bind(tenant).bind(conv).fetch_one(&seed).await.unwrap();
+    assert!(paused);
+    sqlx::query("UPDATE escalations SET sla_paused_at = sla_paused_at - interval '90 seconds', first_response_due_at = now() - interval '1 second' WHERE tenant_id=$1 AND conversation_id=$2").bind(tenant).bind(conv).execute(&seed).await.unwrap();
+    assert_eq!(escalations::sla_sweeper::sweep(&pool).await.unwrap(), 0);
+    assert_eq!(
+        send(
+            &state,
+            json_patch(
+                &format!("/api/v1/tenant/conversations/{conv}"),
+                admin.user_id,
+                tenant,
+                serde_json::json!({"status":"open"})
+            )
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    process_outbox(&state).await;
+    let after: (Option<chrono::DateTime<chrono::Utc>>, chrono::DateTime<chrono::Utc>) = sqlx::query_as("SELECT sla_paused_at, first_response_due_at FROM escalations WHERE tenant_id=$1 AND conversation_id=$2").bind(tenant).bind(conv).fetch_one(&seed).await.unwrap();
+    assert!(after.0.is_none());
+    assert!(after.1 > deadline);
+    assert_eq!(escalations::sla_sweeper::sweep(&pool).await.unwrap(), 0);
+    let without_pause = serde_json::json!({"first_response_target_seconds":60,"resolution_target_seconds":null,"pause_while_waiting_on_customer":false});
+    assert_eq!(
+        send_put(
+            &state,
+            admin.user_id,
+            tenant,
+            "/api/v1/tenant/sla",
+            &without_pause
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    let second = seed_conversation(&seed, tenant, customer, "web_chat", "open", None).await;
+    assert_eq!(
+        send_post(
+            &state,
+            admin.user_id,
+            tenant,
+            &format!("/api/v1/tenant/conversations/{second}/escalate"),
+            &serde_json::json!({"reason":"without pause"})
+        )
+        .await
+        .status(),
+        StatusCode::CREATED
+    );
+    let before: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(
+        "SELECT first_response_due_at FROM escalations WHERE tenant_id=$1 AND conversation_id=$2",
+    )
+    .bind(tenant)
+    .bind(second)
+    .fetch_one(&seed)
+    .await
+    .unwrap();
+    assert_eq!(
+        send(
+            &state,
+            json_patch(
+                &format!("/api/v1/tenant/conversations/{second}"),
+                admin.user_id,
+                tenant,
+                serde_json::json!({"status":"pending"})
+            )
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    process_outbox(&state).await;
+    let unchanged: (Option<chrono::DateTime<chrono::Utc>>, chrono::DateTime<chrono::Utc>) = sqlx::query_as("SELECT sla_paused_at,first_response_due_at FROM escalations WHERE tenant_id=$1 AND conversation_id=$2").bind(tenant).bind(second).fetch_one(&seed).await.unwrap();
+    assert_eq!(unchanged, (None, before));
+    sqlx::query("UPDATE escalations SET first_response_due_at=now()-interval '1 second' WHERE tenant_id=$1 AND conversation_id=$2").bind(tenant).bind(conv).execute(&seed).await.unwrap();
+    assert_eq!(escalations::sla_sweeper::sweep(&pool).await.unwrap(), 1);
+}
+
+#[tokio::test]
+#[serial_test::serial(escalations_db)]
+async fn sla_late_reply_records_a_breach_before_clearing_deadline() {
+    let Some(pool) = get_pool().await else { return };
+    setup(&pool).await;
+    let seed = db::testing::seed_pool();
+    let tenant = seed_tenant(&seed, "late reply SLA").await;
+    let admin = seed_admin(&seed, tenant, "sla-late@example.test").await;
+    let customer = seed_customer(&seed, tenant, "customer", None, None).await;
+    let conv = seed_conversation(&seed, tenant, customer, "web_chat", "open", None).await;
+    let state = app_state(pool.clone());
+    assert_eq!(
+        send_post(
+            &state,
+            admin.user_id,
+            tenant,
+            &format!("/api/v1/tenant/conversations/{conv}/escalate"),
+            &serde_json::json!({"reason":"help"})
+        )
+        .await
+        .status(),
+        StatusCode::CREATED
+    );
+    sqlx::query("UPDATE escalations SET first_response_due_at=now()-interval '1 second' WHERE tenant_id=$1 AND conversation_id=$2").bind(tenant).bind(conv).execute(&seed).await.unwrap();
+    assert_eq!(
+        send_post(
+            &state,
+            admin.user_id,
+            tenant,
+            &format!("/api/v1/tenant/conversations/{conv}/messages"),
+            &serde_json::json!({"kind":"reply","body":"late"})
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    process_outbox(&state).await;
+    let breaches: i64 = sqlx::query_scalar("SELECT count(*) FROM sla_breaches WHERE tenant_id=$1 AND conversation_id=$2 AND kind='first_response'").bind(tenant).bind(conv).fetch_one(&seed).await.unwrap();
+    assert_eq!(breaches, 1);
+    let due: Option<chrono::DateTime<chrono::Utc>> = sqlx::query_scalar(
+        "SELECT first_response_due_at FROM escalations WHERE tenant_id=$1 AND conversation_id=$2",
+    )
+    .bind(tenant)
+    .bind(conv)
+    .fetch_one(&seed)
+    .await
+    .unwrap();
+    assert!(due.is_none());
+}
+
+#[tokio::test]
+#[serial_test::serial(escalations_db)]
+async fn sla_consumer_skips_blocked_conversation_and_processes_other_tenant() {
+    let Some(pool) = get_pool().await else { return };
+    setup(&pool).await;
+    let seed = db::testing::seed_pool();
+    let blocked_tenant = seed_tenant(&seed, "blocked SLA").await;
+    let other_tenant = seed_tenant(&seed, "independent SLA").await;
+    let blocked_customer =
+        seed_customer(&seed, blocked_tenant, "blocked customer", None, None).await;
+    let blocked_conv = seed_conversation(
+        &seed,
+        blocked_tenant,
+        blocked_customer,
+        "web_chat",
+        "open",
+        None,
+    )
+    .await;
+    let other_customer = seed_customer(&seed, other_tenant, "other customer", None, None).await;
+    let other_conv = seed_conversation(
+        &seed,
+        other_tenant,
+        other_customer,
+        "web_chat",
+        "open",
+        None,
+    )
+    .await;
+    for (tenant, conversation) in [(blocked_tenant, blocked_conv), (other_tenant, other_conv)] {
+        sqlx::query("INSERT INTO escalations (tenant_id, conversation_id, reason, status, first_response_due_at, sla_pause_enabled) VALUES ($1,$2,'help','queued',now()+interval '1 minute',true)")
+            .bind(tenant).bind(conversation).execute(&seed).await.unwrap();
+    }
+    insert_escalation_event(blocked_tenant, blocked_conv, "conversation.status_changed", serde_json::json!({"tenantId":blocked_tenant,"conversationId":blocked_conv,"oldStatus":"open","newStatus":"pending"})).await;
+    let claim_token = Uuid::new_v4();
+    let claimed: Uuid = sqlx::query_scalar("SELECT id FROM xtenant.outbox_claim($1,$2)")
+        .bind(&["conversation.status_changed"][..])
+        .bind(claim_token)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    insert_escalation_event(blocked_tenant, blocked_conv, "conversation.human_reply", serde_json::json!({"tenantId":blocked_tenant,"conversationId":blocked_conv,"messageId":Uuid::new_v4(),"sentAt":chrono::Utc::now()})).await;
+    insert_escalation_event(other_tenant, other_conv, "conversation.status_changed", serde_json::json!({"tenantId":other_tenant,"conversationId":other_conv,"oldStatus":"open","newStatus":"pending"})).await;
+    let state = app_state(pool.clone());
+    assert!(
+        escalations::events::process_escalation_outbox_once(&pool, &state.escalations)
+            .await
+            .unwrap()
+    );
+    let states: (bool, bool) = sqlx::query_as(
+        "SELECT (SELECT sla_paused_at IS NOT NULL FROM escalations WHERE tenant_id=$1 AND conversation_id=$2), (SELECT sla_paused_at IS NOT NULL FROM escalations WHERE tenant_id=$3 AND conversation_id=$4)",
+    )
+    .bind(blocked_tenant).bind(blocked_conv).bind(other_tenant).bind(other_conv)
+    .fetch_one(&seed).await.unwrap();
+    assert_eq!(states, (false, true));
+    let later_state: (Option<chrono::DateTime<chrono::Utc>>, chrono::DateTime<chrono::Utc>) = sqlx::query_as("SELECT claimed_at,available_at FROM outbox_events WHERE tenant_id=$1 AND event_type='conversation.human_reply'")
+        .bind(blocked_tenant.to_string()).fetch_one(&seed).await.unwrap();
+    assert!(
+        later_state.0.is_none(),
+        "blocked event must stay unclaimed, not spin"
+    );
+    assert!(later_state.1 <= chrono::Utc::now());
+    assert!(
+        !escalations::events::process_escalation_outbox_once(&pool, &state.escalations)
+            .await
+            .unwrap()
+    );
+    sqlx::query("UPDATE outbox_events SET claimed_at=now()-interval '6 minutes' WHERE id=$1")
+        .bind(claimed)
+        .execute(&seed)
+        .await
+        .unwrap();
+    assert!(
+        escalations::events::process_escalation_outbox_once(&pool, &state.escalations)
+            .await
+            .unwrap()
+    );
+    assert!(
+        escalations::events::process_escalation_outbox_once(&pool, &state.escalations)
+            .await
+            .unwrap()
+    );
+    let met: Option<chrono::DateTime<chrono::Utc>> = sqlx::query_scalar(
+        "SELECT first_response_met_at FROM escalations WHERE tenant_id=$1 AND conversation_id=$2",
+    )
+    .bind(blocked_tenant)
+    .bind(blocked_conv)
+    .fetch_one(&seed)
+    .await
+    .unwrap();
+    assert!(
+        met.is_some(),
+        "stale claim should be reclaimed and conversation order resumed"
+    );
+}
+
+#[tokio::test]
+#[serial_test::serial(escalations_db)]
+async fn sla_consumer_orders_events_with_equal_creation_timestamps_by_id() {
+    let Some(pool) = get_pool().await else { return };
+    setup(&pool).await;
+    let seed = db::testing::seed_pool();
+    let tenant = seed_tenant(&seed, "equal timestamp SLA").await;
+    let admin = seed_admin(&seed, tenant, "sla-equal@example.test").await;
+    let customer = seed_customer(&seed, tenant, "customer", None, None).await;
+    let conversation = seed_conversation(&seed, tenant, customer, "web_chat", "open", None).await;
+    let state = app_state(pool.clone());
+    let settings = serde_json::json!({"first_response_target_seconds":60,"resolution_target_seconds":null,"pause_while_waiting_on_customer":true});
+    assert_eq!(
+        send_put(
+            &state,
+            admin.user_id,
+            tenant,
+            "/api/v1/tenant/sla",
+            &settings
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        send_post(
+            &state,
+            admin.user_id,
+            tenant,
+            &format!("/api/v1/tenant/conversations/{conversation}/escalate"),
+            &serde_json::json!({"reason":"ordered"})
+        )
+        .await
+        .status(),
+        StatusCode::CREATED
+    );
+    let happened_at = chrono::Utc::now();
+    let first_id = Uuid::from_u128(1);
+    let second_id = Uuid::from_u128(2);
+    for (id, event_type, payload) in [
+        (
+            first_id,
+            "conversation.status_changed",
+            serde_json::json!({"tenantId":tenant,"conversationId":conversation,"oldStatus":"open","newStatus":"pending"}),
+        ),
+        (
+            second_id,
+            "conversation.human_reply",
+            serde_json::json!({"tenantId":tenant,"conversationId":conversation,"messageId":Uuid::new_v4(),"sentAt":happened_at.to_rfc3339()}),
+        ),
+    ] {
+        sqlx::query("INSERT INTO outbox_events (id,aggregate_type,aggregate_id,tenant_id,event_type,payload,created_at) VALUES ($1,'conversation',$2,$3,$4,$5,$6)")
+            .bind(id).bind(conversation.to_string()).bind(tenant).bind(event_type).bind(payload).bind(happened_at)
+            .execute(&seed).await.unwrap();
+    }
+    assert!(
+        escalations::events::process_escalation_outbox_once(&pool, &state.escalations)
+            .await
+            .unwrap()
+    );
+    let paused: bool = sqlx::query_scalar("SELECT sla_paused_at IS NOT NULL FROM escalations WHERE tenant_id=$1 AND conversation_id=$2")
+        .bind(tenant).bind(conversation).fetch_one(&seed).await.unwrap();
+    assert!(paused, "the lower id event must be processed first");
+    assert!(
+        escalations::events::process_escalation_outbox_once(&pool, &state.escalations)
+            .await
+            .unwrap()
+    );
+    let final_state: (bool, bool) = sqlx::query_as("SELECT sla_paused_at IS NOT NULL, first_response_met_at IS NOT NULL FROM escalations WHERE tenant_id=$1 AND conversation_id=$2")
+        .bind(tenant).bind(conversation).fetch_one(&seed).await.unwrap();
+    assert_eq!(final_state, (true, true));
 }

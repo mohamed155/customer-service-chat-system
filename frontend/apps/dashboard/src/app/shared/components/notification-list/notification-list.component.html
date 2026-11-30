@@ -19,7 +19,9 @@
       >
         <div class="item-content">
           <div class="item-header">
-            <span class="item-title">{{ item.title }}</span>
+            <span class="item-title">{{
+              item.kind === 'sla.breached' ? ('notifications.slaBreached' | transloco) : item.title
+            }}</span>
             <span class="item-time">{{ item.createdAt | relativeTime }}</span>
           </div>
           @if (item.body; as body) {

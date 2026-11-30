@@ -325,6 +325,23 @@ fn spawn_workers(
         state.db.clone(),
         state.escalations.clone(),
     ));
+    let sla_sweeper = {
+        let pool = state.db.clone();
+        let seconds = std::env::var("SLA_SWEEP_INTERVAL_SECONDS")
+            .ok()
+            .and_then(|value| value.parse::<u64>().ok())
+            .filter(|value| (1..=86_400).contains(value))
+            .unwrap_or(15);
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_secs(seconds));
+            loop {
+                interval.tick().await;
+                if let Err(error) = escalations::sla_sweeper::sweep(&pool).await {
+                    tracing::warn!(%error, "SLA sweep failed");
+                }
+            }
+        })
+    };
     let agent_responder_worker = tokio::spawn(ai::agent_responder::run_agent_responder_worker(
         state.db.clone(),
         state.ai.clone(),
@@ -543,6 +560,10 @@ fn spawn_workers(
     workers.spawn(async move {
         let _ = escalation_worker.await;
         "escalation worker"
+    });
+    workers.spawn(async move {
+        let _ = sla_sweeper.await;
+        "SLA sweeper"
     });
     workers.spawn(async move {
         let _ = agent_responder_worker.await;

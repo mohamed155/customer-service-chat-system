@@ -119,6 +119,22 @@ pub async fn status_and_assignee<'e>(
     .await
 }
 
+/// Serialize a background decision with writes to this tenant's conversation.
+pub async fn lock_for_update(
+    conn: &mut sqlx::PgConnection,
+    tenant_id: Uuid,
+    conversation_id: Uuid,
+) -> sqlx::Result<bool> {
+    Ok(sqlx::query_scalar::<_, Uuid>(
+        "SELECT id FROM conversations WHERE tenant_id = $1 AND id = $2 FOR UPDATE",
+    )
+    .bind(tenant_id)
+    .bind(conversation_id)
+    .fetch_optional(conn)
+    .await?
+    .is_some())
+}
+
 /// How a conversation is labelled in a queue: its channel and who the customer is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConversationCard {

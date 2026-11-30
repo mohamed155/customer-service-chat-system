@@ -138,6 +138,7 @@ use utoipa::{openapi, Modify, OpenApi};
         escalations::capacity::SetAgentCapacityPayload,
         escalations::capacity::AgentCapacity,
         escalations::capacity::RoutingCapacityResponse,
+        escalations::sla::SlaSettings,
         // Server composite handlers
         crate::handlers::TeamMemberWithSkills,
         // AI

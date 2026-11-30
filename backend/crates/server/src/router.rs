@@ -937,6 +937,10 @@ fn tenant_routes(include_test_routes: bool) -> OpenApiRouter<sqlx::PgPool> {
         .routes(
             routes!(escalations::capacity::get).layer(require_permission(Permission::MembersView)),
         )
+        .routes(routes!(escalations::sla::get))
+        .routes(
+            routes!(escalations::sla::put).layer(require_permission(Permission::SettingsManage)),
+        )
         .routes(
             routes!(escalations::capacity::set_default)
                 .layer(require_permission(Permission::MembersManage)),

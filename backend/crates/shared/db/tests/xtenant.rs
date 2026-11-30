@@ -805,4 +805,39 @@ async fn pending_plan_undo_claim_leases_only_due_rows_and_audits_access() {
         .await
             >= 1
     );
+    tx.rollback().await.unwrap();
+}
+
+#[tokio::test]
+async fn sla_due_tenants_is_audited_and_does_not_grant_direct_reads() {
+    if !can_run() {
+        return;
+    }
+    db::testing::migrate().await;
+    let mut tx = db::testing::owner_tx().await;
+    db::testing::become_platform(&mut tx).await;
+    let tenant = seed_tenant(&mut tx).await;
+    let customer: Uuid = sqlx::query_scalar(
+        "INSERT INTO customers (tenant_id, display_name) VALUES ($1,'customer') RETURNING id",
+    )
+    .bind(tenant)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    let conversation: Uuid = sqlx::query_scalar("INSERT INTO conversations (tenant_id, customer_id, channel, status) VALUES ($1,$2,'web_chat','open') RETURNING id").bind(tenant).bind(customer).fetch_one(&mut *tx).await.unwrap();
+    sqlx::query("INSERT INTO escalations (tenant_id, conversation_id, reason, status, first_response_due_at) VALUES ($1,$2,'help','queued',now()-interval '1 second')").bind(tenant).bind(conversation).execute(&mut *tx).await.unwrap();
+    db::testing::become_runtime(&mut tx).await;
+    let direct: i64 = sqlx::query_scalar("SELECT count(*) FROM escalations WHERE tenant_id = $1")
+        .bind(tenant)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(direct, 0);
+    let tenants: Vec<Uuid> = sqlx::query_scalar("SELECT * FROM xtenant.sla_due_tenants()")
+        .fetch_all(&mut *tx)
+        .await
+        .unwrap();
+    assert!(tenants.contains(&tenant));
+    assert_eq!(audit_rows(&mut tx, "sla_due_tenants", "sla").await, 1);
+    tx.rollback().await.unwrap();
 }

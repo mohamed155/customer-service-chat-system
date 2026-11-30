@@ -66,6 +66,8 @@ pub mod presence;
 pub mod queries;
 pub mod routes;
 pub mod routing;
+pub mod sla;
+pub mod sla_sweeper;
 
 /// Customer data operations for the tenant privacy workflow.
 pub mod customer_privacy;

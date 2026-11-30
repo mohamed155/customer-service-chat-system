@@ -62,6 +62,8 @@ pub const TABLES: &[(&str, Disposition)] = &[
     ("privacy_requests", Disposition::Anonymize),
     ("refresh_tokens", Disposition::Retain),
     ("routing_settings", Disposition::Retain),
+    ("sla_breaches", Disposition::Retain),
+    ("sla_settings", Disposition::Retain),
     ("secret_keks", Disposition::Retain),
     ("skills", Disposition::Retain),
     ("tenant_invitations", Disposition::Retain),

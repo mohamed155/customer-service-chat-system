@@ -762,6 +762,42 @@ async fn a_visitor_opens_a_conversation_with_no_first_message_and_no_acting_user
 // ---------------------------------------------------------------------------------------------
 
 #[tokio::test]
+async fn only_member_replies_publish_a_human_reply_event() {
+    for (kind, sender, expected) in [
+        (MessageKind::Reply, Some(id(AGENT_MEMBER)), true),
+        (MessageKind::Reply, None, false),
+        (MessageKind::Note, Some(id(AGENT_MEMBER)), false),
+        (MessageKind::Ai, None, false),
+        (MessageKind::Customer, None, false),
+    ] {
+        let mut unit = FakeUnit::with_conversation("open");
+        add_message(
+            &mut unit,
+            id(TENANT),
+            id(CONVERSATION),
+            kind,
+            "text",
+            sender,
+            None,
+            staff(),
+        )
+        .await
+        .unwrap();
+        let events: Vec<_> = unit
+            .events
+            .iter()
+            .filter(|(name, _)| *name == "conversation.human_reply")
+            .collect();
+        assert_eq!(events.len(), usize::from(expected), "kind {kind:?}");
+        if expected {
+            assert_eq!(events[0].1["conversationId"], id(CONVERSATION).to_string());
+            assert_eq!(events[0].1["messageId"], id(100).to_string());
+            assert_eq!(events[0].1["sentAt"], serde_json::json!(at(5)));
+        }
+    }
+}
+
+#[tokio::test]
 async fn an_agent_reply_reopens_a_closed_conversation_and_says_so_in_the_audit_trail() {
     let mut unit = FakeUnit::with_conversation("closed");
 

@@ -4,6 +4,7 @@
 //! below are a contract. They are not consistent (the customer-message event is snake_case, the
 //! others camelCase) and must not be "tidied" without moving every consumer with them.
 
+use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
@@ -37,6 +38,13 @@ pub enum ConversationEvent<'a> {
         message_id: Uuid,
         channel: &'a str,
     },
+    /// A reply posted by a human member.
+    HumanReply {
+        tenant_id: Uuid,
+        conversation_id: Uuid,
+        message_id: Uuid,
+        sent_at: DateTime<Utc>,
+    },
     /// `ai.tool_decision`
     ToolDecision {
         tenant_id: Uuid,
@@ -65,6 +73,7 @@ impl ConversationEvent<'_> {
             Self::StatusChanged { tenant_id, .. }
             | Self::AssignmentChanged { tenant_id, .. }
             | Self::CustomerMessage { tenant_id, .. }
+            | Self::HumanReply { tenant_id, .. }
             | Self::ToolDecision { tenant_id, .. }
             | Self::WhatsappOutbound { tenant_id, .. }
             | Self::AssigneeNotification { tenant_id, .. } => *tenant_id,
@@ -81,6 +90,9 @@ impl ConversationEvent<'_> {
                 conversation_id, ..
             }
             | Self::CustomerMessage {
+                conversation_id, ..
+            }
+            | Self::HumanReply {
                 conversation_id, ..
             }
             | Self::ToolDecision {
@@ -107,6 +119,7 @@ impl ConversationEvent<'_> {
             Self::StatusChanged { .. } => "conversation.status_changed",
             Self::AssignmentChanged { .. } => "conversation.assignment_changed",
             Self::CustomerMessage { .. } => "conversation.customer_message",
+            Self::HumanReply { .. } => "conversation.human_reply",
             Self::ToolDecision { .. } => "ai.tool_decision",
             Self::WhatsappOutbound { .. } => "whatsapp.outbound_message",
             Self::AssigneeNotification { .. } => "notification.requested",
@@ -154,6 +167,15 @@ impl ConversationEvent<'_> {
                 "conversation_id": conversation_id,
                 "message_id": message_id,
                 "channel": channel,
+            }),
+            Self::HumanReply {
+                tenant_id,
+                conversation_id,
+                message_id,
+                sent_at,
+            } => json!({
+                "tenantId": tenant_id, "conversationId": conversation_id,
+                "messageId": message_id, "sentAt": sent_at,
             }),
             Self::ToolDecision {
                 tenant_id,

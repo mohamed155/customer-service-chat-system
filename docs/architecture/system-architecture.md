@@ -566,8 +566,11 @@ if none  → enqueue in shared queue
   explicit human choice and are not blocked by capacity; they still update `last_assigned_at`.
 - **Queue ordering:** priority, then waiting time with **aging** (priority increases with wait) to
   prevent starvation.
-- **SLA timers:** deadlines stored as timestamps; the scheduler scans an index on `due_at`
-  (timer-wheel equivalent using the DB) and emits `SlaBreached`.
+- **SLA timers:** tenant targets for first human reply and resolution are copied to timestamp
+  deadlines when a handoff is created. Settings changes apply only to new handoffs. A configured
+  pause stops the clock while the customer is awaited (`pending`); resuming extends the deadlines.
+  The worker scans indexed deadlines and records and emits each breach once, notifying the assigned
+  agent and members allowed to manage team settings.
 - Offer/accept with timeout: if the agent doesn't accept within N seconds, re-route and record.
 - Property-based tests: capacity never exceeded, skilled agents preferred, no conversation lost.
 
