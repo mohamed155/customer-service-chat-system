@@ -29,6 +29,13 @@ const SUBSCRIPTION_KEYS: Readonly<Record<string, string>> = {
   incomplete_expired: marker('platform.billing.subscriptionStatus.incompleteExpired'),
 };
 
+const PROVIDER_ISSUE_STATE_KEYS: Readonly<Record<string, string>> = {
+  failed: marker('platform.billing.providerIssueState.failed'),
+  unmatched: marker('platform.billing.providerIssueState.unmatched'),
+  conflict: marker('platform.billing.providerIssueState.conflict'),
+  unknown_price: marker('platform.billing.providerIssueState.unknownPrice'),
+};
+
 /** Why a call to an AI provider failed (`errorCategory` in the provider status). */
 const FAILURE_CATEGORY_KEYS: Readonly<Record<string, string>> = {
   authentication: marker('platform.providers.failureCategory.authentication'),
@@ -48,6 +55,8 @@ export const tenantStatusKey = (v: string): string | null =>
 export const planKey = (v: string): string | null => ownValue(PLAN_KEYS, v) ?? null;
 export const planStatusKey = (v: string): string | null => ownValue(PLAN_STATUS_KEYS, v) ?? null;
 export const subscriptionKey = (v: string): string | null => ownValue(SUBSCRIPTION_KEYS, v) ?? null;
+export const providerIssueStateKey = (v: string): string | null =>
+  ownValue(PROVIDER_ISSUE_STATE_KEYS, v) ?? null;
 export const failureCategoryKey = (v: string): string | null =>
   ownValue(FAILURE_CATEGORY_KEYS, v) ?? null;
 export const providerVerdictKey = (v: string): string | null =>

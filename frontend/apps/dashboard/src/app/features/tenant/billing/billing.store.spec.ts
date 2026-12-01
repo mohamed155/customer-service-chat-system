@@ -13,8 +13,11 @@ const MOCK_OVERVIEW: BillingOverview = {
     conversationAllowance: 500,
     isDefault: false,
     status: 'active',
+    providerPriceId: null,
   },
   subscriptionStatus: 'active',
+  subscriptionSource: 'manual',
+  pauseAt: null,
   period: {
     start: new Date('2026-07-01T00:00:00Z'),
     end: new Date('2026-08-01T00:00:00Z'),

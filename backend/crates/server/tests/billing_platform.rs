@@ -15,6 +15,8 @@ use server::state::AppState;
 
 use tower::ServiceExt;
 use uuid::Uuid;
+use wiremock::matchers::{method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
 
 const TEST_ENV: config::Environment = config::Environment::Test;
 
@@ -66,15 +68,33 @@ fn test_config() -> config::AppConfig {
 }
 
 fn app_state(pool: sqlx::PgPool) -> AppState {
+    app_state_with_config(pool, test_config())
+}
+
+fn app_state_with_config(pool: sqlx::PgPool, config: config::AppConfig) -> AppState {
     AppState {
-        config: Arc::new(test_config()),
+        config: Arc::new(config.clone()),
         db: pool.clone(),
         cache: Arc::new(cache::Cache::new("redis://127.0.0.1:6379").unwrap()),
         health_checks: vec![],
         escalations: escalations::presence::Runtime::new(pool.clone(), Duration::from_secs(45)),
-        ai: ai::AiService::from_config(pool, &test_config()).unwrap(),
+        ai: ai::AiService::from_config(pool, &config).unwrap(),
         budget_resolver: Arc::new(cache::limiter::BudgetResolver::new(10_000)),
     }
+}
+
+fn paddle_signature(secret: &[u8], timestamp: i64, body: &[u8]) -> String {
+    use hmac::{Hmac, KeyInit, Mac};
+    use sha2::Sha256;
+
+    let mut mac = Hmac::<Sha256>::new_from_slice(secret).unwrap();
+    mac.update(timestamp.to_string().as_bytes());
+    mac.update(b":");
+    mac.update(body);
+    format!(
+        "ts={timestamp};h1={}",
+        hex::encode(mac.finalize().into_bytes())
+    )
 }
 
 fn require_db_tests() -> bool {
@@ -896,4 +916,1427 @@ async fn list_subscriptions_returns_one_row_per_tenant() {
         );
         assert_eq!(entries[0]["explicit"], should_be_explicit);
     }
+}
+
+#[tokio::test]
+#[serial(billing_platform)]
+async fn paddle_webhook_stores_normalized_events_once_and_rejects_bad_signatures() {
+    let Some(pool) = get_pool().await else { return };
+    db::testing::migrate().await;
+
+    let secret = "test-webhook-secret";
+    let mut config = test_config();
+    config.outbound_http.paddle.webhook_secret = Some(secret.to_owned());
+    let app = router::app_with_test_routes(app_state_with_config(pool.clone(), config));
+    let event_id = format!("evt_moh140_{}", Uuid::new_v4().simple());
+    let raw = serde_json::to_vec(&json!({
+        "event_id": event_id,
+        "event_type": "customer.updated",
+        "occurred_at": chrono::Utc::now().to_rfc3339(),
+        "data": {
+            "id": "ctm_moh140_test",
+            "email": "private-customer@example.test",
+            "custom_data": {"tenant_id": Uuid::new_v4().to_string()}
+        }
+    }))
+    .unwrap();
+    let signature = paddle_signature(secret.as_bytes(), chrono::Utc::now().timestamp(), &raw);
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/hooks/billing/paddle")
+                .header("content-type", "application/json")
+                .header("paddle-signature", &signature)
+                .body(Body::from(raw.clone()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let duplicate = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/hooks/billing/paddle")
+                .header("content-type", "application/json")
+                .header("paddle-signature", signature)
+                .body(Body::from(raw.clone()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(duplicate.status(), StatusCode::OK);
+
+    let stored: (i64, String) = sqlx::query_as(
+        "SELECT count(*)::bigint, min(to_jsonb(e)::text) FROM billing_provider_events e WHERE paddle_event_id=$1",
+    )
+    .bind(&event_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(stored.0, 1);
+    assert!(stored.1.contains("ignored"));
+    assert!(!stored.1.contains("private-customer@example.test"));
+    assert!(!stored.1.contains("custom_data"));
+
+    let invalid = app
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/hooks/billing/paddle")
+                .header("content-type", "application/json")
+                .header("paddle-signature", "ts=1;h1=00")
+                .body(Body::from(raw))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+#[serial(billing_platform)]
+async fn failed_provider_event_releases_its_claim_and_does_not_block_a_later_event() {
+    let Some(pool) = get_pool().await else { return };
+    db::testing::migrate().await;
+    let ids = [
+        format!("evt_release_{}", Uuid::new_v4().simple()),
+        format!("evt_release_{}", Uuid::new_v4().simple()),
+    ];
+    let rows: Vec<Uuid> =
+        {
+            let mut result = Vec::new();
+            for event_id in &ids {
+                result.push(sqlx::query_scalar(
+                "INSERT INTO billing_provider_events (paddle_event_id,event_type,occurred_at) \
+                 VALUES ($1,'subscription.updated',now()) RETURNING id",
+            )
+            .bind(event_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap());
+            }
+            result
+        };
+
+    assert!(billing::infrastructure::events::process_one(&pool)
+        .await
+        .unwrap());
+    let first: (String, i32, Option<chrono::DateTime<chrono::Utc>>) =
+        sqlx::query_as("SELECT state,attempts,claimed_at FROM billing_provider_events WHERE id=$1")
+            .bind(rows[0])
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(first.0, "failed");
+    assert_eq!(first.1, 1);
+    assert!(first.2.is_none(), "failed work must release its claim");
+
+    assert!(billing::infrastructure::events::process_one(&pool)
+        .await
+        .unwrap());
+    let second_attempts: i32 =
+        sqlx::query_scalar("SELECT attempts FROM billing_provider_events WHERE id=$1")
+            .bind(rows[1])
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        second_attempts, 1,
+        "a deferred event must not block the next one"
+    );
+}
+
+#[tokio::test]
+#[serial(billing_platform)]
+async fn paused_paddle_subscription_stays_provider_managed_and_resumes_on_active_event() {
+    let Some(pool) = get_pool().await else { return };
+    db::testing::migrate().await;
+    let actor = seed_user(&pool, Some("super_admin")).await;
+    let tenant = seed_tenant(&pool, "Paddle Paused Liveness").await;
+    let plan = free_plan_id(&pool).await;
+    let subscription_id = format!("sub_moh140_{}", Uuid::new_v4().simple());
+    let first_event_id = format!("evt_seed_{}", Uuid::new_v4().simple());
+    let seeded_at = chrono::Utc::now() - chrono::Duration::seconds(5);
+    let mut tenant_work = db::UnitOfWork::begin_for_tenant(&pool, tenant)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO tenant_subscriptions
+           (tenant_id,plan_id,status,source,paddle_subscription_id,paddle_status,
+            provider_occurred_at,provider_event_id)
+         VALUES ($1,$2,'active','paddle',$3,'active',$4,$5)",
+    )
+    .bind(tenant)
+    .bind(plan)
+    .bind(&subscription_id)
+    .bind(seeded_at)
+    .bind(first_event_id)
+    .execute(tenant_work.conn())
+    .await
+    .unwrap();
+    let original_transaction_id = format!("txn_original_{}", Uuid::new_v4().simple());
+    sqlx::query(
+        "INSERT INTO billing_checkouts (tenant_id,plan_id,paddle_transaction_id,bound_subscription_id,status,expires_at) \
+         VALUES ($1,$2,$3,$4,'completed',now()+interval '1 day')",
+    ).bind(tenant).bind(plan).bind(&original_transaction_id).bind(&subscription_id)
+        .execute(tenant_work.conn()).await.unwrap();
+    tenant_work.commit().await.unwrap();
+
+    let assignment = |status: &str| {
+        platform_request(
+            &put_sub_uri(tenant),
+            Method::PUT,
+            actor,
+            Some(json!({"plan_id": plan, "status": status})),
+        )
+    };
+    let paused_event_id = format!("evt_paused_{}", Uuid::new_v4().simple());
+    let paused_at = seeded_at + chrono::Duration::seconds(1);
+    let paused_row: Uuid = sqlx::query_scalar(
+        "INSERT INTO billing_provider_events
+           (paddle_event_id,event_type,occurred_at,paddle_subscription_id,subscription_status)
+         VALUES ($1,'subscription.updated',$2,$3,'paused') RETURNING id",
+    )
+    .bind(&paused_event_id)
+    .bind(paused_at)
+    .bind(&subscription_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(process_until_terminal(&pool, paused_row).await, "applied");
+    let mut tenant_work = db::UnitOfWork::begin_for_tenant(&pool, tenant)
+        .await
+        .unwrap();
+    let paused: (String, Option<String>) =
+        sqlx::query_as("SELECT status,paddle_status FROM tenant_subscriptions WHERE tenant_id=$1")
+            .bind(tenant)
+            .fetch_one(tenant_work.conn())
+            .await
+            .unwrap();
+    tenant_work.commit().await.unwrap();
+    assert_eq!(paused, ("canceled".into(), Some("paused".into())));
+    let paused_assignment = send(pool.clone(), assignment("active")).await;
+    assert_eq!(paused_assignment.status(), StatusCode::CONFLICT);
+
+    let conflicting_subscription = format!("sub_conflict_{}", Uuid::new_v4().simple());
+    let transaction_id = format!("txn_conflict_{}", Uuid::new_v4().simple());
+    let mut tenant_work = db::UnitOfWork::begin_for_tenant(&pool, tenant)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO billing_checkouts (tenant_id,plan_id,paddle_transaction_id,bound_subscription_id,status,expires_at) \
+         VALUES ($1,$2,$3,$4,'open',now()+interval '1 day')",
+    ).bind(tenant).bind(plan).bind(&transaction_id).bind(&conflicting_subscription)
+        .execute(tenant_work.conn()).await.unwrap();
+    tenant_work.commit().await.unwrap();
+    let conflict_event = format!("evt_conflict_{}", Uuid::new_v4().simple());
+    let conflict_row: Uuid = sqlx::query_scalar(
+        "INSERT INTO billing_provider_events (paddle_event_id,event_type,occurred_at,paddle_subscription_id,paddle_transaction_id,subscription_status) \
+         VALUES ($1,'subscription.activated',$2,$3,$4,'active') RETURNING id",
+    ).bind(conflict_event).bind(paused_at+chrono::Duration::milliseconds(500))
+        .bind(&conflicting_subscription).bind(&transaction_id).fetch_one(&pool).await.unwrap();
+    assert_eq!(
+        process_until_terminal(&pool, conflict_row).await,
+        "conflict"
+    );
+    let mut tenant_work = db::UnitOfWork::begin_for_tenant(&pool, tenant)
+        .await
+        .unwrap();
+    let checkout_state: String =
+        sqlx::query_scalar("SELECT status FROM billing_checkouts WHERE paddle_transaction_id=$1")
+            .bind(&transaction_id)
+            .fetch_one(tenant_work.conn())
+            .await
+            .unwrap();
+    tenant_work.commit().await.unwrap();
+    assert_eq!(checkout_state, "conflict");
+
+    let active_event_id = format!("evt_active_{}", Uuid::new_v4().simple());
+    let active_at = paused_at + chrono::Duration::seconds(1);
+    let active_row: Uuid = sqlx::query_scalar(
+        "INSERT INTO billing_provider_events
+           (paddle_event_id,event_type,occurred_at,paddle_subscription_id,subscription_status)
+         VALUES ($1,'subscription.updated',$2,$3,'active') RETURNING id",
+    )
+    .bind(&active_event_id)
+    .bind(active_at)
+    .bind(&subscription_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(process_until_terminal(&pool, active_row).await, "applied");
+    let mut tenant_work = db::UnitOfWork::begin_for_tenant(&pool, tenant)
+        .await
+        .unwrap();
+    let resumed: (String, Option<String>) =
+        sqlx::query_as("SELECT status,paddle_status FROM tenant_subscriptions WHERE tenant_id=$1")
+            .bind(tenant)
+            .fetch_one(tenant_work.conn())
+            .await
+            .unwrap();
+    tenant_work.commit().await.unwrap();
+    assert_eq!(resumed, ("active".into(), Some("active".into())));
+    let active_assignment = send(pool.clone(), assignment("active")).await;
+    assert_eq!(active_assignment.status(), StatusCode::CONFLICT);
+
+    let older_event_id = format!("evt_older_{}", Uuid::new_v4().simple());
+    let older_row: Uuid = sqlx::query_scalar(
+        "INSERT INTO billing_provider_events
+           (paddle_event_id,event_type,occurred_at,paddle_subscription_id,subscription_status)
+         VALUES ($1,'subscription.updated',$2,$3,'past_due') RETURNING id",
+    )
+    .bind(&older_event_id)
+    .bind(paused_at - chrono::Duration::seconds(1))
+    .bind(&subscription_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(process_until_terminal(&pool, older_row).await, "ignored");
+    let mut tenant_work = db::UnitOfWork::begin_for_tenant(&pool, tenant)
+        .await
+        .unwrap();
+    let still_active: (String, Option<String>) =
+        sqlx::query_as("SELECT status,paddle_status FROM tenant_subscriptions WHERE tenant_id=$1")
+            .bind(tenant)
+            .fetch_one(tenant_work.conn())
+            .await
+            .unwrap();
+    tenant_work.commit().await.unwrap();
+    assert_eq!(still_active, ("active".into(), Some("active".into())));
+
+    let canceled_event_id = format!("evt_canceled_{}", Uuid::new_v4().simple());
+    sqlx::query(
+        "INSERT INTO billing_provider_events
+           (paddle_event_id,event_type,occurred_at,paddle_subscription_id,subscription_status)
+         VALUES ($1,'subscription.updated',$2,$3,'canceled')",
+    )
+    .bind(&canceled_event_id)
+    .bind(active_at + chrono::Duration::seconds(1))
+    .bind(&subscription_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert!(billing::infrastructure::events::process_one(&pool)
+        .await
+        .unwrap());
+    let canceled_assignment = send(pool.clone(), assignment("active")).await;
+    assert_eq!(canceled_assignment.status(), StatusCode::OK);
+    let mut tenant_work = db::UnitOfWork::begin_for_tenant(&pool, tenant)
+        .await
+        .unwrap();
+    let detached: (String, Option<String>, Option<String>) = sqlx::query_as(
+        "SELECT source,paddle_subscription_id,paddle_status FROM tenant_subscriptions WHERE tenant_id=$1",
+    )
+    .bind(tenant)
+    .fetch_one(tenant_work.conn())
+    .await
+    .unwrap();
+    tenant_work.commit().await.unwrap();
+    assert_eq!(detached, ("manual".into(), None, None));
+    let detached_mapping: Option<Uuid> =
+        sqlx::query_scalar("SELECT xtenant.billing_provider_event_tenant($1,$2,$3)")
+            .bind(&original_transaction_id)
+            .bind(&subscription_id)
+            .bind("evt_detached_check")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(detached_mapping, None);
+    let late_event = format!("evt_detached_{}", Uuid::new_v4().simple());
+    let late_row: Uuid = sqlx::query_scalar(
+        "INSERT INTO billing_provider_events (paddle_event_id,event_type,occurred_at,paddle_subscription_id,paddle_transaction_id,subscription_status) \
+         VALUES ($1,'subscription.updated',now()+interval '1 second',$2,$3,'active') RETURNING id",
+    ).bind(late_event).bind(&subscription_id).bind(&original_transaction_id).fetch_one(&pool).await.unwrap();
+    assert_eq!(process_until_terminal(&pool, late_row).await, "ignored");
+    let late_is_listed: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM billing_provider_events WHERE id=$1 AND state IN ('failed','unmatched','conflict','unknown_price'))",
+    )
+    .bind(late_row)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(!late_is_listed, "detached events are recorded as ignored");
+    let detached_checkout_status: String = {
+        let mut tenant_work = db::UnitOfWork::begin_for_tenant(&pool, tenant)
+            .await
+            .unwrap();
+        let status = sqlx::query_scalar(
+            "SELECT status FROM billing_checkouts WHERE paddle_transaction_id=$1",
+        )
+        .bind(&original_transaction_id)
+        .fetch_one(tenant_work.conn())
+        .await
+        .unwrap();
+        tenant_work.commit().await.unwrap();
+        status
+    };
+    assert_eq!(detached_checkout_status, "detached");
+    let still_manual: (String, Option<String>) = {
+        let mut tenant_work = db::UnitOfWork::begin_for_tenant(&pool, tenant)
+            .await
+            .unwrap();
+        let state = sqlx::query_as(
+            "SELECT source,paddle_subscription_id FROM tenant_subscriptions WHERE tenant_id=$1",
+        )
+        .bind(tenant)
+        .fetch_one(tenant_work.conn())
+        .await
+        .unwrap();
+        tenant_work.commit().await.unwrap();
+        state
+    };
+    assert_eq!(still_manual, ("manual".into(), None));
+}
+
+#[tokio::test]
+#[serial(billing_platform)]
+async fn paddle_platform_endpoints_verify_prices_and_enforce_permissions() {
+    let Some(pool) = get_pool().await else { return };
+    db::testing::migrate().await;
+    let stand_in = MockServer::start().await;
+    let run_id = Uuid::new_v4().simple().to_string();
+    let price_success = format!("pri_success_{run_id}");
+    let price_mismatch = format!("pri_mismatch_{run_id}");
+    let price_duplicate = format!("pri_duplicate_{run_id}");
+    let price_not_found = format!("pri_missing_{run_id}");
+    let price_bad_request = format!("pri_bad_{run_id}");
+    let price_unauthorized = format!("pri_unauthorized_{run_id}");
+    let price_rate_limited = format!("pri_rate_limited_{run_id}");
+    let price_outage = format!("pri_outage_{run_id}");
+    for (price_id, amount) in [
+        (price_success.as_str(), "1200"),
+        (price_mismatch.as_str(), "999"),
+        (price_duplicate.as_str(), "1200"),
+    ] {
+        Mock::given(method("GET"))
+            .and(path(format!("/prices/{price_id}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "data": {
+                    "id": price_id,
+                    "unit_price": {"amount": amount, "currency_code": "USD"},
+                    "billing_cycle": {"interval": "month", "frequency": 1}
+                }
+            })))
+            .mount(&stand_in)
+            .await;
+    }
+    for (price_id, status) in [
+        (&price_not_found, 404),
+        (&price_bad_request, 400),
+        (&price_unauthorized, 401),
+        (&price_rate_limited, 429),
+        (&price_outage, 503),
+    ] {
+        Mock::given(method("GET"))
+            .and(path(format!("/prices/{price_id}")))
+            .respond_with(ResponseTemplate::new(status).set_body_string("private provider body"))
+            .mount(&stand_in)
+            .await;
+    }
+
+    let finance = seed_user(&pool, Some("finance")).await;
+    let developer = seed_user(&pool, Some("developer")).await;
+    let first_plan = create_paid_plan(&pool, finance, "Provider price success", 1200).await;
+    let second_plan = create_paid_plan(&pool, finance, "Provider price duplicate", 1200).await;
+    let mut config = test_config();
+    config.outbound_http.paddle.api_key = Some("test-api-key".into());
+    config.outbound_http.paddle.api_base_url = stand_in.uri();
+    let request = |user, plan_id, price_id: &str| {
+        platform_request(
+            &format!("/api/v1/platform/billing/plans/{plan_id}/provider-price"),
+            Method::PUT,
+            user,
+            Some(json!({"provider_price_id":price_id})),
+        )
+    };
+    let app = || router::app_with_test_routes(app_state_with_config(pool.clone(), config.clone()));
+
+    let success = app()
+        .oneshot(request(finance, first_plan, &price_success))
+        .await
+        .unwrap();
+    assert_eq!(success.status(), StatusCode::OK);
+    let linked: Option<String> =
+        sqlx::query_scalar("SELECT provider_price_id FROM billing_plans WHERE id=$1")
+            .bind(first_plan)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(linked.as_deref(), Some(price_success.as_str()));
+
+    let forbidden = app()
+        .oneshot(request(developer, second_plan, &price_success))
+        .await
+        .unwrap();
+    assert_eq!(forbidden.status(), StatusCode::FORBIDDEN);
+    let missing = app()
+        .oneshot(request(finance, Uuid::new_v4(), &price_success))
+        .await
+        .unwrap();
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+    let mismatch = app()
+        .oneshot(request(finance, second_plan, &price_mismatch))
+        .await
+        .unwrap();
+    assert_eq!(mismatch.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let duplicate = app()
+        .oneshot(request(finance, second_plan, &price_success))
+        .await
+        .unwrap();
+    assert_eq!(duplicate.status(), StatusCode::CONFLICT);
+    let immutable = app()
+        .oneshot(request(finance, first_plan, &price_duplicate))
+        .await
+        .unwrap();
+    assert_eq!(immutable.status(), StatusCode::CONFLICT);
+    let outage = app()
+        .oneshot(request(finance, second_plan, &price_outage))
+        .await
+        .unwrap();
+    assert_eq!(outage.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+    for price_id in [&price_not_found, &price_bad_request] {
+        let invalid_price = app()
+            .oneshot(request(finance, second_plan, price_id))
+            .await
+            .unwrap();
+        assert_eq!(invalid_price.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    for price_id in [&price_unauthorized, &price_rate_limited] {
+        let unavailable = app()
+            .oneshot(request(finance, second_plan, price_id))
+            .await
+            .unwrap();
+        assert_eq!(unavailable.status(), StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    let calls_before_invalid_ids = stand_in.received_requests().await.unwrap().len();
+    for invalid_id in ["pri/path", "pri?query", "pri#fragment", "../prices/pri_1"] {
+        let invalid_id_response = app()
+            .oneshot(request(finance, second_plan, invalid_id))
+            .await
+            .unwrap();
+        assert_eq!(
+            invalid_id_response.status(),
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+    }
+    assert_eq!(
+        stand_in.received_requests().await.unwrap().len(),
+        calls_before_invalid_ids,
+        "invalid identifiers must be rejected before any Paddle request"
+    );
+
+    let no_provider_config = test_config();
+    let not_configured =
+        router::app_with_test_routes(app_state_with_config(pool.clone(), no_provider_config))
+            .oneshot(request(finance, second_plan, &price_success))
+            .await
+            .unwrap();
+    assert_eq!(not_configured.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+    let run_id = Uuid::new_v4().simple().to_string();
+    let mut seeded_issues = Vec::new();
+    let issues_created_at = chrono::Utc::now() + chrono::Duration::days(36_500);
+    for state in ["failed", "unmatched", "conflict", "unknown_price"] {
+        let event_id = format!("evt_issue_{state}_{run_id}");
+        let error_code = format!("{state}_error");
+        let id: Uuid = sqlx::query_scalar(
+            "INSERT INTO billing_provider_events (paddle_event_id,event_type,occurred_at,state,error_code,created_at) \
+             VALUES ($1,'subscription.updated',now(),$2,$3,$4) RETURNING id",
+        )
+        .bind(&event_id)
+        .bind(state)
+        .bind(&error_code)
+        .bind(issues_created_at)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        seeded_issues.push((
+            id,
+            event_id,
+            state.to_owned(),
+            error_code,
+            issues_created_at,
+        ));
+    }
+    let issues_response = app()
+        .oneshot(platform_request(
+            "/api/v1/platform/billing/issues?limit=2",
+            Method::GET,
+            finance,
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(issues_response.status(), StatusCode::OK);
+    let first_page = body_json(issues_response).await;
+    assert_eq!(first_page["items"].as_array().unwrap().len(), 2);
+    let cursor = first_page["next_cursor"].as_str().unwrap();
+    let second_response = app()
+        .oneshot(platform_request(
+            &format!("/api/v1/platform/billing/issues?limit=2&cursor={cursor}"),
+            Method::GET,
+            finance,
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(second_response.status(), StatusCode::OK);
+    let second_page = body_json(second_response).await;
+    assert_eq!(second_page["items"].as_array().unwrap().len(), 2);
+    let mut issue_items = first_page["items"].as_array().unwrap().clone();
+    issue_items.extend(second_page["items"].as_array().unwrap().iter().cloned());
+    let mut listed_states: Vec<String> = issue_items
+        .iter()
+        .map(|item| item["state"].as_str().unwrap().to_owned())
+        .collect();
+    listed_states.sort();
+    assert_eq!(
+        listed_states,
+        vec!["conflict", "failed", "unknown_price", "unmatched"]
+    );
+    for (id, event_id, state, error_code, created_at) in &seeded_issues {
+        let item = issue_items
+            .iter()
+            .find(|item| item["event_id"] == *event_id)
+            .unwrap();
+        assert_eq!(item["id"], id.to_string());
+        assert_eq!(item["event_id"], event_id.as_str());
+        assert_eq!(item["event_type"], "subscription.updated");
+        assert_eq!(item["state"], state.as_str());
+        assert_eq!(item["error_code"], error_code.as_str());
+        let listed_at = chrono::DateTime::parse_from_rfc3339(item["created_at"].as_str().unwrap())
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        assert_eq!(listed_at, *created_at);
+    }
+    let issue_uuid = seeded_issues
+        .iter()
+        .find(|(_, _, state, _, _)| state == "failed")
+        .map(|(id, _, _, _, _)| *id)
+        .unwrap();
+    let forbidden_issues = app()
+        .oneshot(platform_request(
+            "/api/v1/platform/billing/issues",
+            Method::GET,
+            developer,
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(forbidden_issues.status(), StatusCode::FORBIDDEN);
+    let unknown_issue = app()
+        .oneshot(platform_request(
+            &format!("/api/v1/platform/billing/events/{}/retry", Uuid::new_v4()),
+            Method::POST,
+            finance,
+            Some(json!({})),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(unknown_issue.status(), StatusCode::NOT_FOUND);
+    let retry = app()
+        .oneshot(platform_request(
+            &format!("/api/v1/platform/billing/events/{issue_uuid}/retry"),
+            Method::POST,
+            finance,
+            Some(json!({})),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(retry.status(), StatusCode::ACCEPTED);
+    let forbidden_retry = app()
+        .oneshot(platform_request(
+            &format!("/api/v1/platform/billing/events/{issue_uuid}/retry"),
+            Method::POST,
+            developer,
+            Some(json!({})),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(forbidden_retry.status(), StatusCode::FORBIDDEN);
+}
+
+async fn create_paid_plan(pool: &sqlx::PgPool, user_id: Uuid, name: &str, cents: i32) -> Uuid {
+    let body =
+        json!({"name":format!("{name} {}",Uuid::new_v4().simple()),"monthly_price_cents":cents});
+    let response = send(
+        pool.clone(),
+        platform_request(CREATE_PLAN, Method::POST, user_id, Some(body)),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    body_json(response).await["id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap()
+}
+
+async fn process_until_terminal(pool: &sqlx::PgPool, event_row: Uuid) -> String {
+    for _ in 0..100 {
+        let state: String =
+            sqlx::query_scalar("SELECT state FROM billing_provider_events WHERE id=$1")
+                .bind(event_row)
+                .fetch_one(pool)
+                .await
+                .unwrap();
+        if state != "pending" && state != "failed" {
+            return state;
+        }
+        if !billing::infrastructure::events::process_one(pool)
+            .await
+            .unwrap()
+        {
+            tokio::task::yield_now().await;
+        }
+    }
+    sqlx::query_scalar("SELECT state FROM billing_provider_events WHERE id=$1")
+        .bind(event_row)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+#[serial(billing_platform)]
+async fn repeated_past_due_keeps_grace_and_canceled_notice_is_transition_only() {
+    let Some(pool) = get_pool().await else { return };
+    db::testing::migrate().await;
+    let tenant = seed_tenant(&pool, "Stable Paddle Dunning").await;
+    let plan = free_plan_id(&pool).await;
+    let sub_id = format!("sub_stable_{}", Uuid::new_v4().simple());
+    let baseline = chrono::Utc::now() - chrono::Duration::days(4);
+    let prior_event = format!("evt_prior_{}", Uuid::new_v4().simple());
+    let mut tenant_work = db::UnitOfWork::begin_for_tenant(&pool, tenant)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO tenant_subscriptions \
+         (tenant_id,plan_id,status,source,paddle_subscription_id,paddle_status,provider_occurred_at,provider_event_id) \
+         VALUES ($1,$2,'active','paddle',$3,'active',$4,$5)",
+    )
+    .bind(tenant).bind(plan).bind(&sub_id).bind(baseline).bind(prior_event)
+    .execute(tenant_work.conn()).await.unwrap();
+    tenant_work.commit().await.unwrap();
+
+    let mut event_rows = Vec::new();
+    for (name, event_status, at) in [
+        (
+            "past_due_1",
+            "past_due",
+            baseline + chrono::Duration::minutes(1),
+        ),
+        (
+            "past_due_2",
+            "past_due",
+            baseline + chrono::Duration::days(2),
+        ),
+        (
+            "canceled_1",
+            "canceled",
+            baseline + chrono::Duration::days(3),
+        ),
+        (
+            "canceled_2",
+            "canceled",
+            baseline + chrono::Duration::days(3) + chrono::Duration::minutes(1),
+        ),
+    ] {
+        let event_id = format!("evt_{name}_{}", Uuid::new_v4().simple());
+        let row_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO billing_provider_events (paddle_event_id,event_type,occurred_at,paddle_subscription_id,subscription_status) \
+             VALUES ($1,'subscription.updated',$2,$3,$4) RETURNING id",
+        )
+        .bind(event_id).bind(at).bind(&sub_id).bind(event_status)
+        .fetch_one(&pool).await.unwrap();
+        event_rows.push(row_id);
+    }
+    assert_eq!(
+        process_until_terminal(&pool, event_rows[0]).await,
+        "applied"
+    );
+    let mut tenant_work = db::UnitOfWork::begin_for_tenant(&pool, tenant)
+        .await
+        .unwrap();
+    let first_since: chrono::DateTime<chrono::Utc> =
+        sqlx::query_scalar("SELECT past_due_since FROM tenant_subscriptions WHERE tenant_id=$1")
+            .bind(tenant)
+            .fetch_one(tenant_work.conn())
+            .await
+            .unwrap();
+    tenant_work.commit().await.unwrap();
+    assert_eq!(first_since, baseline + chrono::Duration::minutes(1));
+    assert_eq!(
+        process_until_terminal(&pool, event_rows[1]).await,
+        "applied"
+    );
+    let mut tenant_work = db::UnitOfWork::begin_for_tenant(&pool, tenant)
+        .await
+        .unwrap();
+    let second_since: chrono::DateTime<chrono::Utc> =
+        sqlx::query_scalar("SELECT past_due_since FROM tenant_subscriptions WHERE tenant_id=$1")
+            .bind(tenant)
+            .fetch_one(tenant_work.conn())
+            .await
+            .unwrap();
+    tenant_work.commit().await.unwrap();
+    assert_eq!(second_since, first_since);
+    let mut tenant_work = db::UnitOfWork::begin_for_tenant(&pool, tenant)
+        .await
+        .unwrap();
+    let reminder_count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM billing_emails WHERE tenant_id=$1 AND kind IN ('past_due_started','past_due_day_3','past_due_day_6','paused')",
+    ).bind(tenant).fetch_one(tenant_work.conn()).await.unwrap();
+    tenant_work.commit().await.unwrap();
+    assert_eq!(reminder_count, 4);
+    assert_eq!(
+        process_until_terminal(&pool, event_rows[2]).await,
+        "applied"
+    );
+    assert_eq!(
+        process_until_terminal(&pool, event_rows[3]).await,
+        "applied"
+    );
+    let mut tenant_work = db::UnitOfWork::begin_for_tenant(&pool, tenant)
+        .await
+        .unwrap();
+    let canceled_notices: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM billing_emails WHERE tenant_id=$1 AND kind='canceled'",
+    )
+    .bind(tenant)
+    .fetch_one(tenant_work.conn())
+    .await
+    .unwrap();
+    tenant_work.commit().await.unwrap();
+    assert_eq!(canceled_notices, 1);
+}
+
+#[tokio::test]
+#[serial(billing_platform)]
+async fn billing_gate_and_real_overview_agree_on_grace_pause() {
+    let Some(pool) = get_pool().await else { return };
+    db::testing::migrate().await;
+    let tenant = seed_tenant(&pool, "Billing gate overview agreement").await;
+    let plan = free_plan_id(&pool).await;
+    let past_due_since = chrono::Utc::now() - chrono::Duration::days(8);
+    let mut tenant_work = db::UnitOfWork::begin_for_tenant(&pool, tenant)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO tenant_subscriptions (tenant_id,plan_id,status,source,past_due_since) VALUES ($1,$2,'past_due','manual',$3)")
+        .bind(tenant).bind(plan).bind(past_due_since).execute(tenant_work.conn()).await.unwrap();
+    tenant_work.commit().await.unwrap();
+
+    let gate = billing::enforcement::check(&pool, tenant).await.unwrap();
+    assert!(!gate.allowed);
+    assert_eq!(
+        gate.reason,
+        Some(billing::enforcement::PauseReason::SubscriptionStatus)
+    );
+
+    let context = tenancy::TenantContext {
+        tenant_id: tenant,
+        tenant_status: "active".into(),
+        principal_kind: identity::PrincipalKind::Tenant,
+        tenant_role: Some(authz::TenantRole::Owner),
+        permissions: authz::PermissionSet::default(),
+        request_id: "billing-overview-agreement".into(),
+    };
+    let response = billing::routes::get_billing_overview(axum::extract::State(pool), context).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = BodyExt::collect(response.into_body())
+        .await
+        .unwrap()
+        .to_bytes();
+    let overview: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(overview["ai_paused"], true);
+    assert_eq!(overview["ai_paused_reason"], "subscription_status");
+}
+
+#[tokio::test]
+#[serial(billing_platform)]
+async fn checkout_and_binding_resolve_events_and_failed_payment_cannot_overwrite_completed() {
+    let Some(pool) = get_pool().await else { return };
+    db::testing::migrate().await;
+    let tenant = seed_tenant(&pool, "Checkout and binding resolution").await;
+    let plan = free_plan_id(&pool).await;
+    let transaction_id = format!("txn_checkout_{}", Uuid::new_v4().simple());
+    let subscription_id = format!("sub_bound_{}", Uuid::new_v4().simple());
+    let mut tenant_work = db::UnitOfWork::begin_for_tenant(&pool, tenant)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO billing_checkouts (tenant_id,plan_id,paddle_transaction_id,bound_subscription_id,status,expires_at) VALUES ($1,$2,$3,$4,'open',now()+interval '1 day')")
+        .bind(tenant).bind(plan).bind(&transaction_id).bind(&subscription_id).execute(tenant_work.conn()).await.unwrap();
+    tenant_work.commit().await.unwrap();
+    let by_checkout: Option<Uuid> =
+        sqlx::query_scalar("SELECT xtenant.billing_provider_event_tenant($1,NULL,$2)")
+            .bind(&transaction_id)
+            .bind("evt_checkout_mapping")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let by_binding: Option<Uuid> =
+        sqlx::query_scalar("SELECT xtenant.billing_provider_event_tenant(NULL,$1,$2)")
+            .bind(&subscription_id)
+            .bind("evt_binding_mapping")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(by_checkout, Some(tenant));
+    assert_eq!(by_binding, Some(tenant));
+
+    let completed_id = format!("evt_tx_completed_{}", Uuid::new_v4().simple());
+    let completed_row: Uuid = sqlx::query_scalar(
+        "INSERT INTO billing_provider_events (paddle_event_id,event_type,occurred_at,paddle_transaction_id,currency_code,total_amount_cents,tax_amount_cents) \
+         VALUES ($1,'transaction.completed',now(),$2,'USD',1200,0) RETURNING id",
+    ).bind(&completed_id).bind(&transaction_id).fetch_one(&pool).await.unwrap();
+    assert_eq!(
+        process_until_terminal(&pool, completed_row).await,
+        "applied"
+    );
+    let mut tenant_work = db::UnitOfWork::begin_for_tenant(&pool, tenant)
+        .await
+        .unwrap();
+    let payment: (String, i64) = sqlx::query_as(
+        "SELECT status,total_amount_cents FROM billing_transactions WHERE paddle_transaction_id=$1",
+    )
+    .bind(&transaction_id)
+    .fetch_one(tenant_work.conn())
+    .await
+    .unwrap();
+    tenant_work.commit().await.unwrap();
+    assert_eq!(payment, ("completed".into(), 1200));
+    let mut tenant_work = db::UnitOfWork::begin_for_tenant(&pool, tenant)
+        .await
+        .unwrap();
+    let audited: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM audit_logs WHERE tenant_id=$1 AND action='billing_transaction.completed' AND details->>'event_id'=$2)")
+        .bind(tenant).bind(&completed_id).fetch_one(tenant_work.conn()).await.unwrap();
+    tenant_work.commit().await.unwrap();
+    assert!(audited);
+
+    let failed_id = format!("evt_tx_failed_{}", Uuid::new_v4().simple());
+    let failed_row: Uuid = sqlx::query_scalar(
+        "INSERT INTO billing_provider_events (paddle_event_id,event_type,occurred_at,paddle_transaction_id,currency_code,total_amount_cents) \
+         VALUES ($1,'transaction.payment_failed',now()+interval '1 second',$2,'USD',1200) RETURNING id",
+    ).bind(&failed_id).bind(&transaction_id).fetch_one(&pool).await.unwrap();
+    assert_eq!(process_until_terminal(&pool, failed_row).await, "ignored");
+    let mut tenant_work = db::UnitOfWork::begin_for_tenant(&pool, tenant)
+        .await
+        .unwrap();
+    let still_completed: String = sqlx::query_scalar(
+        "SELECT status FROM billing_transactions WHERE paddle_transaction_id=$1",
+    )
+    .bind(&transaction_id)
+    .fetch_one(tenant_work.conn())
+    .await
+    .unwrap();
+    tenant_work.commit().await.unwrap();
+    assert_eq!(still_completed, "completed");
+
+    for event_type in ["transaction.payment_failed", "transaction.canceled"] {
+        let event_id = format!(
+            "evt_unmapped_{}_{}",
+            event_type.replace('.', "_"),
+            Uuid::new_v4().simple()
+        );
+        let row_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO billing_provider_events (paddle_event_id,event_type,occurred_at) \
+             VALUES ($1,$2,now()) RETURNING id",
+        )
+        .bind(&event_id)
+        .bind(event_type)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(process_until_terminal(&pool, row_id).await, "ignored");
+        let applied_at: Option<chrono::DateTime<chrono::Utc>> =
+            sqlx::query_scalar("SELECT applied_at FROM billing_provider_events WHERE id=$1")
+                .bind(row_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert!(
+            applied_at.is_some(),
+            "unsupported payment event is terminal"
+        );
+    }
+}
+
+#[tokio::test]
+#[serial(billing_platform)]
+async fn unknown_price_applies_status_and_retry_after_link_switches_plan() {
+    let Some(pool) = get_pool().await else { return };
+    db::testing::migrate().await;
+    let tenant = seed_tenant(&pool, "Unknown Paddle Price").await;
+    let plan = free_plan_id(&pool).await;
+    let paid_plan: Uuid = sqlx::query_scalar(
+        "INSERT INTO billing_plans (name,monthly_price_cents,token_allowance,conversation_allowance) \
+         VALUES ($1,1200,100,10) RETURNING id",
+    ).bind(format!("Mapped {}",Uuid::new_v4().simple())).fetch_one(&pool).await.unwrap();
+    let sub_id = format!("sub_unknown_{}", Uuid::new_v4().simple());
+    let old_event = format!("evt_existing_{}", Uuid::new_v4().simple());
+    let unknown_price_id = format!("pri_unknown_{}", Uuid::new_v4().simple());
+    let start = chrono::Utc::now() - chrono::Duration::minutes(2);
+    let mut tenant_work = db::UnitOfWork::begin_for_tenant(&pool, tenant)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO tenant_subscriptions (tenant_id,plan_id,status,source,paddle_subscription_id,paddle_status,provider_occurred_at,provider_event_id) \
+         VALUES ($1,$2,'active','paddle',$3,'active',$4,$5)",
+    ).bind(tenant).bind(plan).bind(&sub_id).bind(start).bind(old_event).execute(tenant_work.conn()).await.unwrap();
+    tenant_work.commit().await.unwrap();
+    let event_id = format!("evt_price_{}", Uuid::new_v4().simple());
+    let event_row: Uuid = sqlx::query_scalar(
+        "INSERT INTO billing_provider_events (paddle_event_id,event_type,occurred_at,paddle_subscription_id,subscription_status,price_ids) \
+         VALUES ($1,'subscription.updated',$2,$3,'past_due',ARRAY[$4]) RETURNING id",
+    ).bind(&event_id).bind(start+chrono::Duration::minutes(1)).bind(&sub_id).bind(&unknown_price_id).fetch_one(&pool).await.unwrap();
+    assert_eq!(
+        process_until_terminal(&pool, event_row).await,
+        "unknown_price"
+    );
+    let mut tenant_work = db::UnitOfWork::begin_for_tenant(&pool, tenant)
+        .await
+        .unwrap();
+    let after_unknown: (Uuid, String, String) = sqlx::query_as(
+        "SELECT plan_id,status,paddle_status FROM tenant_subscriptions WHERE tenant_id=$1",
+    )
+    .bind(tenant)
+    .fetch_one(tenant_work.conn())
+    .await
+    .unwrap();
+    tenant_work.commit().await.unwrap();
+    assert_eq!(after_unknown, (plan, "past_due".into(), "past_due".into()));
+    sqlx::query("UPDATE billing_plans SET provider_price_id=$2 WHERE id=$1")
+        .bind(paid_plan)
+        .bind(&unknown_price_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE billing_provider_events SET state='pending',available_at=now(),error_code=NULL WHERE id=$1")
+        .bind(event_row).execute(&pool).await.unwrap();
+    assert_eq!(process_until_terminal(&pool, event_row).await, "applied");
+    let mut tenant_work = db::UnitOfWork::begin_for_tenant(&pool, tenant)
+        .await
+        .unwrap();
+    let after_retry: Uuid =
+        sqlx::query_scalar("SELECT plan_id FROM tenant_subscriptions WHERE tenant_id=$1")
+            .bind(tenant)
+            .fetch_one(tenant_work.conn())
+            .await
+            .unwrap();
+    tenant_work.commit().await.unwrap();
+    assert_eq!(after_retry, paid_plan);
+}
+
+struct RetryPaddle {
+    status: String,
+    fail_subscription_id: String,
+    cancel_calls: std::sync::Mutex<Vec<String>>,
+    fail_first_cancel: std::sync::atomic::AtomicBool,
+}
+
+#[async_trait::async_trait]
+impl billing::application::PaddleProvider for RetryPaddle {
+    async fn get_price(
+        &self,
+        price_id: &str,
+    ) -> Result<billing::application::PaddlePrice, billing::application::ProviderError> {
+        Ok(billing::application::PaddlePrice {
+            id: price_id.to_owned(),
+            currency_code: "USD".into(),
+            amount_minor: 100,
+            interval: "month".into(),
+            frequency: 1,
+        })
+    }
+    async fn get_subscription(
+        &self,
+        subscription_id: &str,
+    ) -> Result<billing::application::PaddleSubscription, billing::application::ProviderError> {
+        Ok(billing::application::PaddleSubscription {
+            id: subscription_id.to_owned(),
+            status: self.status.clone(),
+        })
+    }
+    async fn cancel_immediately(
+        &self,
+        subscription_id: &str,
+    ) -> Result<(), billing::application::ProviderError> {
+        self.cancel_calls
+            .lock()
+            .unwrap()
+            .push(subscription_id.to_owned());
+        if subscription_id == self.fail_subscription_id
+            && self
+                .fail_first_cancel
+                .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            Err(billing::application::ProviderError::Request)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+#[tokio::test]
+#[serial(billing_platform)]
+async fn deleted_paused_subscription_is_canceled_and_retried() {
+    let Some(pool) = get_pool().await else { return };
+    db::testing::migrate().await;
+    let tenant = seed_tenant(&pool, "Deleted Paused Paddle").await;
+    let plan = free_plan_id(&pool).await;
+    let subscription_id = format!("sub_deleted_{}", Uuid::new_v4().simple());
+    let mut tenant_work = db::UnitOfWork::begin_for_tenant(&pool, tenant)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO tenant_subscriptions (tenant_id,plan_id,status,source,paddle_subscription_id,paddle_status) VALUES ($1,$2,'canceled','paddle',$3,'paused')")
+        .bind(tenant).bind(plan).bind(&subscription_id).execute(tenant_work.conn()).await.unwrap();
+    tenant_work.commit().await.unwrap();
+    sqlx::query("UPDATE tenants SET deleted_at=now() WHERE id=$1")
+        .bind(tenant)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let provider = RetryPaddle {
+        status: "paused".into(),
+        fail_subscription_id: subscription_id.clone(),
+        cancel_calls: std::sync::Mutex::new(Vec::new()),
+        fail_first_cancel: std::sync::atomic::AtomicBool::new(true),
+    };
+    billing::infrastructure::events::cancel_deleted_tenants_once(&pool, &provider)
+        .await
+        .unwrap();
+    let mut tenant_work = db::UnitOfWork::begin_for_tenant(&pool, tenant)
+        .await
+        .unwrap();
+    let after_failure: (Option<chrono::DateTime<chrono::Utc>>,Option<chrono::DateTime<chrono::Utc>>) = sqlx::query_as(
+        "SELECT deletion_cancel_claimed_at,deletion_cancel_available_at FROM tenant_subscriptions WHERE tenant_id=$1",
+    ).bind(tenant).fetch_one(tenant_work.conn()).await.unwrap();
+    tenant_work.commit().await.unwrap();
+    assert!(after_failure.0.is_none());
+    assert!(after_failure.1.is_some());
+    let mut tenant_work = db::UnitOfWork::begin_for_tenant(&pool, tenant)
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE tenant_subscriptions SET deletion_cancel_available_at=now() WHERE tenant_id=$1",
+    )
+    .bind(tenant)
+    .execute(tenant_work.conn())
+    .await
+    .unwrap();
+    tenant_work.commit().await.unwrap();
+    billing::infrastructure::events::cancel_deleted_tenants_once(&pool, &provider)
+        .await
+        .unwrap();
+    assert_eq!(
+        provider
+            .cancel_calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|id| id.as_str() == subscription_id.as_str())
+            .count(),
+        2
+    );
+    let mut tenant_work = db::UnitOfWork::begin_for_tenant(&pool, tenant)
+        .await
+        .unwrap();
+    let retry_state: (Option<chrono::DateTime<chrono::Utc>>,Option<chrono::DateTime<chrono::Utc>>) = sqlx::query_as(
+        "SELECT deletion_cancel_claimed_at,deletion_cancel_available_at FROM tenant_subscriptions WHERE tenant_id=$1",
+    ).bind(tenant).fetch_one(tenant_work.conn()).await.unwrap();
+    tenant_work.commit().await.unwrap();
+    assert_eq!(retry_state, (None, None));
+    let mut tenant_work = db::UnitOfWork::begin_for_tenant(&pool, tenant)
+        .await
+        .unwrap();
+    let raw_status: String =
+        sqlx::query_scalar("SELECT paddle_status FROM tenant_subscriptions WHERE tenant_id=$1")
+            .bind(tenant)
+            .fetch_one(tenant_work.conn())
+            .await
+            .unwrap();
+    tenant_work.commit().await.unwrap();
+    assert_eq!(raw_status, "canceled");
+}
+
+#[tokio::test]
+#[serial(billing_platform)]
+async fn provider_event_retention_deletes_only_applied_rows_older_than_ninety_days_in_batches() {
+    let Some(pool) = get_pool().await else { return };
+    db::testing::migrate().await;
+    let applied = format!("evt_retained_{}", Uuid::new_v4().simple());
+    let pending = format!("evt_pending_{}", Uuid::new_v4().simple());
+    let applied_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO billing_provider_events (paddle_event_id,event_type,occurred_at,state,applied_at) \
+         VALUES ($1,'customer.updated',now()-interval '91 days','applied',now()-interval '91 days') RETURNING id",
+    ).bind(applied).fetch_one(&pool).await.unwrap();
+    let pending_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO billing_provider_events (paddle_event_id,event_type,occurred_at,state,created_at) \
+         VALUES ($1,'customer.updated',now()-interval '91 days','pending',now()-interval '91 days') RETURNING id",
+    ).bind(pending).fetch_one(&pool).await.unwrap();
+    let deleted = billing::infrastructure::events::delete_applied_events_batch(&pool)
+        .await
+        .unwrap();
+    assert_eq!(deleted, 1);
+    let applied_exists: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM billing_provider_events WHERE id=$1)")
+            .bind(applied_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let pending_exists: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM billing_provider_events WHERE id=$1)")
+            .bind(pending_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(!applied_exists);
+    assert!(pending_exists);
+}
+
+#[derive(Default)]
+struct ReminderRecorder {
+    calls: std::sync::Mutex<Vec<String>>,
+    fail_once_for: String,
+    failed: std::sync::atomic::AtomicBool,
+}
+
+#[async_trait::async_trait]
+impl email::EmailSender for ReminderRecorder {
+    fn is_configured(&self) -> bool {
+        true
+    }
+    async fn send(&self, message: email::EmailMessage) -> email::EmailDeliveryStatus {
+        self.calls.lock().unwrap().push(message.to.clone());
+        if message.to == self.fail_once_for
+            && !self.failed.swap(true, std::sync::atomic::Ordering::SeqCst)
+        {
+            email::EmailDeliveryStatus::Failed("temporary failure".into())
+        } else {
+            email::EmailDeliveryStatus::Sent
+        }
+    }
+}
+
+#[tokio::test]
+#[serial(billing_platform)]
+async fn billing_reminder_retries_only_undelivered_recipients_and_stops_after_recovery() {
+    let Some(pool) = get_pool().await else { return };
+    db::testing::migrate().await;
+    let tenant = seed_tenant(&pool, "Reminder recipient retry").await;
+    let plan = free_plan_id(&pool).await;
+    let first_user = seed_user(&pool, None).await;
+    let second_user = seed_user(&pool, None).await;
+    let deleted_user = seed_user(&pool, None).await;
+    let mut tenant_work = db::UnitOfWork::begin_for_tenant(&pool, tenant)
+        .await
+        .unwrap();
+    for user in [first_user, second_user, deleted_user] {
+        sqlx::query("INSERT INTO tenant_memberships (tenant_id,user_id,role,status) VALUES ($1,$2,'owner','active')")
+            .bind(tenant).bind(user).execute(tenant_work.conn()).await.unwrap();
+    }
+    tenant_work.commit().await.unwrap();
+    sqlx::query("UPDATE users SET deleted_at=now() WHERE id=$1")
+        .bind(deleted_user)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let manager_ids = tenancy::members::billing_manager_user_ids(&pool, tenant)
+        .await
+        .unwrap();
+    assert_eq!(manager_ids.len(), 2);
+    assert!(!manager_ids.contains(&deleted_user));
+    let failed_email: String = sqlx::query_scalar("SELECT email FROM users WHERE id=$1")
+        .bind(second_user)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let started = chrono::Utc::now() - chrono::Duration::hours(1);
+    let mut tenant_work = db::UnitOfWork::begin_for_tenant(&pool, tenant)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO tenant_subscriptions (tenant_id,plan_id,status,source,past_due_since) VALUES ($1,$2,'past_due','manual',$3)")
+        .bind(tenant).bind(plan).bind(started).execute(tenant_work.conn()).await.unwrap();
+    sqlx::query("INSERT INTO billing_emails (tenant_id,kind,period_started_at,available_at) VALUES ($1,'past_due_started',$2,now())")
+        .bind(tenant).bind(started).execute(tenant_work.conn()).await.unwrap();
+    tenant_work.commit().await.unwrap();
+    let sender = ReminderRecorder {
+        calls: std::sync::Mutex::new(Vec::new()),
+        fail_once_for: failed_email.clone(),
+        failed: std::sync::atomic::AtomicBool::new(false),
+    };
+    assert!(
+        billing::infrastructure::events::deliver_one_reminder_for_tenant(
+            &pool,
+            &sender,
+            "https://dashboard.example.test",
+            Some(tenant),
+        )
+        .await
+        .unwrap()
+    );
+    let first_calls = sender.calls.lock().unwrap().clone();
+    assert_eq!(first_calls.len(), 2);
+    let mut tenant_work = db::UnitOfWork::begin_for_tenant(&pool, tenant)
+        .await
+        .unwrap();
+    let delivery: (String,Vec<Uuid>) = sqlx::query_as("SELECT status,delivered_user_ids FROM billing_emails WHERE tenant_id=$1 AND kind='past_due_started'")
+        .bind(tenant).fetch_one(tenant_work.conn()).await.unwrap();
+    tenant_work.commit().await.unwrap();
+    assert_eq!(delivery.0, "pending");
+    assert_eq!(delivery.1.len(), 1);
+    let mut tenant_work = db::UnitOfWork::begin_for_tenant(&pool, tenant)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE billing_emails SET available_at=now() WHERE tenant_id=$1 AND kind='past_due_started'")
+        .bind(tenant).execute(tenant_work.conn()).await.unwrap();
+    tenant_work.commit().await.unwrap();
+    assert!(
+        billing::infrastructure::events::deliver_one_reminder_for_tenant(
+            &pool,
+            &sender,
+            "https://dashboard.example.test",
+            Some(tenant),
+        )
+        .await
+        .unwrap()
+    );
+    let calls = sender.calls.lock().unwrap().clone();
+    assert_eq!(calls.len(), 3);
+    assert_eq!(
+        calls.iter().filter(|email| **email == failed_email).count(),
+        2
+    );
+    let mut tenant_work = db::UnitOfWork::begin_for_tenant(&pool, tenant)
+        .await
+        .unwrap();
+    let final_status: String = sqlx::query_scalar(
+        "SELECT status FROM billing_emails WHERE tenant_id=$1 AND kind='past_due_started'",
+    )
+    .bind(tenant)
+    .fetch_one(tenant_work.conn())
+    .await
+    .unwrap();
+    tenant_work.commit().await.unwrap();
+    assert_eq!(final_status, "sent");
+
+    sqlx::query("UPDATE users SET deleted_at=now() WHERE id=ANY($1)")
+        .bind([first_user, second_user])
+        .execute(&pool)
+        .await
+        .unwrap();
+    let no_recipient_kind = "past_due_day_6";
+    let mut tenant_work = db::UnitOfWork::begin_for_tenant(&pool, tenant)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO billing_emails (tenant_id,kind,period_started_at,available_at) VALUES ($1,$2,$3,now())")
+        .bind(tenant).bind(no_recipient_kind).bind(started).execute(tenant_work.conn()).await.unwrap();
+    tenant_work.commit().await.unwrap();
+    assert!(
+        billing::infrastructure::events::deliver_one_reminder_for_tenant(
+            &pool,
+            &sender,
+            "https://dashboard.example.test",
+            Some(tenant),
+        )
+        .await
+        .unwrap()
+    );
+    assert_eq!(sender.calls.lock().unwrap().len(), 3);
+    let mut tenant_work = db::UnitOfWork::begin_for_tenant(&pool, tenant)
+        .await
+        .unwrap();
+    let no_recipient_status: String =
+        sqlx::query_scalar("SELECT status FROM billing_emails WHERE tenant_id=$1 AND kind=$2")
+            .bind(tenant)
+            .bind(no_recipient_kind)
+            .fetch_one(tenant_work.conn())
+            .await
+            .unwrap();
+    tenant_work.commit().await.unwrap();
+    assert_eq!(
+        no_recipient_status, "sent",
+        "no usable recipients is terminal"
+    );
+
+    let mut tenant_work = db::UnitOfWork::begin_for_tenant(&pool, tenant)
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE tenant_subscriptions SET status='active',past_due_since=NULL WHERE tenant_id=$1",
+    )
+    .bind(tenant)
+    .execute(tenant_work.conn())
+    .await
+    .unwrap();
+    tenant_work.commit().await.unwrap();
+    let mut tenant_work = db::UnitOfWork::begin_for_tenant(&pool, tenant)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO billing_emails (tenant_id,kind,period_started_at,available_at) VALUES ($1,'past_due_day_3',$2,now())")
+        .bind(tenant).bind(started).execute(tenant_work.conn()).await.unwrap();
+    tenant_work.commit().await.unwrap();
+    assert!(
+        billing::infrastructure::events::deliver_one_reminder_for_tenant(
+            &pool,
+            &sender,
+            "https://dashboard.example.test",
+            Some(tenant),
+        )
+        .await
+        .unwrap()
+    );
+    assert_eq!(
+        sender.calls.lock().unwrap().len(),
+        3,
+        "recovery must suppress queued reminders"
+    );
+
+    let deleted_tenant = seed_tenant(&pool, "Deleted reminder target").await;
+    let deleted_period = chrono::Utc::now();
+    let mut tenant_work = db::UnitOfWork::begin_for_tenant(&pool, deleted_tenant)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO billing_emails (tenant_id,kind,period_started_at,available_at) VALUES ($1,'canceled',$2,now())")
+        .bind(deleted_tenant).bind(deleted_period).execute(tenant_work.conn()).await.unwrap();
+    tenant_work.commit().await.unwrap();
+    sqlx::query("UPDATE tenants SET deleted_at=now() WHERE id=$1")
+        .bind(deleted_tenant)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(
+        billing::infrastructure::events::deliver_one_reminder_for_tenant(
+            &pool,
+            &sender,
+            "https://dashboard.example.test",
+            Some(deleted_tenant),
+        )
+        .await
+        .unwrap()
+    );
+    assert_eq!(
+        sender.calls.lock().unwrap().len(),
+        3,
+        "deleted tenants must receive no reminder"
+    );
+    let mut tenant_work = db::UnitOfWork::begin_for_tenant(&pool, deleted_tenant)
+        .await
+        .unwrap();
+    let deleted_email_status: String = sqlx::query_scalar(
+        "SELECT status FROM billing_emails WHERE tenant_id=$1 AND kind='canceled'",
+    )
+    .bind(deleted_tenant)
+    .fetch_one(tenant_work.conn())
+    .await
+    .unwrap();
+    tenant_work.commit().await.unwrap();
+    assert_eq!(deleted_email_status, "sent");
 }

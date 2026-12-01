@@ -162,12 +162,33 @@ async fn conversations_at_limit_pauses() {
 
 #[tokio::test]
 #[serial]
-async fn past_due_subscription_pauses_regardless_of_usage() {
+async fn past_due_subscription_keeps_replies_during_the_grace_period() {
     let Some(pool) = get_pool().await else { return };
     setup(&pool).await;
     let tenant_id = seed_tenant(&pool).await;
     let plan_id = create_plan(&pool, "Any Plan", Some(1_000_000), Some(10_000)).await;
     subscribe(&pool, tenant_id, plan_id, "past_due").await;
+
+    let decision = billing::enforcement::check(&pool, tenant_id).await.unwrap();
+    assert!(decision.allowed);
+    assert_eq!(decision.reason, None);
+}
+
+#[tokio::test]
+#[serial]
+async fn past_due_subscription_pauses_at_the_seven_day_boundary() {
+    let Some(pool) = get_pool().await else { return };
+    setup(&pool).await;
+    let tenant_id = seed_tenant(&pool).await;
+    let plan_id = create_plan(&pool, "Any Plan", Some(1_000_000), Some(10_000)).await;
+    subscribe(&pool, tenant_id, plan_id, "past_due").await;
+    sqlx::query(
+        "UPDATE tenant_subscriptions SET past_due_since = now() - interval '7 days' WHERE tenant_id = $1",
+    )
+    .bind(tenant_id)
+    .execute(&db::testing::seed_pool())
+    .await
+    .unwrap();
 
     let decision = billing::enforcement::check(&pool, tenant_id).await.unwrap();
     assert!(!decision.allowed);

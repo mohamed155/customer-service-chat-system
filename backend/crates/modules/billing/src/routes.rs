@@ -29,37 +29,44 @@ pub async fn get_billing_overview(
     State(pool): State<PgPool>,
     ctx: tenancy::TenantContext,
 ) -> Response {
-    let period = queries::current_period(Utc::now());
+    let now = Utc::now();
+    let period = queries::current_period(now);
     match async {
-        let (plan, subscription_status) = queries::effective_plan(&pool, ctx.tenant_id).await?;
+        let subscription = queries::effective_plan(&pool, ctx.tenant_id).await?;
         let token_used = queries::token_usage(&pool, ctx.tenant_id, period.0, period.1).await?;
         let conv_used =
             queries::conversation_usage(&pool, ctx.tenant_id, period.0, period.1).await?;
-        Ok::<_, sqlx::Error>((plan, subscription_status, token_used, conv_used))
+        Ok::<_, sqlx::Error>((subscription, token_used, conv_used))
     }
     .await
     {
-        Ok((plan, subscription_status, token_used, conv_used)) => {
-            let tokens = model::metric_usage(token_used, plan.token_allowance);
-            let conversations =
-                model::metric_usage(conv_used, plan.conversation_allowance.map(|v| v as i64));
-            let (ai_paused, ai_paused_reason) = match subscription_status.as_str() {
-                "past_due" | "canceled" => (true, Some("subscription_status".into())),
-                _ => {
-                    if tokens.state == "exceeded" {
-                        (true, Some("token_limit".into()))
-                    } else if conversations.state == "exceeded" {
-                        (true, Some("conversation_limit".into()))
-                    } else {
-                        (false, None)
-                    }
+        Ok((subscription, token_used, conv_used)) => {
+            let tokens = model::metric_usage(token_used, subscription.plan.token_allowance);
+            let conversations = model::metric_usage(
+                conv_used,
+                subscription.plan.conversation_allowance.map(|v| v as i64),
+            );
+            let pause = crate::domain::policy::subscription_pause(
+                &subscription.status,
+                subscription.past_due_since,
+                now,
+            );
+            let (ai_paused, ai_paused_reason) = if pause.paused {
+                (true, pause.reason.map(str::to_owned))
+            } else {
+                match (tokens.state.as_str(), conversations.state.as_str()) {
+                    ("exceeded", _) => (true, Some("token_limit".into())),
+                    (_, "exceeded") => (true, Some("conversation_limit".into())),
+                    _ => (false, None),
                 }
             };
             (
                 StatusCode::OK,
                 Json(model::BillingOverviewDto {
-                    plan,
-                    subscription_status,
+                    plan: subscription.plan,
+                    subscription_status: subscription.status,
+                    subscription_source: subscription.source,
+                    pause_at: pause.pause_at,
                     period: model::PeriodDto {
                         start: period.0,
                         end: period.1,
@@ -330,7 +337,7 @@ pub async fn list_subscriptions(
         (status = 200, description = "Subscription updated.", body = model::SubscriptionDto),
         (status = 403, description = "Forbidden — missing platform.billing.manage permission."),
         (status = 404, description = "Tenant or plan not found."),
-        (status = 409, description = "Plan is retired."),
+        (status = 409, description = "Plan is retired or subscription is provider-managed.", body = kernel::ErrorEnvelope),
         (status = 422, description = "Invalid status."),
         (status = 500, description = "Internal server error."),
     ),
@@ -393,6 +400,10 @@ pub async fn put_subscription(
         }
         (outcome, ..) if outcome == "retired_plan" => {
             return ApiError::conflict("Cannot assign a retired plan to a tenant").into_response();
+        }
+        (outcome, ..) if outcome == "provider_managed" => {
+            return ApiError::conflict("A live Paddle subscription cannot be changed manually")
+                .into_response();
         }
         (outcome, ..) => {
             tracing::error!(%outcome, "put_subscription: unexpected outcome");

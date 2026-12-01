@@ -4,6 +4,14 @@ use uuid::Uuid;
 
 use crate::model;
 
+#[derive(Debug, Clone)]
+pub struct EffectivePlan {
+    pub plan: model::PlanDto,
+    pub status: String,
+    pub source: String,
+    pub past_due_since: Option<DateTime<Utc>>,
+}
+
 /// The calendar month `now` falls in, as `[start, end)` in UTC.
 // The dates are the 1st of a month at midnight, always valid. Only a year beyond chrono's range
 // (262142) could make `from_ymd_opt` return `None`, and `now` itself is already inside it.
@@ -26,12 +34,9 @@ pub fn current_period(now: DateTime<Utc>) -> (DateTime<Utc>, DateTime<Utc>) {
     (start, end)
 }
 
-pub async fn effective_plan(
-    pool: &PgPool,
-    tenant_id: Uuid,
-) -> sqlx::Result<(model::PlanDto, String)> {
+pub async fn effective_plan(pool: &PgPool, tenant_id: Uuid) -> sqlx::Result<EffectivePlan> {
     let mut uow = db::UnitOfWork::begin_for_tenant(pool, tenant_id).await?;
-    let result: sqlx::Result<(model::PlanDto, String)> = async {
+    let result: sqlx::Result<EffectivePlan> = async {
         let row = sqlx::query_as::<
             _,
             (
@@ -42,13 +47,16 @@ pub async fn effective_plan(
                 Option<i32>,
                 bool,
                 String,
+                Option<String>,
                 String,
+                String,
+                Option<DateTime<Utc>>,
             ),
         >(
             r#"
         SELECT p.id, p.name, p.monthly_price_cents, p.token_allowance,
-               p.conversation_allowance, p.is_default, p.status,
-               s.status AS subscription_status
+               p.conversation_allowance, p.is_default, p.status,p.provider_price_id,
+               s.status AS subscription_status, s.source, s.past_due_since
         FROM tenant_subscriptions s
         JOIN billing_plans p ON p.id = s.plan_id
         WHERE s.tenant_id = $1
@@ -66,11 +74,14 @@ pub async fn effective_plan(
             conversation_allowance,
             is_default,
             status,
+            provider_price_id,
             subscription_status,
+            source,
+            past_due_since,
         )) = row
         {
-            Ok((
-                model::PlanDto {
+            Ok(EffectivePlan {
+                plan: model::PlanDto {
                     id,
                     name,
                     monthly_price_cents,
@@ -78,14 +89,17 @@ pub async fn effective_plan(
                     conversation_allowance,
                     is_default,
                     status,
+                    provider_price_id,
                 },
-                subscription_status,
-            ))
+                status: subscription_status,
+                source,
+                past_due_since,
+            })
         } else {
             let default = sqlx::query_as::<_, model::PlanDto>(
                 r#"
             SELECT id, name, monthly_price_cents, token_allowance,
-                   conversation_allowance, is_default, status
+                   conversation_allowance, is_default, status,provider_price_id
             FROM billing_plans
             WHERE is_default = true
             LIMIT 1
@@ -94,7 +108,12 @@ pub async fn effective_plan(
             .fetch_one(uow.conn())
             .await?;
 
-            Ok((default, "active".into()))
+            Ok(EffectivePlan {
+                plan: default,
+                status: "active".into(),
+                source: "manual".into(),
+                past_due_since: None,
+            })
         }
     }
     .await;
@@ -164,7 +183,7 @@ pub async fn conversation_usage(
 pub async fn list_plans(pool: &PgPool) -> sqlx::Result<Vec<model::PlanDto>> {
     sqlx::query_as::<_, model::PlanDto>(
         "SELECT id, name, monthly_price_cents, token_allowance, conversation_allowance, \
-         is_default, status FROM billing_plans ORDER BY created_at ASC",
+         is_default, status,provider_price_id FROM billing_plans ORDER BY created_at ASC",
     )
     .fetch_all(pool)
     .await
@@ -179,7 +198,7 @@ pub async fn create_plan(
          conversation_allowance, is_default, status) \
          VALUES ($1, $2, $3, $4, false, 'active') \
          RETURNING id, name, monthly_price_cents, token_allowance, \
-         conversation_allowance, is_default, status",
+         conversation_allowance, is_default, status,provider_price_id",
     )
     .bind(&req.name)
     .bind(req.monthly_price_cents)
@@ -192,7 +211,7 @@ pub async fn create_plan(
 pub async fn plan_by_id(pool: &PgPool, plan_id: Uuid) -> sqlx::Result<Option<model::PlanDto>> {
     sqlx::query_as::<_, model::PlanDto>(
         "SELECT id, name, monthly_price_cents, token_allowance, conversation_allowance, \
-         is_default, status FROM billing_plans WHERE id = $1",
+         is_default, status,provider_price_id FROM billing_plans WHERE id = $1",
     )
     .bind(plan_id)
     .fetch_optional(pool)
@@ -205,7 +224,7 @@ pub async fn plan_by_id_for_update(
 ) -> sqlx::Result<Option<model::PlanDto>> {
     sqlx::query_as::<_, model::PlanDto>(
         "SELECT id, name, monthly_price_cents, token_allowance, conversation_allowance, \
-         is_default, status FROM billing_plans WHERE id = $1 FOR UPDATE",
+         is_default, status,provider_price_id FROM billing_plans WHERE id = $1 FOR UPDATE",
     )
     .bind(plan_id)
     .fetch_optional(&mut **tx)
@@ -220,7 +239,7 @@ pub async fn set_plan_status(
     sqlx::query_as::<_, model::PlanDto>(
         "UPDATE billing_plans SET status = $1 WHERE id = $2 \
          RETURNING id, name, monthly_price_cents, token_allowance, \
-         conversation_allowance, is_default, status",
+         conversation_allowance, is_default, status,provider_price_id",
     )
     .bind(status)
     .bind(plan_id)

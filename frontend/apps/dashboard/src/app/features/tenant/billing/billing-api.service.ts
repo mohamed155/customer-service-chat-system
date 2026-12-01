@@ -14,7 +14,7 @@ export class BillingApiService {
 
   getOverview(): Observable<ApiResponse<BillingOverview>> {
     return this.api
-      .get<{ data: BillingOverviewWire }>('/tenant/billing/overview')
-      .pipe(map(({ data, ...rest }) => ({ ...rest, data: billingOverviewFromWire(data.data) })));
+      .get<BillingOverviewWire>('/tenant/billing/overview')
+      .pipe(map(({ data, ...rest }) => ({ ...rest, data: billingOverviewFromWire(data) })));
   }
 }

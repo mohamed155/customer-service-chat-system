@@ -106,6 +106,10 @@ function subscriptionTone(status: string): BadgeTone {
         font-size: var(--app-font-sm);
         color: var(--app-text-2);
       }
+      .pause-date {
+        margin: var(--app-space-2) 0 var(--app-space-4);
+        color: var(--app-text-2);
+      }
       .metric-row {
         display: flex;
         align-items: baseline;

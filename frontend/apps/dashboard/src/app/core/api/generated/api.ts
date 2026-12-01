@@ -278,6 +278,23 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/hooks/billing/paddle': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Receive a Paddle billing event */
+    post: operations['receive_paddle_billing_webhook'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/hooks/v1/{token}': {
     parameters: {
       query?: never;
@@ -563,6 +580,38 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/platform/billing/events/{id}/retry': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: operations['retry_billing_provider_event'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/platform/billing/issues': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: operations['list_billing_provider_issues'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/platform/billing/plans': {
     parameters: {
       query?: never;
@@ -596,6 +645,23 @@ export interface paths {
     head?: never;
     /** Update a billing plan's status */
     patch: operations['update_billing_plan'];
+    trace?: never;
+  };
+  '/platform/billing/plans/{plan_id}/provider-price': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    /** Link an immutable Paddle price to a billing plan */
+    put: operations['link_billing_provider_price'];
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
     trace?: never;
   };
   '/platform/billing/subscriptions': {
@@ -2644,8 +2710,11 @@ export interface components {
     BillingOverviewDto: {
       ai_paused: boolean;
       ai_paused_reason?: string | null;
+      /** Format: date-time */
+      pause_at?: string | null;
       period: components['schemas']['PeriodDto'];
       plan: components['schemas']['PlanDto'];
+      subscription_source: string;
       subscription_status: string;
       usage: components['schemas']['UsageDto'];
     };
@@ -3700,6 +3769,7 @@ export interface components {
       /** Format: int32 */
       monthly_price_cents: number;
       name: string;
+      provider_price_id?: string | null;
       status: string;
       /** Format: int64 */
       token_allowance?: number | null;
@@ -3848,6 +3918,20 @@ export interface components {
       occurred_at: string;
       provider: string;
     };
+    ProviderIssue: {
+      /** Format: date-time */
+      created_at: string;
+      error_code?: string | null;
+      event_id: string;
+      event_type: string;
+      /** Format: uuid */
+      id: string;
+      state: string;
+    };
+    ProviderIssueList: {
+      items: components['schemas']['ProviderIssue'][];
+      next_cursor?: string | null;
+    };
     ProviderMetricsDto: {
       /** Format: double */
       failure_rate?: number | null;
@@ -3873,6 +3957,9 @@ export interface components {
       credentialAvailable: boolean;
       models: string[];
       provider: string;
+    };
+    ProviderPriceRequest: {
+      provider_price_id: string;
     };
     ProviderSelectionInfo: {
       model?: string | null;
@@ -5249,6 +5336,48 @@ export interface operations {
       };
     };
   };
+  receive_paddle_billing_webhook: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': unknown;
+      };
+    };
+    responses: {
+      /** @description Event stored or already received. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description Webhook rejected. */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorEnvelope'];
+          'application/problem+json': components['schemas']['ProblemDetails'];
+        };
+      };
+      /** @description Webhook storage failed. */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorEnvelope'];
+          'application/problem+json': components['schemas']['ProblemDetails'];
+        };
+      };
+    };
+  };
   receive_webhook: {
     parameters: {
       query?: never;
@@ -6268,6 +6397,109 @@ export interface operations {
       };
     };
   };
+  retry_billing_provider_event: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Event returned to the queue */
+      202: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description Forbidden */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorEnvelope'];
+          'application/problem+json': components['schemas']['ProblemDetails'];
+        };
+      };
+      /** @description Issue not found */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorEnvelope'];
+          'application/problem+json': components['schemas']['ProblemDetails'];
+        };
+      };
+      /** @description Internal server error */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorEnvelope'];
+          'application/problem+json': components['schemas']['ProblemDetails'];
+        };
+      };
+    };
+  };
+  list_billing_provider_issues: {
+    parameters: {
+      query?: {
+        cursor?: string | null;
+        limit?: number | null;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Unresolved Paddle events */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ProviderIssueList'];
+        };
+      };
+      /** @description Forbidden */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorEnvelope'];
+          'application/problem+json': components['schemas']['ProblemDetails'];
+        };
+      };
+      /** @description Invalid cursor */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorEnvelope'];
+          'application/problem+json': components['schemas']['ProblemDetails'];
+        };
+      };
+      /** @description Internal server error */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorEnvelope'];
+          'application/problem+json': components['schemas']['ProblemDetails'];
+        };
+      };
+    };
+  };
   list_billing_plans: {
     parameters: {
       query?: never;
@@ -6416,6 +6648,92 @@ export interface operations {
       };
     };
   };
+  link_billing_provider_price: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        plan_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['ProviderPriceRequest'];
+      };
+    };
+    responses: {
+      /** @description Price linked */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['PlanDto'];
+        };
+      };
+      /** @description Forbidden */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorEnvelope'];
+          'application/problem+json': components['schemas']['ProblemDetails'];
+        };
+      };
+      /** @description Plan not found */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorEnvelope'];
+          'application/problem+json': components['schemas']['ProblemDetails'];
+        };
+      };
+      /** @description Price already linked or plan link is immutable */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorEnvelope'];
+          'application/problem+json': components['schemas']['ProblemDetails'];
+        };
+      };
+      /** @description Price does not match the plan */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorEnvelope'];
+          'application/problem+json': components['schemas']['ProblemDetails'];
+        };
+      };
+      /** @description Internal server error */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorEnvelope'];
+          'application/problem+json': components['schemas']['ProblemDetails'];
+        };
+      };
+      /** @description Paddle is not configured */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorEnvelope'];
+          'application/problem+json': components['schemas']['ProblemDetails'];
+        };
+      };
+    };
+  };
   list_tenant_subscriptions: {
     parameters: {
       query?: never;
@@ -6489,12 +6807,15 @@ export interface operations {
         };
         content?: never;
       };
-      /** @description Plan is retired. */
+      /** @description Plan is retired or subscription is provider-managed. */
       409: {
         headers: {
           [name: string]: unknown;
         };
-        content?: never;
+        content: {
+          'application/json': components['schemas']['ErrorEnvelope'];
+          'application/problem+json': components['schemas']['ProblemDetails'];
+        };
       };
       /** @description Invalid status. */
       422: {

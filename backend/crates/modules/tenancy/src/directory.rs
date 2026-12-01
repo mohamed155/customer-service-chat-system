@@ -261,6 +261,14 @@ pub async fn live_tenant_ids<'e>(executor: impl PgExecutor<'e>) -> sqlx::Result<
         .await
 }
 
+/// The IDs of soft-deleted tenants, exposed to platform-wide workers without making them read the
+/// tenancy-owned `tenants` table directly.
+pub async fn deleted_tenant_ids<'e>(executor: impl PgExecutor<'e>) -> sqlx::Result<Vec<Uuid>> {
+    sqlx::query_scalar("SELECT id FROM tenants WHERE deleted_at IS NOT NULL ORDER BY id")
+        .fetch_all(executor)
+        .await
+}
+
 /// How many live tenants there are: all, active, suspended, and created in `[from, to)`.
 pub async fn tenant_counts<'e>(
     executor: impl PgExecutor<'e>,

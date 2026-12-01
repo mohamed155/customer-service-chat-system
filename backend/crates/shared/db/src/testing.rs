@@ -395,6 +395,7 @@ pub mod isolation {
         "ai_model_prices",
         "auth_sessions",
         "billing_plans",
+        "billing_provider_events",
         "integration_catalog",
         "login_lockout_notifications",
         "mfa_factors",

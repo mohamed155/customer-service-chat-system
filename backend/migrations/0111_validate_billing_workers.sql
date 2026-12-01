@@ -1,0 +1,2 @@
+ALTER TABLE tenant_subscriptions
+  VALIDATE CONSTRAINT tenant_subscriptions_deletion_cancel_attempts_check;

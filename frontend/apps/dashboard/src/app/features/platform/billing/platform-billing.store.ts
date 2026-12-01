@@ -7,12 +7,16 @@ import { pipe, switchMap, tap } from 'rxjs';
 import { catchError, map, of } from 'rxjs';
 import { PlatformPlan, PlatformSubscriptionRow } from '../../../core/api/tenant-api.models';
 import { CreatePlanRequest, PlatformBillingApiService } from './platform-billing-api.service';
+import type { ProviderIssue } from './platform-billing-api.service';
 
 export interface PlatformBillingState {
   readonly plans: PlatformPlan[];
   readonly subscriptions: PlatformSubscriptionRow[];
+  readonly issues: ProviderIssue[];
+  readonly nextIssueCursor: string | null;
   readonly loading: boolean;
   readonly error: ApiError | null;
+  readonly issuesError: ApiError | null;
   readonly saving: boolean;
 }
 
@@ -20,8 +24,11 @@ export const PlatformBillingStore = signalStore(
   withState<PlatformBillingState>({
     plans: [],
     subscriptions: [],
+    issues: [],
+    nextIssueCursor: null,
     loading: false,
     error: null,
+    issuesError: null,
     saving: false,
   }),
   withMethods((store, api = inject(PlatformBillingApiService)) => {
@@ -172,6 +179,100 @@ export const PlatformBillingStore = signalStore(
       ),
     );
 
+    const loadIssues = rxMethod<void>(
+      pipe(
+        tap(() => patchState(store, { issuesError: null })),
+        switchMap(() =>
+          api.getIssues().pipe(
+            map(({ data }) => data),
+            catchError((err: unknown) => {
+              patchState(store, { issuesError: toApiError(err) });
+              return of(null);
+            }),
+          ),
+        ),
+        tap((page) => {
+          if (page)
+            patchState(store, {
+              issues: page.items,
+              nextIssueCursor: page.next_cursor,
+              issuesError: null,
+            });
+        }),
+      ),
+    );
+
+    const loadMoreIssues = rxMethod<void>(
+      pipe(
+        tap(() => patchState(store, { issuesError: null })),
+        switchMap(() => {
+          const cursor = store.nextIssueCursor();
+          return cursor
+            ? api.getIssues(cursor).pipe(
+                map(({ data }) => data),
+                catchError((err: unknown) => {
+                  patchState(store, { issuesError: toApiError(err) });
+                  return of(null);
+                }),
+              )
+            : of(null);
+        }),
+        tap((page) => {
+          if (page)
+            patchState(store, {
+              issues: [...store.issues(), ...page.items],
+              nextIssueCursor: page.next_cursor,
+            });
+        }),
+      ),
+    );
+
+    const linkProviderPrice = rxMethod<{ planId: string; priceId: string }>(
+      pipe(
+        tap(() => patchState(store, { saving: true, error: null })),
+        switchMap(({ planId, priceId }) =>
+          api.linkProviderPrice(planId, priceId).pipe(
+            map(({ data }) => data),
+            catchError((err: unknown) => {
+              patchState(store, { saving: false, error: toApiError(err) });
+              return of(null);
+            }),
+          ),
+        ),
+        tap((updated) => {
+          if (updated)
+            patchState(store, {
+              plans: store.plans().map((plan) => (plan.id === updated.id ? updated : plan)),
+              saving: false,
+            });
+        }),
+      ),
+    );
+
+    const retryIssue = rxMethod<string>(
+      pipe(
+        tap(() => patchState(store, { saving: true, error: null })),
+        switchMap((id) =>
+          api.retryIssue(id).pipe(
+            map(() => id),
+            catchError((err: unknown) => {
+              patchState(store, { saving: false, error: toApiError(err) });
+              return of(null);
+            }),
+          ),
+        ),
+        tap((result) => {
+          if (result) {
+            patchState(store, {
+              saving: false,
+              issues: store.issues().filter((issue) => issue.id !== result),
+            });
+            loadIssues();
+          }
+        }),
+      ),
+    );
+
     return {
       loadAll(): void {
         loadAll();
@@ -188,11 +289,24 @@ export const PlatformBillingStore = signalStore(
       assignSubscription(tenantId: string, planId: string, status: string): void {
         assignSubscription({ tenantId, planId, status });
       },
+      loadIssues(): void {
+        loadIssues();
+      },
+      loadMoreIssues(): void {
+        loadMoreIssues();
+      },
+      linkProviderPrice(planId: string, priceId: string): void {
+        linkProviderPrice({ planId, priceId });
+      },
+      retryIssue(id: string): void {
+        retryIssue(id);
+      },
     };
   }),
   withHooks((store) => ({
     onInit(): void {
       store.loadAll();
+      store.loadIssues();
     },
   })),
 );

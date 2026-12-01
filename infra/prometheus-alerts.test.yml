@@ -6,6 +6,39 @@ rule_files:
 evaluation_interval: 1m
 
 tests:
+  - name: Paddle billing event queue age fires after a sustained delay
+    interval: 1m
+    input_series:
+      - series: 'billing_provider_events_oldest_due_seconds'
+        values: "400+0x20"
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: PaddleBillingEventQueueStale
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: PaddleBillingEventQueueStale
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "Paddle billing events are delayed"
+              description: "A due provider event has been waiting over five minutes. Check the billing worker, database readiness and Paddle issue list; do not replay an event until its normalized state has been reviewed (docs/runbooks/paddle-billing.md).\n"
+              runbook_url: "https://github.com/mohamed155/customer-service-chat-system/blob/master/docs/runbooks/paddle-billing.md"
+  - name: Paddle billing issue gauge fires when an issue persists
+    interval: 1m
+    input_series:
+      - series: 'billing_provider_event_issues'
+        values: "1+0x20"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: PaddleBillingProviderIssues
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "Paddle billing events need review"
+              description: "The platform billing issue list contains unmatched, conflicting, or unknown-price events. Review the provider event and price mapping before retrying it.\n"
+              runbook_url: "https://github.com/mohamed155/customer-service-chat-system/blob/master/docs/runbooks/paddle-billing.md"
   - name: unknown AI model prices alert after a new unknown call
     interval: 1m
     input_series:

@@ -12,6 +12,7 @@ pub struct PlanDto {
     pub conversation_allowance: Option<i32>,
     pub is_default: bool,
     pub status: String,
+    pub provider_price_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -38,6 +39,8 @@ pub struct UsageDto {
 pub struct BillingOverviewDto {
     pub plan: PlanDto,
     pub subscription_status: String,
+    pub subscription_source: String,
+    pub pause_at: Option<chrono::DateTime<chrono::Utc>>,
     pub period: PeriodDto,
     pub usage: UsageDto,
     pub ai_paused: bool,

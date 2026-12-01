@@ -1421,15 +1421,7 @@ export function integrationEventListFromWire(wire: IntegrationEventListWire): In
 
 // ── Billing (T022) ───────────────────────────────────────────────────────────
 
-export interface BillingPlanWire {
-  readonly id: string;
-  readonly name: string;
-  readonly monthly_price_cents: number;
-  readonly token_allowance: number | null;
-  readonly conversation_allowance: number | null;
-  readonly is_default: boolean;
-  readonly status: string;
-}
+export type BillingPlanWire = Schemas['PlanDto'];
 
 export interface BillingPeriodWire {
   readonly start: string;
@@ -1448,14 +1440,7 @@ export interface BillingUsageWire {
   readonly conversations: BillingMetricWire;
 }
 
-export interface BillingOverviewWire {
-  readonly plan: BillingPlanWire;
-  readonly subscription_status: string;
-  readonly period: BillingPeriodWire;
-  readonly usage: BillingUsageWire;
-  readonly ai_paused: boolean;
-  readonly ai_paused_reason: string | null;
-}
+export type BillingOverviewWire = Schemas['BillingOverviewDto'];
 
 export interface BillingPlan {
   readonly id: string;
@@ -1465,6 +1450,7 @@ export interface BillingPlan {
   readonly conversationAllowance: number | null;
   readonly isDefault: boolean;
   readonly status: string;
+  readonly providerPriceId: string | null;
 }
 
 export interface BillingPeriod {
@@ -1487,6 +1473,8 @@ export interface BillingUsage {
 export interface BillingOverview {
   readonly plan: BillingPlan;
   readonly subscriptionStatus: string;
+  readonly subscriptionSource: string;
+  readonly pauseAt: Date | null;
   readonly period: BillingPeriod;
   readonly usage: BillingUsage;
   readonly aiPaused: boolean;
@@ -1503,22 +1491,15 @@ function planFromWire(wire: BillingPlanWire): BillingPlan {
     id: wire.id,
     name: wire.name,
     monthlyPriceCents: wire.monthly_price_cents,
-    tokenAllowance: wire.token_allowance,
-    conversationAllowance: wire.conversation_allowance,
+    tokenAllowance: wire.token_allowance ?? null,
+    conversationAllowance: wire.conversation_allowance ?? null,
     isDefault: wire.is_default,
     status: wire.status,
+    providerPriceId: wire.provider_price_id ?? null,
   };
 }
 
-export interface PlatformSubscriptionRowWire {
-  readonly tenant_id: string;
-  readonly tenant_name: string;
-  readonly plan_id: string;
-  readonly plan_name: string;
-  readonly plan_is_default: boolean;
-  readonly status: string;
-  readonly explicit: boolean;
-}
+export type PlatformSubscriptionRowWire = Schemas['SubscriptionRowDto'];
 
 export interface PlatformSubscriptionRow {
   readonly tenantId: string;
@@ -1552,6 +1533,8 @@ export function billingOverviewFromWire(wire: BillingOverviewWire): BillingOverv
   return {
     plan: planFromWire(wire.plan),
     subscriptionStatus: wire.subscription_status,
+    subscriptionSource: wire.subscription_source,
+    pauseAt: wire.pause_at ? new Date(wire.pause_at) : null,
     period: {
       start: new Date(wire.period.start),
       end: new Date(wire.period.end),
@@ -1559,18 +1542,18 @@ export function billingOverviewFromWire(wire: BillingOverviewWire): BillingOverv
     usage: {
       tokens: {
         used: wire.usage.tokens.used,
-        allowance: wire.usage.tokens.allowance,
-        percent: wire.usage.tokens.percent,
+        allowance: wire.usage.tokens.allowance ?? null,
+        percent: wire.usage.tokens.percent ?? null,
         state: wire.usage.tokens.state,
       },
       conversations: {
         used: wire.usage.conversations.used,
-        allowance: wire.usage.conversations.allowance,
-        percent: wire.usage.conversations.percent,
+        allowance: wire.usage.conversations.allowance ?? null,
+        percent: wire.usage.conversations.percent ?? null,
         state: wire.usage.conversations.state,
       },
     },
     aiPaused: wire.ai_paused,
-    aiPausedReason: wire.ai_paused_reason,
+    aiPausedReason: wire.ai_paused_reason ?? null,
   };
 }

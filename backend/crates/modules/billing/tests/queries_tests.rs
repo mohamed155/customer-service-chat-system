@@ -15,15 +15,17 @@ async fn tenant_without_subscription_falls_back_to_free_plan() {
     setup(&pool).await;
     let tenant_id = seed_tenant(&pool).await;
 
-    let (plan, status) = billing::queries::effective_plan(&pool, tenant_id)
+    let effective = billing::queries::effective_plan(&pool, tenant_id)
         .await
         .unwrap();
 
-    assert_eq!(plan.name, "Free");
-    assert_eq!(plan.monthly_price_cents, 0);
-    assert!(plan.is_default);
-    assert_eq!(plan.status, "active");
-    assert_eq!(status, "active");
+    assert_eq!(effective.plan.name, "Free");
+    assert_eq!(effective.plan.monthly_price_cents, 0);
+    assert!(effective.plan.is_default);
+    assert_eq!(effective.plan.status, "active");
+    assert_eq!(effective.status, "active");
+    assert_eq!(effective.source, "manual");
+    assert!(effective.past_due_since.is_none());
 }
 
 #[tokio::test]
@@ -58,17 +60,18 @@ async fn tenant_with_explicit_subscription_resolves_correctly() {
     .await
     .unwrap();
 
-    let (plan, status) = billing::queries::effective_plan(&pool, tenant_id)
+    let effective = billing::queries::effective_plan(&pool, tenant_id)
         .await
         .unwrap();
 
-    assert_eq!(plan.name, plan_name);
-    assert_eq!(plan.monthly_price_cents, 2999);
-    assert_eq!(plan.token_allowance, Some(1_000_000));
-    assert_eq!(plan.conversation_allowance, Some(1000));
-    assert!(!plan.is_default);
-    assert_eq!(plan.status, "active");
-    assert_eq!(status, "active");
+    assert_eq!(effective.plan.name, plan_name);
+    assert_eq!(effective.plan.monthly_price_cents, 2999);
+    assert_eq!(effective.plan.token_allowance, Some(1_000_000));
+    assert_eq!(effective.plan.conversation_allowance, Some(1000));
+    assert!(!effective.plan.is_default);
+    assert_eq!(effective.plan.status, "active");
+    assert_eq!(effective.status, "active");
+    assert_eq!(effective.source, "manual");
 }
 
 // ── token_usage tests ────────────────────────────────────────────

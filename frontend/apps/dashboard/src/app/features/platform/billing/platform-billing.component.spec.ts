@@ -1,7 +1,7 @@
 import { provideZonelessChangeDetection } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { provideTaiga } from '@taiga-ui/core';
-import { of, Subject } from 'rxjs';
+import { of, Subject, throwError } from 'rxjs';
 import { Permission } from '../../../core/authz/permissions';
 import { PermissionsService } from '../../../core/authz/permissions.service';
 import { PlatformPlan, PlatformSubscriptionRow } from '../../../core/api/tenant-api.models';
@@ -17,6 +17,7 @@ const MOCK_PLANS: PlatformPlan[] = [
     conversationAllowance: 100,
     isDefault: true,
     status: 'active',
+    providerPriceId: null,
   },
   {
     id: 'plan-2',
@@ -26,6 +27,7 @@ const MOCK_PLANS: PlatformPlan[] = [
     conversationAllowance: 500,
     isDefault: false,
     status: 'active',
+    providerPriceId: null,
   },
 ];
 
@@ -47,6 +49,9 @@ function setupComponent() {
   const updatePlanStatus = vi.fn();
   const getSubscriptions = vi.fn().mockReturnValue(of({ data: MOCK_SUBSCRIPTIONS }));
   const putSubscription = vi.fn();
+  const getIssues = vi.fn().mockReturnValue(of({ data: { items: [], next_cursor: null } }));
+  const linkProviderPrice = vi.fn();
+  const retryIssue = vi.fn();
 
   TestBed.configureTestingModule({
     imports: [PlatformBillingComponent],
@@ -55,12 +60,21 @@ function setupComponent() {
       provideZonelessChangeDetection(),
       {
         provide: PlatformBillingApiService,
-        useValue: { getPlans, createPlan, updatePlanStatus, getSubscriptions, putSubscription },
+        useValue: {
+          getPlans,
+          createPlan,
+          updatePlanStatus,
+          getSubscriptions,
+          putSubscription,
+          getIssues,
+          linkProviderPrice,
+          retryIssue,
+        },
       },
     ],
   });
 
-  return { getPlans, getSubscriptions };
+  return { getPlans, getSubscriptions, getIssues };
 }
 
 async function renderComponent(permissions: Permission[]): Promise<HTMLElement> {
@@ -93,6 +107,48 @@ describe('PlatformBillingComponent', () => {
     expect(element.textContent).toContain('Acme Corp');
   });
 
+  it('translates provider issue states and displays the provider error code', async () => {
+    const { getIssues } = setupComponent();
+    getIssues.mockReturnValue(
+      of({
+        data: {
+          items: [
+            {
+              id: 'issue-1',
+              event_id: 'evt_unknown_price',
+              event_type: 'subscription.updated',
+              state: 'unknown_price',
+              error_code: 'unknown_price',
+              created_at: '2026-12-01T00:00:00Z',
+            },
+          ],
+          next_cursor: null,
+        },
+      }),
+    );
+
+    const element = await renderComponent(['platform.billing.view', 'platform.billing.manage']);
+    expect(element.textContent).toContain('Unknown price');
+    expect(element.textContent).toContain('unknown_price');
+    expect(element.textContent).toContain('evt_unknown_price');
+  });
+
+  it('does not show the empty-state message alongside an issue-load error', async () => {
+    const { getIssues } = setupComponent();
+    getIssues.mockReturnValue(throwError(() => new Error('issues unavailable')));
+
+    const element = await renderComponent(['platform.billing.view']);
+    expect(element.querySelector('app-inline-alert')).toBeTruthy();
+    expect(element.textContent).not.toContain('No provider issues need review.');
+  });
+
+  it('shows the empty-state message when the issue request succeeds with no items', async () => {
+    setupComponent();
+    const element = await renderComponent(['platform.billing.view']);
+
+    expect(element.textContent).toContain('No provider issues need review.');
+  });
+
   it('shows loading state then content', async () => {
     const getPlans = vi.fn();
     const createPlan = vi.fn();
@@ -100,6 +156,9 @@ describe('PlatformBillingComponent', () => {
     const subsSubject = new Subject<{ data: PlatformSubscriptionRow[] }>();
     const getSubscriptions = vi.fn().mockReturnValue(subsSubject);
     const putSubscription = vi.fn();
+    const getIssues = vi.fn().mockReturnValue(of({ data: { items: [], next_cursor: null } }));
+    const linkProviderPrice = vi.fn();
+    const retryIssue = vi.fn();
     const plansSubject = new Subject<{ data: PlatformPlan[] }>();
     getPlans.mockReturnValue(plansSubject);
 
@@ -115,7 +174,16 @@ describe('PlatformBillingComponent', () => {
         provideZonelessChangeDetection(),
         {
           provide: PlatformBillingApiService,
-          useValue: { getPlans, createPlan, updatePlanStatus, getSubscriptions, putSubscription },
+          useValue: {
+            getPlans,
+            createPlan,
+            updatePlanStatus,
+            getSubscriptions,
+            putSubscription,
+            getIssues,
+            linkProviderPrice,
+            retryIssue,
+          },
         },
         { provide: PermissionsService, useValue: permissionsMock },
       ],

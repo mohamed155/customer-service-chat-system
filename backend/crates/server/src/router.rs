@@ -206,10 +206,12 @@ fn widget_routes() -> OpenApiRouter<sqlx::PgPool> {
 /// no auth, no tenant context — the per-connection intake token in the URL
 /// is the credential. The 256 KB body cap (FR-014) is enforced here as the
 /// outermost layer on this router.
-fn hooks_routes() -> OpenApiRouter<sqlx::PgPool> {
-    OpenApiRouter::new()
-        .routes(routes!(integrations::webhook::receive_webhook))
-        .layer(DefaultBodyLimit::max(256 * 1024))
+fn hooks_routes(include_paddle: bool) -> OpenApiRouter<sqlx::PgPool> {
+    let mut routes = OpenApiRouter::new().routes(routes!(integrations::webhook::receive_webhook));
+    if include_paddle {
+        routes = routes.routes(routes!(billing::api::webhook::receive));
+    }
+    routes.layer(DefaultBodyLimit::max(256 * 1024))
 }
 
 fn cors_layer(config: &AppConfig) -> CorsLayer {
@@ -751,6 +753,18 @@ fn platform_routes(include_test_routes: bool) -> OpenApiRouter<sqlx::PgPool> {
         // Platform billing tenant subscription set (T043)
         .routes(
             routes!(billing::routes::put_subscription)
+                .layer(require_permission(Permission::PlatformBillingManage)),
+        )
+        .routes(
+            routes!(billing::api::platform::link_price)
+                .layer(require_permission(Permission::PlatformBillingManage)),
+        )
+        .routes(
+            routes!(billing::api::platform::list_issues)
+                .layer(require_permission(Permission::PlatformBillingView)),
+        )
+        .routes(
+            routes!(billing::api::platform::retry_event)
                 .layer(require_permission(Permission::PlatformBillingManage)),
         )
         // Platform analytics summary (032)
@@ -1438,6 +1452,7 @@ fn api_routes(
     include_test_routes: bool,
     email_sender: Option<Arc<dyn EmailSender>>,
     storage: Option<Arc<dyn ObjectStorage>>,
+    paddle_provider: Option<Arc<dyn billing::application::PaddleProvider>>,
     mode: RunMode,
 ) -> (
     Router<sqlx::PgPool>,
@@ -1513,7 +1528,7 @@ fn api_routes(
         .layer(Extension(rate_store.clone()))
         .layer(Extension(tenant_limit.clone()))
         .layer(widget_cors_layer());
-    let hooks_router = hooks_routes()
+    let hooks_router = hooks_routes(state.config.outbound_http.paddle.webhook_secret.is_some())
         .layer(Extension(rate_store))
         .layer(Extension(tenant_limit));
 
@@ -1527,6 +1542,7 @@ fn api_routes(
                 .merge(public_routes())
                 .merge(authenticated_routes());
         let platform = platform_routes(include_test_routes)
+            .layer(Extension(paddle_provider.clone()))
             .layer(middleware::from_fn(platform_permission_middleware))
             .layer(middleware::from_fn(
                 identity::step_up::enforce_second_factor,
@@ -1606,7 +1622,7 @@ pub fn documented_openapi(include_test_routes: bool) -> utoipa::openapi::OpenApi
     let router = router.merge(platform_routes(include_test_routes));
     let router = router.merge(tenant_routes(include_test_routes));
     let router = router.merge(widget_routes());
-    let router = router.merge(hooks_routes());
+    let router = router.merge(hooks_routes(true));
     let mut doc = router.into_openapi();
     crate::openapi::describe_error_formats(&mut doc);
     doc
@@ -1628,7 +1644,7 @@ pub fn documented_paths(
             .merge(tenant_routes(include_test_routes));
     }
     if mode.serves_gateway() {
-        router = router.merge(widget_routes()).merge(hooks_routes());
+        router = router.merge(widget_routes()).merge(hooks_routes(true));
     }
     router.into_openapi().paths.paths.keys().cloned().collect()
 }
@@ -1645,6 +1661,28 @@ pub fn configured_email_sender(config: &AppConfig) -> Arc<dyn EmailSender> {
     } else {
         Arc::new(LogEmailSender)
     }
+}
+
+pub fn configured_paddle_provider(
+    state: &AppState,
+) -> Option<Arc<dyn billing::application::PaddleProvider>> {
+    let paddle = &state.config.outbound_http.paddle;
+    let api_key = paddle.api_key.as_ref()?;
+    let timeouts = paddle.http_timeouts;
+    let settings = outbound::HttpSettings::from_millis(timeouts.connect_ms, timeouts.request_ms);
+    let client = match outbound::build(&settings) {
+        Ok(client) => client,
+        Err(error) => {
+            tracing::error!(%error, "Paddle HTTP client configuration is invalid; provider actions are unavailable");
+            return None;
+        }
+    };
+    Some(Arc::new(billing::infrastructure::paddle::PaddleApi::new(
+        client,
+        paddle.api_base_url.clone(),
+        api_key.clone(),
+        &state.ai.resilience(),
+    )))
 }
 
 /// Whether the API documentation surface (`/swagger-ui` and
@@ -1667,12 +1705,19 @@ fn build_app(
     mode: RunMode,
 ) -> Router {
     let config = state.config.clone();
+    let paddle_provider = configured_paddle_provider(&state);
     // A `worker` process serves no API or gateway routes, so it builds none of them (and needs no
     // rate-limiter Redis client or object storage selection for them).
     let serves_http_routes = mode.serves_api() || mode.serves_gateway();
     let (api_router, openapi_doc, whatsapp_store) = if serves_http_routes {
-        let (router, doc, store) =
-            api_routes(&state, include_test_routes, email_sender, storage, mode);
+        let (router, doc, store) = api_routes(
+            &state,
+            include_test_routes,
+            email_sender,
+            storage,
+            paddle_provider.clone(),
+            mode,
+        );
         (Some(router), Some(doc), Some(store))
     } else {
         (None, None, None)

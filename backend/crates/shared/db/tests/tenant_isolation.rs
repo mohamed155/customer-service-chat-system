@@ -73,6 +73,9 @@ struct Graph {
     delivery: Uuid,
     integration_event: Uuid,
     subscription: Uuid,
+    billing_checkout: Uuid,
+    billing_transaction: Uuid,
+    billing_email: Uuid,
     rate_limit: Uuid,
     privacy_request: Uuid,
     privacy_step: Uuid,
@@ -396,6 +399,27 @@ async fn seed_graph(seed: &PgPool) -> Graph {
         &[tenant],
     )
     .await;
+    let billing_checkout = scalar_uuid(
+        seed,
+        "INSERT INTO billing_checkouts (tenant_id, plan_id, expires_at) \
+         VALUES ($1, (SELECT id FROM billing_plans ORDER BY created_at LIMIT 1), now() + interval '1 day') RETURNING id",
+        &[tenant],
+    )
+    .await;
+    let billing_transaction = scalar_uuid(
+        seed,
+        "INSERT INTO billing_transactions (tenant_id, paddle_transaction_id, currency_code, total_amount_cents, status) \
+         VALUES ($1, 'txn_' || uuidv7()::text, 'USD', 100, 'completed') RETURNING id",
+        &[tenant],
+    )
+    .await;
+    let billing_email = scalar_uuid(
+        seed,
+        "INSERT INTO billing_emails (tenant_id, kind, period_started_at, available_at) \
+         VALUES ($1, 'past_due_started', now(), now()) RETURNING id",
+        &[tenant],
+    )
+    .await;
     let rate_limit = scalar_uuid(
         seed,
         "INSERT INTO tenant_rate_limit_overrides (tenant_id, scope, max_requests, window_seconds) \
@@ -456,6 +480,9 @@ async fn seed_graph(seed: &PgPool) -> Graph {
         delivery,
         integration_event,
         subscription,
+        billing_checkout,
+        billing_transaction,
+        billing_email,
         rate_limit,
         privacy_request,
         privacy_step,
@@ -770,6 +797,27 @@ fn entries() -> Vec<Entry> {
             id_column: "id",
             row: |g| g.subscription,
             insert_sql: "INSERT INTO tenant_subscriptions (tenant_id, plan_id) VALUES ($1, (SELECT id FROM billing_plans ORDER BY created_at LIMIT 1))",
+            args: |_| vec![],
+        },
+        Entry {
+            table: "billing_checkouts",
+            id_column: "id",
+            row: |g| g.billing_checkout,
+            insert_sql: "INSERT INTO billing_checkouts (tenant_id, plan_id, expires_at) VALUES ($1, (SELECT id FROM billing_plans ORDER BY created_at LIMIT 1), now() + interval '1 day')",
+            args: |_| vec![],
+        },
+        Entry {
+            table: "billing_transactions",
+            id_column: "id",
+            row: |g| g.billing_transaction,
+            insert_sql: "INSERT INTO billing_transactions (tenant_id, paddle_transaction_id, currency_code, total_amount_cents, status) VALUES ($1, 'txn_' || uuidv7()::text, 'USD', 100, 'completed')",
+            args: |_| vec![],
+        },
+        Entry {
+            table: "billing_emails",
+            id_column: "id",
+            row: |g| g.billing_email,
+            insert_sql: "INSERT INTO billing_emails (tenant_id, kind, period_started_at, available_at) VALUES ($1, 'past_due_started', now(), now())",
             args: |_| vec![],
         },
         Entry {

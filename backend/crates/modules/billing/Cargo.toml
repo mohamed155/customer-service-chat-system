@@ -6,21 +6,35 @@ edition.workspace = true
 
 [dependencies]
 audit-log = { path = "../../shared/audit-log" }
+async-trait.workspace = true
+config = { path = "../../shared/config" }
 db = { path = "../../shared/db" }
 axum.workspace = true
 chrono = { workspace = true, features = ["serde"] }
+email = { path = "../email" }
+hex.workspace = true
+hmac.workspace = true
 identity = { path = "../identity" }
 kernel = { path = "../../shared/kernel" }
+metrics.workspace = true
+outbound = { path = "../../shared/outbound" }
+reqwest.workspace = true
+resilience = { path = "../../shared/resilience" }
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 sqlx = { workspace = true, features = ["postgres", "uuid", "chrono", "derive"] }
+thiserror = "2"
 tenancy = { path = "../tenancy" }
+tokio.workspace = true
 tracing.workspace = true
 utoipa.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+outbound = { path = "../../shared/outbound" }
 serial_test = { workspace = true }
+wiremock.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 
 [lints]

@@ -12,7 +12,11 @@ import { BILLING_PRICE_FORMAT } from '../../../core/billing/billing-currency';
 import { errorMessageKey } from '../../../core/errors/error-message';
 import { LocaleNumberPipe } from '../../../core/i18n/format';
 import { LocaleService } from '../../../core/i18n/locale.service';
-import { planStatusKey, subscriptionKey } from '../../../core/i18n/platform-labels';
+import {
+  planStatusKey,
+  providerIssueStateKey,
+  subscriptionKey,
+} from '../../../core/i18n/platform-labels';
 import { PermissionsService } from '../../../core/authz/permissions.service';
 import { PlatformBillingStore } from './platform-billing.store';
 
@@ -66,6 +70,13 @@ import { PlatformBillingStore } from './platform-billing.store';
         gap: var(--app-space-2);
         flex-wrap: wrap;
       }
+      .plan-input {
+        width: 10rem;
+      }
+      .provider-price-input {
+        width: 9rem;
+        min-width: 0;
+      }
       .input-sm {
         height: 28px;
         padding: 0 var(--app-space-2);
@@ -97,6 +108,7 @@ export class PlatformBillingComponent {
   private readonly locale = inject(LocaleService);
   protected readonly priceFormat = BILLING_PRICE_FORMAT;
   protected readonly planStatusKey = planStatusKey;
+  protected readonly providerIssueStateKey = providerIssueStateKey;
   protected readonly subscriptionKey = subscriptionKey;
 
   /** The name from the catalog, or the API's own word for a value this app has no name for. */
@@ -112,6 +124,7 @@ export class PlatformBillingComponent {
   protected readonly newPlanPrice = signal(0);
   protected readonly newPlanTokens = signal<number | null>(null);
   protected readonly newPlanConversations = signal<number | null>(null);
+  protected readonly providerPriceInputs = signal<Record<string, string>>({});
 
   protected readonly canManage = computed(() => this.permissions.has('platform.billing.manage'));
 
@@ -131,5 +144,16 @@ export class PlatformBillingComponent {
   protected onAssignPlan(tenantId: string, event: Event): void {
     const planId = (event.target as HTMLSelectElement).value;
     this.store.assignSubscription(tenantId, planId, 'active');
+  }
+
+  protected setProviderPriceInput(planId: string, event: Event): void {
+    const value = (event.target as HTMLInputElement).value;
+    this.providerPriceInputs.update((values) => ({ ...values, [planId]: value }));
+  }
+
+  protected linkProviderPrice(planId: string): void {
+    const priceId = this.providerPriceInputs()[planId]?.trim();
+    if (!priceId) return;
+    this.store.linkProviderPrice(planId, priceId);
   }
 }

@@ -210,6 +210,9 @@ const EXPECTED: &[(&str, &str)] = &[
     ("PATCH", "/platform/billing/plans/{plan_id}"),
     ("GET", "/platform/billing/subscriptions"),
     ("PUT", "/platform/billing/tenants/{tenant_id}/subscription"),
+    ("PUT", "/platform/billing/plans/{plan_id}/provider-price"),
+    ("GET", "/platform/billing/issues"),
+    ("POST", "/platform/billing/events/{id}/retry"),
     // Notifications (027)
     ("GET", "/tenant/notifications"),
     ("GET", "/tenant/notifications/unread-count"),
@@ -223,6 +226,7 @@ const EXPECTED: &[(&str, &str)] = &[
     ("POST", "/tenant/integrations/{slug}/disconnect"),
     ("GET", "/tenant/integrations/{slug}/events"),
     ("POST", "/hooks/v1/{token}"),
+    ("POST", "/hooks/billing/paddle"),
     // Browser error reports (MOH-168)
     ("POST", "/client-errors"),
     // Operational

@@ -13,7 +13,7 @@
         <h2>{{ 'platform.billing.planCatalog' | transloco }}</h2>
         @if (canManage()) {
           <div class="form-inline">
-            <tui-textfield>
+            <tui-textfield class="plan-input">
               <input
                 tuiTextfield
                 type="text"
@@ -22,7 +22,7 @@
                 [attr.aria-label]="'platform.billing.planNameLabel' | transloco"
               />
             </tui-textfield>
-            <tui-textfield>
+            <tui-textfield class="plan-input">
               <input
                 tuiTextfield
                 type="number"
@@ -31,7 +31,7 @@
                 [attr.aria-label]="'platform.billing.priceLabel' | transloco"
               />
             </tui-textfield>
-            <tui-textfield>
+            <tui-textfield class="plan-input">
               <input
                 tuiTextfield
                 type="number"
@@ -40,7 +40,7 @@
                 [attr.aria-label]="'platform.billing.tokensLabel' | transloco"
               />
             </tui-textfield>
-            <tui-textfield>
+            <tui-textfield class="plan-input">
               <input
                 tuiTextfield
                 type="number"
@@ -76,6 +76,9 @@
                 <th>{{ 'platform.billing.conversations' | transloco }}</th>
                 <th>{{ 'platform.billing.default' | transloco }}</th>
                 <th>{{ 'platform.billing.status' | transloco }}</th>
+                @if (canManage()) {
+                  <th>{{ 'platform.billing.providerPrice' | transloco }}</th>
+                }
                 @if (canManage()) {
                   <th>{{ 'platform.billing.actions' | transloco }}</th>
                 }
@@ -124,6 +127,36 @@
                   </td>
                   @if (canManage()) {
                     <td>
+                      @if (plan.providerPriceId) {
+                        <code>{{ plan.providerPriceId }}</code>
+                      } @else {
+                        <div class="form-inline">
+                          <tui-textfield class="provider-price-input">
+                            <input
+                              tuiTextfield
+                              type="text"
+                              [value]="providerPriceInputs()[plan.id] ?? ''"
+                              [placeholder]="
+                                'platform.billing.providerPricePlaceholder' | transloco
+                              "
+                              [attr.aria-label]="'platform.billing.providerPriceLabel' | transloco"
+                              (input)="setProviderPriceInput(plan.id, $event)"
+                            />
+                          </tui-textfield>
+                          <app-button
+                            variant="primary"
+                            size="sm"
+                            (pressed)="linkProviderPrice(plan.id)"
+                            [disabled]="!providerPriceInputs()[plan.id]?.trim() || store.saving()"
+                          >
+                            {{ 'platform.billing.linkProviderPrice' | transloco }}
+                          </app-button>
+                        </div>
+                      }
+                    </td>
+                  }
+                  @if (canManage()) {
+                    <td>
                       @if (plan.status === 'active') {
                         <app-button
                           variant="danger"
@@ -150,6 +183,63 @@
             </tbody>
           </table>
         </app-data-table>
+      }
+    </section>
+
+    <section class="section">
+      <div class="section-header">
+        <h2>{{ 'platform.billing.providerIssues' | transloco }}</h2>
+      </div>
+      @if (store.issuesError(); as issuesError) {
+        <app-inline-alert tone="error" [requestId]="issuesError.requestId">{{
+          errorKey(issuesError) | transloco
+        }}</app-inline-alert>
+      }
+      @if (store.issues().length === 0 && !store.issuesError()) {
+        <p class="empty-muted">{{ 'platform.billing.noProviderIssues' | transloco }}</p>
+      } @else if (store.issues().length > 0) {
+        <app-data-table>
+          <table>
+            <thead>
+              <tr>
+                <th>{{ 'platform.billing.eventId' | transloco }}</th>
+                <th>{{ 'platform.billing.eventType' | transloco }}</th>
+                <th>{{ 'platform.billing.issueState' | transloco }}</th>
+                <th>{{ 'platform.billing.errorCode' | transloco }}</th>
+                @if (canManage()) {
+                  <th>{{ 'platform.billing.actions' | transloco }}</th>
+                }
+              </tr>
+            </thead>
+            <tbody>
+              @for (issue of store.issues(); track issue.id) {
+                <tr>
+                  <td>{{ issue.event_id }}</td>
+                  <td>{{ issue.event_type }}</td>
+                  <td>{{ nameOf(providerIssueStateKey(issue.state), issue.state) }}</td>
+                  <td>{{ issue.error_code ?? '—' }}</td>
+                  @if (canManage()) {
+                    <td>
+                      <app-button
+                        variant="secondary"
+                        size="sm"
+                        (pressed)="store.retryIssue(issue.id)"
+                        [disabled]="store.saving()"
+                      >
+                        {{ 'platform.billing.retryIssue' | transloco }}
+                      </app-button>
+                    </td>
+                  }
+                </tr>
+              }
+            </tbody>
+          </table>
+        </app-data-table>
+        @if (store.nextIssueCursor()) {
+          <app-button variant="secondary" size="sm" (pressed)="store.loadMoreIssues()">
+            {{ 'platform.billing.loadMoreIssues' | transloco }}
+          </app-button>
+        }
       }
     </section>
 

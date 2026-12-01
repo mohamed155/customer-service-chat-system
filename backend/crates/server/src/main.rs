@@ -86,11 +86,7 @@ async fn main() {
     // The public gateway serves no cookie sessions and decrypts no AI provider keys, so it doesn't
     // load the secrets for them at all (ADR-010 section 3). It still needs the integration secrets
     // key to verify channel-webhook signatures until envelope encryption (ADR-014) replaces it.
-    let loaded = if mode == RunMode::Gateway {
-        AppConfig::from_env_for_gateway()
-    } else {
-        AppConfig::from_env()
-    };
+    let loaded = AppConfig::from_env_for_mode(mode.paddle_config_mode());
     let config = match loaded {
         Ok(c) => c,
         Err(e) => {
@@ -275,6 +271,12 @@ fn spawn_workers(
         state.db.clone(),
         email_sender.clone(),
     ));
+    let billing_reminder_worker =
+        tokio::spawn(billing::infrastructure::events::run_reminder_worker(
+            state.db.clone(),
+            email_sender.clone(),
+            state.config.public_dashboard_url.clone(),
+        ));
     let password_reset_delivery_worker =
         tokio::spawn(identity::password_reset::run_delivery_worker(
             state.db.clone(),
@@ -424,6 +426,18 @@ fn spawn_workers(
         state.db.clone(),
         state.escalations.clone(),
     ));
+    let billing_provider_events_worker = tokio::spawn(billing::infrastructure::events::run_worker(
+        state.db.clone(),
+    ));
+    let paddle_provider = router::configured_paddle_provider(state);
+    let deleted_tenant_cancellation_worker = paddle_provider.map(|provider| {
+        tokio::spawn(
+            billing::infrastructure::events::run_deleted_tenant_cancellation_worker(
+                state.db.clone(),
+                provider,
+            ),
+        )
+    });
 
     // The WhatsApp client has a connect and a request timeout (APP_HTTP_WHATSAPP_*, MOH-82). It
     // follows up to three redirects: Meta's media downloads can be redirected to its CDN.
@@ -517,6 +531,20 @@ fn spawn_workers(
         let _ = notifications_worker.await;
         "notifications worker"
     });
+    workers.spawn(async move {
+        let _ = billing_provider_events_worker.await;
+        "billing provider event worker"
+    });
+    workers.spawn(async move {
+        let _ = billing_reminder_worker.await;
+        "billing reminder worker"
+    });
+    if let Some(handle) = deleted_tenant_cancellation_worker {
+        workers.spawn(async move {
+            let _ = handle.await;
+            "billing deleted-tenant cancellation worker"
+        });
+    }
     workers.spawn(async move {
         let _ = notification_retention_sweeper.await;
         "notification retention sweeper"

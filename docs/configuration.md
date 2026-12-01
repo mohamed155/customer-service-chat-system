@@ -118,6 +118,18 @@ openssl rand -base64 32
 | `APP_HSTS_MAX_AGE` | `max-age` value for `Strict-Transport-Security`. Set to `0` for local development (prevents browser pinning localhost to HTTPS). Default seconds equals 1 year. | `31536000` | no |
 | `APP_TRACE_SAMPLE_RATIO` | Read by the backend but **no longer applied at the SDK** — every span is now exported so that FR-020's "an errored request's trace is always retained" can hold. The retention rate for non-errored traces is set by `OTEL_TAIL_SAMPLE_PERCENTAGE` on the collector. | `1.0` | no |
 | `APP_TRUSTED_PROXY` | Must be `true` in staging/production (traffic arrives through Caddy which overwrites `X-Forwarded-For`). Must stay `false` in local development (nothing sanitises the header). Defaults to `false`. | `false` | no |
+| `APP_PADDLE_API_BASE_URL` | Paddle API base URL. Override only for a trusted proxy or a test stand-in. | `https://api.paddle.com` | no |
+| `APP_PADDLE_WEBHOOK_TOLERANCE_SECS` | Maximum age of a signed Paddle webhook timestamp. Values must be from 1 to 86400 seconds. | `300` | no |
+| `APP_HTTP_PADDLE_CONNECT_TIMEOUT_MS` | Maximum time to establish a Paddle API connection. | `3000` | no |
+| `APP_HTTP_PADDLE_REQUEST_TIMEOUT_MS` | Maximum total time for one Paddle API request. | `10000` | no |
+
+Paddle credentials are process-specific. A `gateway` process reads only
+`APP_PADDLE_WEBHOOK_SECRET` and never loads `APP_PADDLE_API_KEY`; without the webhook secret, the
+Paddle webhook route is not mounted. `api` and `worker` processes require
+`APP_PADDLE_API_KEY` and `APP_CHECKOUT_BASE_URL` together or neither. An `all` process requires
+`APP_PADDLE_API_KEY`, `APP_PADDLE_WEBHOOK_SECRET` and `APP_CHECKOUT_BASE_URL` together or none.
+Partial settings stop startup. The API key and webhook secret are secrets and must come from the
+environment or secret store, never a checked-in file.
 
 A locked user can wait for the configured lock interval and try again. If the owner did not make the
 failed attempts, use **Forgot password**; redeeming the emailed reset link clears the lockout state
@@ -155,6 +167,9 @@ vendor defaults: SMTP (`lettre`), the OTLP exporter and the Sentry transport.
 | `APP_AI_OPENAI_BASE_URL` | Override base URL for OpenAI API calls. Useful for proxies or mocks. | no |
 | `APP_AI_ANTHROPIC_BASE_URL` | Override base URL for Anthropic API calls. | no |
 | `APP_AI_GEMINI_BASE_URL` | Override base URL for Google Gemini API calls. | no |
+| `APP_PADDLE_API_KEY` | Paddle server API key. Read by `api`, `worker` and configured `all` processes only. | yes |
+| `APP_PADDLE_WEBHOOK_SECRET` | Paddle notification destination secret. Read by `gateway` and configured `all` processes only. | yes |
+| `APP_CHECKOUT_BASE_URL` | HTTPS origin of the checkout page. Required with the API key in `api`/`worker`, and with both Paddle secrets in configured `all` mode. | no |
 | `APP_INTEGRATION_SECRETS_KEY` | Base64-encoded 32-byte AES-256-GCM key. It opens integration secrets and webhook tokens sealed before envelope encryption (ADR-014). If set must decode to exactly 32 bytes. | yes |
 | `APP_SECRETS_ROOT_KEY` | Base64-encoded 32-byte root key of envelope encryption (ADR-014): it wraps the per-tenant keys that wrap every new secret's data key. When unset, `APP_AI_KEY_ENCRYPTION_KEY`, then `APP_INTEGRATION_SECRETS_KEY`, is used. **Every process of a split deployment must have the same root key**; the `gateway` loads only the integration key, so set this explicitly there. | yes |
 | `APP_SECRETS_ROOT_KEY_PREVIOUS` | The root key before a rotation, kept only to unwrap keys it still wraps until `server secrets rewrap-keks` has moved them. Unset outside a rotation. See the [runbook](runbooks/operations.md#7-rotate-secret-keys-and-move-secrets-to-envelope-encryption). | yes |

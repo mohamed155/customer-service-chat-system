@@ -43,6 +43,16 @@ impl RunMode {
         matches!(self, Self::Worker | Self::All)
     }
 
+    /// The Paddle credentials this process may read (MOH-140).
+    pub fn paddle_config_mode(self) -> config::PaddleProcessMode {
+        match self {
+            Self::Api => config::PaddleProcessMode::Api,
+            Self::Gateway => config::PaddleProcessMode::Gateway,
+            Self::Worker => config::PaddleProcessMode::Worker,
+            Self::All => config::PaddleProcessMode::All,
+        }
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Api => "api",
@@ -162,5 +172,15 @@ mod tests {
         for mode in [RunMode::Api, RunMode::Gateway, RunMode::Worker] {
             assert!(!(mode.serves_api() && mode.serves_gateway()), "{mode}");
         }
+    }
+
+    #[test]
+    fn paddle_credentials_follow_process_boundaries() {
+        use config::PaddleProcessMode as Paddle;
+
+        assert_eq!(RunMode::Api.paddle_config_mode(), Paddle::Api);
+        assert_eq!(RunMode::Gateway.paddle_config_mode(), Paddle::Gateway);
+        assert_eq!(RunMode::Worker.paddle_config_mode(), Paddle::Worker);
+        assert_eq!(RunMode::All.paddle_config_mode(), Paddle::All);
     }
 }

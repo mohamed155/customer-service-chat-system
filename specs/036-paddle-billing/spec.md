@@ -305,7 +305,7 @@ All under `/api/v1`, with RFC 9457 errors; lists use keyset pagination.
 - **Error**: provider unavailable keeps the page readable and offers retry.
 - **Permission denied**: Admins see read-only billing; other roles see none.
 - **Accessibility / theming**: Helix components, WCAG 2.2 AA, keyboard, light/dark, RTL, and
-  externalised English and Arabic text. Confirm dialogs state amounts and dates.
+  externalised English text, ready for translation, with RTL layout. Confirm dialogs state amounts and dates.
 
 ## Test Strategy
 
