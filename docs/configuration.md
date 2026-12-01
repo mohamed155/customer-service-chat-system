@@ -6,6 +6,9 @@ Optional sections are sourced from `backend/crates/shared/config/src/lib.rs`
 sections are consumed by Docker Compose, deploy scripts, and test code
 respectively — not by the Rust backend at runtime.
 
+AI model prices are database configuration, not environment variables. The price book is empty
+after deployment; see [enter AI model prices after deployment](runbooks/operations.md#0-enter-ai-model-prices-after-deployment).
+
 ---
 
 ## Conventions

@@ -4,6 +4,114 @@ use utoipa::ToSchema;
 
 pub const PROVIDERS: [&str; 3] = ["openai", "anthropic", "gemini"];
 
+pub const AI_COST_DEFAULT_LIMIT: u32 = 500;
+pub const AI_COST_MAX_LIMIT: u32 = 1_000;
+pub const AI_COST_MAX_RANGE_DAYS: i64 = 365;
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct AiCostQuery {
+    pub from: Option<String>,
+    pub to: Option<String>,
+    pub grouping: Option<String>,
+    pub limit: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AiCostGrouping {
+    Day,
+    Month,
+}
+
+#[derive(Debug, Clone)]
+pub struct ResolvedAiCostQuery {
+    pub from_date: NaiveDate,
+    pub to_date: NaiveDate,
+    pub from_ts: DateTime<Utc>,
+    pub to_ts: DateTime<Utc>,
+    pub grouping: AiCostGrouping,
+    pub limit: u32,
+}
+
+impl AiCostQuery {
+    pub fn resolve(self) -> Result<ResolvedAiCostQuery, String> {
+        let from_text = self.from.ok_or_else(|| "from is required".to_string())?;
+        let to_text = self.to.ok_or_else(|| "to is required".to_string())?;
+        let from_date = NaiveDate::parse_from_str(&from_text, "%Y-%m-%d")
+            .map_err(|_| "from must be a date in YYYY-MM-DD format".to_string())?;
+        let to_date = NaiveDate::parse_from_str(&to_text, "%Y-%m-%d")
+            .map_err(|_| "to must be a date in YYYY-MM-DD format".to_string())?;
+        if from_date > to_date {
+            return Err("from must be on or before to".into());
+        }
+        let inclusive_days = (to_date - from_date).num_days() + 1;
+        if inclusive_days > AI_COST_MAX_RANGE_DAYS {
+            return Err(format!(
+                "date range must not exceed {AI_COST_MAX_RANGE_DAYS} days"
+            ));
+        }
+        let exclusive_to_date = to_date
+            .checked_add_signed(chrono::Duration::days(1))
+            .ok_or_else(|| "to is outside the supported date range".to_string())?;
+
+        let grouping = match self.grouping.as_deref().unwrap_or("day") {
+            "day" => AiCostGrouping::Day,
+            "month" => AiCostGrouping::Month,
+            _ => return Err("grouping must be day or month".into()),
+        };
+        let limit = match self.limit {
+            Some(value) => value
+                .parse::<u32>()
+                .map_err(|_| "limit must be an integer".to_string())?,
+            None => AI_COST_DEFAULT_LIMIT,
+        };
+        if !(1..=AI_COST_MAX_LIMIT).contains(&limit) {
+            return Err(format!("limit must be between 1 and {AI_COST_MAX_LIMIT}"));
+        }
+
+        Ok(ResolvedAiCostQuery {
+            from_date,
+            to_date,
+            from_ts: from_date.and_time(chrono::NaiveTime::MIN).and_utc(),
+            to_ts: exclusive_to_date.and_time(chrono::NaiveTime::MIN).and_utc(),
+            grouping,
+            limit,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Serialize, sqlx::FromRow, ToSchema)]
+pub struct AiCostAnalyticsRow {
+    pub tenant_id: uuid::Uuid,
+    pub tenant_name: String,
+    pub tenant_slug: String,
+    pub provider: String,
+    pub model: String,
+    pub period_start: NaiveDate,
+    /// `platform`, `tenant`, or `unknown`; kept as a scope dimension so spend is never conflated.
+    pub credential_scope: String,
+    pub currency: String,
+    pub cost_micros: i64,
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    pub cached_read_tokens: i64,
+    pub cache_write_tokens: i64,
+    pub priced_calls: i64,
+    pub unknown_model_calls: i64,
+    pub not_computed_calls: i64,
+    pub no_tokens_calls: i64,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct AiCostAnalyticsDto {
+    pub range: DateRangeDto,
+    pub grouping: AiCostGrouping,
+    pub limit: u32,
+    pub truncated: bool,
+    pub data: Vec<AiCostAnalyticsRow>,
+    pub generated_at: DateTime<Utc>,
+}
+
 // ── Summary (US1) ──
 
 #[derive(Debug, Deserialize, ToSchema)]

@@ -6,6 +6,39 @@ rule_files:
 evaluation_interval: 1m
 
 tests:
+  - name: unknown AI model prices alert after a new unknown call
+    interval: 1m
+    input_series:
+      - series: 'ai_usage_unknown_model_total{provider="openai"}'
+        values: "0+1x20"
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: AiUsageUnknownModelPrice
+        exp_alerts: []
+      - eval_time: 9m
+        alertname: AiUsageUnknownModelPrice
+        exp_alerts:
+          - exp_labels:
+              provider: openai
+              severity: warning
+            exp_annotations:
+              summary: "AI model usage has no effective price"
+              description: "AI calls to provider openai could not be priced. Find the unpriced model names in platform AI cost analytics grouped by model, then add a price version in the platform AI price catalog. This alert is expected after deployment until administrators enter model prices.\n"
+  - name: first unknown AI model call is detected when its counter series appears
+    interval: 1m
+    input_series:
+      - series: 'ai_usage_unknown_model_total{provider="gemini"}'
+        values: "_ _ _ 1x20"
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: AiUsageUnknownModelPrice
+        exp_alerts:
+          - exp_labels:
+              provider: gemini
+              severity: warning
+            exp_annotations:
+              summary: "AI model usage has no effective price"
+              description: "AI calls to provider gemini could not be priced. Find the unpriced model names in platform AI cost analytics grouped by model, then add a price version in the platform AI price catalog. This alert is expected after deployment until administrators enter model prices.\n"
   # A flat, quiet day: nothing fires.
   - name: frontend errors, a quiet day
     interval: 1m

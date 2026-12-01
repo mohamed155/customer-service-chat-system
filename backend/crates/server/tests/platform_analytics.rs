@@ -257,6 +257,354 @@ async fn seed_ai_usage(
     .unwrap();
 }
 
+struct AiCostFixture<'a> {
+    tenant_id: Uuid,
+    model: &'a str,
+    input_tokens: i32,
+    output_tokens: i32,
+    cached_read_tokens: i32,
+    cache_write_tokens: i32,
+    credential_scope: Option<&'a str>,
+    cost_micros: Option<i64>,
+    price_id: Option<Uuid>,
+    cost_status: &'a str,
+    created_at: &'a str,
+}
+
+async fn seed_ai_cost_usage(owner: &sqlx::PgPool, fixture: AiCostFixture<'_>) {
+    let cost_currency = fixture.cost_micros.map(|_| "USD");
+    sqlx::query(
+        "INSERT INTO ai_usage_records (
+            tenant_id, provider, model, input_tokens, output_tokens, status,
+            streamed, latency_ms, created_at, cached_read_tokens, cache_write_tokens,
+            credential_scope, cost_micros, cost_currency, price_id, cost_status
+         ) VALUES ($1, 'openai', $2, $3, $4, 'success', false, 1, $5::timestamptz,
+                   $6, $7, $8, $9, $10, $11, $12)",
+    )
+    .bind(fixture.tenant_id)
+    .bind(fixture.model)
+    .bind(fixture.input_tokens)
+    .bind(fixture.output_tokens)
+    .bind(fixture.created_at)
+    .bind(fixture.cached_read_tokens)
+    .bind(fixture.cache_write_tokens)
+    .bind(fixture.credential_scope)
+    .bind(fixture.cost_micros)
+    .bind(cost_currency)
+    .bind(fixture.price_id)
+    .bind(fixture.cost_status)
+    .execute(owner)
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+#[serial]
+async fn platform_ai_cost_analytics_groups_utc_scopes_and_incomplete_calls() {
+    let Some(pool) = get_pool().await else { return };
+    setup(&pool).await;
+    let owner = db::testing::owner_pool();
+    let tenant_a = seed_tenant(&pool, "active").await;
+    let tenant_b = seed_tenant(&pool, "active").await;
+    let admin = seed_user(&pool, Some("super_admin")).await;
+    let created_by = seed_user(&pool, None).await;
+    let model = format!("cost-analytics-{}", Uuid::new_v4().simple());
+    let price_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO ai_model_prices (
+            provider, model, input_micro_usd_per_million, output_micro_usd_per_million,
+            effective_from, created_by
+         ) VALUES ('openai', $1, 1000000, 2000000, '2026-01-01T00:00:00Z', $2)
+         RETURNING id",
+    )
+    .bind(&model)
+    .bind(created_by)
+    .fetch_one(&owner)
+    .await
+    .unwrap();
+
+    let writer = db::testing::seed_pool();
+    for fixture in [
+        AiCostFixture {
+            tenant_id: tenant_a,
+            model: &model,
+            input_tokens: 100,
+            output_tokens: 20,
+            cached_read_tokens: 10,
+            cache_write_tokens: 5,
+            credential_scope: Some("platform"),
+            cost_micros: Some(1_000),
+            price_id: Some(price_id),
+            cost_status: "priced",
+            created_at: "2026-01-31T23:30:00Z",
+        },
+        AiCostFixture {
+            tenant_id: tenant_a,
+            model: &model,
+            input_tokens: 200,
+            output_tokens: 40,
+            cached_read_tokens: 20,
+            cache_write_tokens: 10,
+            credential_scope: Some("platform"),
+            cost_micros: Some(2_000),
+            price_id: Some(price_id),
+            cost_status: "priced",
+            created_at: "2026-02-01T00:30:00Z",
+        },
+        AiCostFixture {
+            tenant_id: tenant_a,
+            model: &model,
+            input_tokens: 300,
+            output_tokens: 60,
+            cached_read_tokens: 30,
+            cache_write_tokens: 15,
+            credential_scope: Some("tenant"),
+            cost_micros: Some(3_000),
+            price_id: Some(price_id),
+            cost_status: "priced",
+            created_at: "2026-01-31T20:00:00Z",
+        },
+        AiCostFixture {
+            tenant_id: tenant_a,
+            model: &model,
+            input_tokens: 400,
+            output_tokens: 80,
+            cached_read_tokens: 40,
+            cache_write_tokens: 20,
+            credential_scope: None,
+            cost_micros: Some(4_000),
+            price_id: Some(price_id),
+            cost_status: "priced",
+            created_at: "2026-01-31T21:00:00Z",
+        },
+        AiCostFixture {
+            tenant_id: tenant_a,
+            model: &model,
+            input_tokens: 50,
+            output_tokens: 25,
+            cached_read_tokens: 0,
+            cache_write_tokens: 0,
+            credential_scope: Some("platform"),
+            cost_micros: None,
+            price_id: None,
+            cost_status: "unknown_model",
+            created_at: "2026-01-31T22:00:00Z",
+        },
+        AiCostFixture {
+            tenant_id: tenant_a,
+            model: &model,
+            input_tokens: 0,
+            output_tokens: 0,
+            cached_read_tokens: 0,
+            cache_write_tokens: 0,
+            credential_scope: Some("platform"),
+            cost_micros: None,
+            price_id: None,
+            cost_status: "no_tokens",
+            created_at: "2026-01-31T22:30:00Z",
+        },
+        AiCostFixture {
+            tenant_id: tenant_b,
+            model: "another-model",
+            input_tokens: 0,
+            output_tokens: 0,
+            cached_read_tokens: 0,
+            cache_write_tokens: 0,
+            credential_scope: Some("tenant"),
+            cost_micros: None,
+            price_id: None,
+            cost_status: "not_computed",
+            created_at: "2026-01-31T23:00:00Z",
+        },
+    ] {
+        seed_ai_cost_usage(&writer, fixture).await;
+    }
+
+    let response = send(
+        pool.clone(),
+        authenticated_request(
+            &pool,
+            "/api/v1/platform/analytics/ai-costs?from=2026-01-31&to=2026-02-01&grouping=day&limit=10",
+            Method::GET,
+            admin,
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = body_json(response).await;
+    let rows = body["data"].as_array().unwrap();
+    assert_eq!(rows.len(), 5);
+    assert_eq!(body["truncated"], false);
+
+    let jan_platform = rows
+        .iter()
+        .find(|row| {
+            row["model"] == model
+                && row["period_start"] == "2026-01-31"
+                && row["credential_scope"] == "platform"
+        })
+        .unwrap();
+    assert_eq!(jan_platform["cost_micros"], 1_000);
+    assert_eq!(jan_platform["currency"], "USD");
+    assert_eq!(jan_platform["input_tokens"], 150);
+    assert_eq!(jan_platform["output_tokens"], 45);
+    assert_eq!(jan_platform["cached_read_tokens"], 10);
+    assert_eq!(jan_platform["cache_write_tokens"], 5);
+    assert_eq!(jan_platform["priced_calls"], 1);
+    assert_eq!(jan_platform["unknown_model_calls"], 1);
+    assert_eq!(jan_platform["not_computed_calls"], 0);
+    assert_eq!(jan_platform["no_tokens_calls"], 1);
+
+    let feb_platform = rows
+        .iter()
+        .find(|row| {
+            row["model"] == model
+                && row["period_start"] == "2026-02-01"
+                && row["credential_scope"] == "platform"
+        })
+        .unwrap();
+    assert_eq!(feb_platform["cost_micros"], 2_000);
+    assert_eq!(feb_platform["input_tokens"], 200);
+
+    let month_response = send(
+        pool.clone(),
+        authenticated_request(
+            &pool,
+            "/api/v1/platform/analytics/ai-costs?from=2026-01-31&to=2026-02-01&grouping=month&limit=10",
+            Method::GET,
+            admin,
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(month_response.status(), StatusCode::OK);
+    let month_body = body_json(month_response).await;
+    let month_rows = month_body["data"].as_array().unwrap();
+    let month_platform = month_rows
+        .iter()
+        .find(|row| {
+            row["model"] == model
+                && row["period_start"] == "2026-01-01"
+                && row["credential_scope"] == "platform"
+        })
+        .unwrap();
+    assert_eq!(month_platform["cost_micros"], 1_000);
+    assert_eq!(month_platform["priced_calls"], 1);
+    assert_eq!(month_platform["unknown_model_calls"], 1);
+    let feb_month_platform = month_rows
+        .iter()
+        .find(|row| {
+            row["model"] == model
+                && row["period_start"] == "2026-02-01"
+                && row["credential_scope"] == "platform"
+        })
+        .unwrap();
+    assert_eq!(feb_month_platform["cost_micros"], 2_000);
+    assert_eq!(feb_month_platform["priced_calls"], 1);
+
+    let single_day = send(
+        pool.clone(),
+        authenticated_request(
+            &pool,
+            "/api/v1/platform/analytics/ai-costs?from=2026-01-31&to=2026-01-31&grouping=day",
+            Method::GET,
+            admin,
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(single_day.status(), StatusCode::OK);
+    let single_day_body = body_json(single_day).await;
+    assert_eq!(single_day_body["range"]["from"], "2026-01-31");
+    assert_eq!(single_day_body["range"]["to"], "2026-01-31");
+    assert!(single_day_body["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|row| { row["period_start"] == "2026-01-31" }));
+
+    let truncated = send(
+        pool.clone(),
+        authenticated_request(
+            &pool,
+            "/api/v1/platform/analytics/ai-costs?from=2026-01-31&to=2026-02-01&grouping=day&limit=1",
+            Method::GET,
+            admin,
+        )
+        .await,
+    )
+    .await;
+    let truncated_body = body_json(truncated).await;
+    assert_eq!(truncated_body["data"].as_array().unwrap().len(), 1);
+    assert_eq!(truncated_body["truncated"], true);
+    assert_eq!(truncated_body["data"][0]["period_start"], "2026-02-01");
+
+    let mut audit = owner.begin().await.unwrap();
+    db::testing::become_platform(&mut audit).await;
+    let audit_count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit_logs
+         WHERE action = 'xtenant.platform_ai_cost_analytics'
+           AND resource_type = 'cross_tenant_access' AND actor_user_id = $1",
+    )
+    .bind(admin)
+    .fetch_one(&mut *audit)
+    .await
+    .unwrap();
+    audit.rollback().await.unwrap();
+    assert_eq!(
+        audit_count, 3,
+        "distinct day, single-day, and month reports are audited per actor"
+    );
+}
+
+#[tokio::test]
+#[serial]
+async fn platform_ai_cost_analytics_requires_permission_and_valid_query() {
+    let Some(pool) = get_pool().await else { return };
+    setup(&pool).await;
+    let tenant_id = seed_tenant(&pool, "active").await;
+    let tenant_user = seed_user(&pool, None).await;
+    seed_membership(&pool, tenant_id, tenant_user).await;
+    let admin = seed_user(&pool, Some("super_admin")).await;
+    let uri = "/api/v1/platform/analytics/ai-costs?from=2026-01-01&to=2026-01-02";
+
+    let unauthenticated = send(pool.clone(), Request::get(uri).body(Body::empty()).unwrap()).await;
+    assert_eq!(unauthenticated.status(), StatusCode::UNAUTHORIZED);
+
+    let forbidden = send(
+        pool.clone(),
+        tenant_request(&pool, uri, Method::GET, tenant_user, tenant_id).await,
+    )
+    .await;
+    assert_eq!(forbidden.status(), StatusCode::FORBIDDEN);
+
+    for query in [
+        "from=invalid&to=2026-01-02",
+        "from=2026-01-02&to=2026-01-01",
+        "from=2025-01-01&to=2026-01-02",
+        "from=2026-01-01&to=2026-01-02&grouping=hour",
+        "from=2026-01-01&to=2026-01-02&limit=1001",
+        "from=2026-01-01&to=2026-01-02&limit=invalid",
+    ] {
+        let response = send(
+            pool.clone(),
+            authenticated_request(
+                &pool,
+                &format!("/api/v1/platform/analytics/ai-costs?{query}"),
+                Method::GET,
+                admin,
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(
+            response.status(),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{query}"
+        );
+    }
+}
+
 #[tokio::test]
 #[serial]
 async fn platform_analytics_summary_includes_all_tenants_excluding_soft_deleted() {

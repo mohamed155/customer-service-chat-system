@@ -143,6 +143,11 @@ async fn run_migrations_succeeds() {
         (99, "customer privacy fences"),
         (100, "webhook delivery privacy fence"),
         (101, "routing capacity"),
+        (102, "ai usage costs"),
+        (103, "ai model price immutable grants"),
+        (104, "ai model price audit action"),
+        (105, "platform ai cost analytics"),
+        (106, "validate ai usage cost constraints"),
     ];
     assert_eq!(
         rows.len(),
@@ -167,6 +172,23 @@ async fn run_migrations_idempotent() {
     };
     db::testing::migrate().await;
     db::testing::migrate().await;
+}
+
+#[tokio::test]
+async fn ai_model_prices_grant_runtime_only_read_and_append_access() {
+    let Some(pool) = get_pool().await else { return };
+    db::testing::migrate().await;
+    let privileges: (bool, bool, bool, bool, bool) = sqlx::query_as(
+        "SELECT has_table_privilege('app_runtime', 'public.ai_model_prices', 'SELECT'),
+                has_table_privilege('app_runtime', 'public.ai_model_prices', 'INSERT'),
+                has_table_privilege('app_runtime', 'public.ai_model_prices', 'UPDATE'),
+                has_table_privilege('app_runtime', 'public.ai_model_prices', 'DELETE'),
+                has_table_privilege('app_runtime', 'public.ai_model_prices', 'TRUNCATE')",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(privileges, (true, true, false, false, false));
 }
 
 fn valid_email() -> String {

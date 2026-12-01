@@ -1,5 +1,8 @@
 use chrono::{DateTime, Utc};
 use sqlx::PgPool;
+use uuid::Uuid;
+
+use crate::model::{AiCostAnalyticsRow, AiCostGrouping};
 
 pub async fn tenant_counts(
     pool: &PgPool,
@@ -31,6 +34,34 @@ pub async fn ai_usage_totals(
     .bind(from_ts)
     .bind(to_ts)
     .fetch_one(pool)
+    .await
+}
+
+pub async fn ai_cost_analytics(
+    pool: &PgPool,
+    from_ts: DateTime<Utc>,
+    to_ts: DateTime<Utc>,
+    grouping: AiCostGrouping,
+    actor_id: Uuid,
+    limit: u32,
+) -> sqlx::Result<Vec<AiCostAnalyticsRow>> {
+    let grouping = match grouping {
+        AiCostGrouping::Day => "day",
+        AiCostGrouping::Month => "month",
+    };
+    sqlx::query_as(
+        "SELECT tenant_id, tenant_name, tenant_slug, provider, model, period_start,
+                credential_scope, currency, cost_micros, input_tokens, output_tokens,
+                cached_read_tokens, cache_write_tokens, priced_calls, unknown_model_calls,
+                not_computed_calls, no_tokens_calls
+         FROM xtenant.platform_ai_cost_analytics($1, $2, $3, $4, $5)",
+    )
+    .bind(from_ts)
+    .bind(to_ts)
+    .bind(grouping)
+    .bind(actor_id)
+    .bind(limit as i32)
+    .fetch_all(pool)
     .await
 }
 

@@ -15,6 +15,10 @@ pub struct UsageWrite {
     pub model: String,
     pub input_tokens: Option<i32>,
     pub output_tokens: Option<i32>,
+    pub cached_read_tokens: Option<i32>,
+    pub cache_write_tokens: Option<i32>,
+    pub cache_included_in_input: bool,
+    pub credential_scope: Option<&'static str>,
     pub status: &'static str,
     pub error_category: Option<&'static str>,
     pub streamed: bool,
@@ -22,6 +26,67 @@ pub struct UsageWrite {
     pub request_id: Option<String>,
     pub request_content: Option<serde_json::Value>,
     pub response_content: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ModelPrice {
+    input: i64,
+    output: i64,
+    cached_input: Option<i64>,
+    cache_write: Option<i64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CostQuote {
+    Priced { micros: i64, price_id: Uuid },
+    UnknownModel,
+    NoTokens,
+}
+
+/// Compute one call's micro-USD cost using integer arithmetic and one final
+/// half-up rounding. `None` means that this price version cannot price every
+/// token category reported by the provider, or the final value exceeds BIGINT.
+fn calculate_cost(
+    input: Option<i32>,
+    output: Option<i32>,
+    cached_read: Option<i32>,
+    cache_write: Option<i32>,
+    cache_included_in_input: bool,
+    price: ModelPrice,
+) -> Option<i64> {
+    let input = i128::from(input.unwrap_or_default());
+    let cached_read = i128::from(cached_read.unwrap_or_default());
+    let cache_write = i128::from(cache_write.unwrap_or_default());
+    let output = i128::from(output.unwrap_or_default());
+    let regular_input = if cache_included_in_input {
+        input.checked_sub(cached_read)?.checked_sub(cache_write)?
+    } else {
+        input
+    };
+    if [input, output, cached_read, cache_write, regular_input]
+        .into_iter()
+        .any(|tokens| tokens < 0)
+    {
+        return None;
+    }
+
+    let cached_cost = if cached_read == 0 {
+        0
+    } else {
+        cached_read.checked_mul(i128::from(price.cached_input?))?
+    };
+    let cache_write_cost = if cache_write == 0 {
+        0
+    } else {
+        cache_write.checked_mul(i128::from(price.cache_write?))?
+    };
+    let numerator = regular_input
+        .checked_mul(i128::from(price.input))?
+        .checked_add(output.checked_mul(i128::from(price.output))?)?
+        .checked_add(cached_cost)?
+        .checked_add(cache_write_cost)?;
+    let rounded = numerator.checked_add(500_000)?.checked_div(1_000_000)?;
+    i64::try_from(rounded).ok()
 }
 
 // ---------------------------------------------------------------------------
@@ -133,13 +198,70 @@ mod tests {
 
 pub async fn insert(pool: &PgPool, w: UsageWrite) -> Result<Uuid, sqlx::Error> {
     let mut uow = db::UnitOfWork::begin_for_tenant(pool, w.tenant_id).await?;
+    let mut unknown_model = false;
     let result: Result<Uuid, sqlx::Error> = async {
+        let token_total = i64::from(w.input_tokens.unwrap_or_default())
+            + i64::from(w.output_tokens.unwrap_or_default())
+            + i64::from(w.cached_read_tokens.unwrap_or_default())
+            + i64::from(w.cache_write_tokens.unwrap_or_default());
+        let quote = if token_total == 0 {
+            CostQuote::NoTokens
+        } else {
+            let price = sqlx::query_as::<_, (Uuid, i64, i64, Option<i64>, Option<i64>)>(
+                "SELECT id, input_micro_usd_per_million, output_micro_usd_per_million, \
+                        cached_input_micro_usd_per_million, cache_write_micro_usd_per_million \
+                 FROM ai_model_prices WHERE provider = $1 AND model = $2 \
+                   AND effective_from <= now() \
+                 ORDER BY effective_from DESC LIMIT 1",
+            )
+            .bind(&w.provider)
+            .bind(&w.model)
+            .fetch_optional(uow.conn())
+            .await?;
+            match price {
+                None => CostQuote::UnknownModel,
+                Some((id, input, output, cached_input, cache_write)) => {
+                    let price = ModelPrice {
+                        input,
+                        output,
+                        cached_input,
+                        cache_write,
+                    };
+                    match calculate_cost(
+                        w.input_tokens,
+                        w.output_tokens,
+                        w.cached_read_tokens,
+                        w.cache_write_tokens,
+                        w.cache_included_in_input,
+                        price,
+                    ) {
+                        Some(micros) => CostQuote::Priced {
+                            micros,
+                            price_id: id,
+                        },
+                        None => CostQuote::UnknownModel,
+                    }
+                }
+            }
+        };
+
+        unknown_model = quote == CostQuote::UnknownModel;
+        let (cost_micros, cost_currency, price_id, cost_status) = match quote {
+            CostQuote::Priced { micros, price_id } => {
+                (Some(micros), Some("USD"), Some(price_id), "priced")
+            }
+            CostQuote::UnknownModel => (None, None, None, "unknown_model"),
+            CostQuote::NoTokens => (None, None, None, "no_tokens"),
+        };
+
         sqlx::query_scalar(
             "INSERT INTO ai_usage_records \
          (tenant_id, provider, model, input_tokens, output_tokens, status, \
           error_category, streamed, latency_ms, request_id, \
-          request_content, response_content) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) \
+          request_content, response_content, cached_read_tokens, cache_write_tokens, \
+          credential_scope, cost_micros, cost_currency, price_id, cost_status) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, \
+                 $13, $14, $15, $16, $17, $18, $19) \
          RETURNING id",
         )
         .bind(w.tenant_id)
@@ -154,14 +276,28 @@ pub async fn insert(pool: &PgPool, w: UsageWrite) -> Result<Uuid, sqlx::Error> {
         .bind(&w.request_id)
         .bind(&w.request_content)
         .bind(&w.response_content)
+        .bind(w.cached_read_tokens)
+        .bind(w.cache_write_tokens)
+        .bind(w.credential_scope)
+        .bind(cost_micros)
+        .bind(cost_currency)
+        .bind(price_id)
+        .bind(cost_status)
         .fetch_one(uow.conn())
         .await
     }
     .await;
     if result.is_ok() {
         uow.commit().await?;
+        if unknown_model {
+            record_unknown_model(&w.provider);
+        }
     }
     result
+}
+
+fn record_unknown_model(provider: &str) {
+    observability::metrics::record_unknown_model(provider);
 }
 
 // ---------------------------------------------------------------------------
@@ -338,4 +474,62 @@ pub async fn detail(pool: &PgPool, tenant_id: Uuid, id: Uuid) -> Option<UsageDet
     .fetch_optional(uow.conn())
     .await
     .ok()?
+}
+
+#[cfg(test)]
+mod cost_tests {
+    use super::*;
+
+    fn price() -> ModelPrice {
+        ModelPrice {
+            input: 500_000,
+            output: 2_000_000,
+            cached_input: Some(500_000),
+            cache_write: Some(3_000_000),
+        }
+    }
+
+    #[test]
+    fn cost_rounds_once_half_up_at_micro_usd_boundary() {
+        assert_eq!(
+            calculate_cost(Some(1), None, None, None, false, price()),
+            Some(1)
+        );
+        assert_eq!(
+            calculate_cost(Some(0), None, None, None, false, price()),
+            Some(0)
+        );
+    }
+
+    #[test]
+    fn cost_removes_cached_tokens_only_when_provider_input_includes_them() {
+        assert_eq!(
+            calculate_cost(Some(10), Some(2), Some(4), None, true, price()),
+            Some(9)
+        );
+        assert_eq!(
+            calculate_cost(Some(10), Some(2), Some(4), None, false, price()),
+            Some(11)
+        );
+    }
+
+    #[test]
+    fn cache_write_requires_an_explicit_price() {
+        let mut missing_cache_write = price();
+        missing_cache_write.cache_write = None;
+        assert_eq!(
+            calculate_cost(Some(1), None, None, Some(1), false, missing_cache_write),
+            None
+        );
+    }
+
+    #[test]
+    fn cost_returns_none_when_final_value_exceeds_bigint() {
+        let mut max_price = price();
+        max_price.input = i64::MAX;
+        assert_eq!(
+            calculate_cost(Some(i32::MAX), None, None, None, false, max_price),
+            None
+        );
+    }
 }

@@ -392,6 +392,7 @@ pub mod isolation {
     /// session table is the specific exception that references a tenant by `tenant_id`.
     pub const GLOBAL_TABLES: &[&str] = &[
         "_sqlx_migrations",
+        "ai_model_prices",
         "auth_sessions",
         "billing_plans",
         "integration_catalog",

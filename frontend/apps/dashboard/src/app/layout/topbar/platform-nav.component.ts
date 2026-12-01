@@ -51,6 +51,11 @@ const PLATFORM_DESTINATIONS: readonly PlatformDestination[] = [
     permission: 'platform.diagnostics.view',
   },
   {
+    label: marker('platformNav.aiCosts'),
+    path: `/${APP_PATHS.platform.base}/${APP_PATHS.platform.aiCosts}`,
+    permission: 'platform.analytics.view',
+  },
+  {
     label: marker('platformNav.overview'),
     path: `/${APP_PATHS.platform.base}/${APP_PATHS.platform.overviewPlaceholder}`,
     permission: 'platform.analytics.view',

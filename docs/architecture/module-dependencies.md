@@ -14,7 +14,7 @@ the `module-boundaries` step of the Backend workflow). To change a rule or accep
 
 | Module | Layout | Depends on (modules) | Used by (modules) | Tables owned |
 | -- | -- | -- | -- | -- |
-| `ai` | flat | `authz`, `billing`, `conversations`, `identity`, `tenancy` | `privacy` | `agent_avatar_uploads`, `agent_configurations`, `agent_prompt_versions`, `agent_prompts`, `ai_configurations`, `ai_credentials`, `ai_generations`, `ai_usage_records` |
+| `ai` | flat | `authz`, `billing`, `conversations`, `identity`, `tenancy` | `privacy` | `agent_avatar_uploads`, `agent_configurations`, `agent_prompt_versions`, `agent_prompts`, `ai_configurations`, `ai_credentials`, `ai_generations`, `ai_model_prices`, `ai_usage_records` |
 | `analytics` | flat | `tenancy` | – | – |
 | `audit` | flat | `identity`, `tenancy` | – | `audit_logs` |
 | `authz` | flat | `identity` | `ai`, `customers`, `knowledge`, `notifications`, `privacy`, `tenancy` | – |
@@ -24,11 +24,11 @@ the `module-boundaries` step of the Backend workflow). To change a rule or accep
 | `email` | flat | – | `identity`, `tenancy` | – |
 | `escalations` | flat | `conversations`, `identity`, `tenancy`, `tools` | `notifications`, `privacy`, `widgets` | `agent_availability`, `agent_skills`, `escalations`, `routing_settings`, `skills` |
 | `feedback` | flat | `tenancy`, `widgets` | `privacy` | `conversation_feedback` |
-| `identity` | flat | `email` | `ai`, `audit`, `authz`, `billing`, `conversations`, `customers`, `escalations`, `integrations`, `knowledge`, `notifications`, `privacy`, `tenancy`, `tools`, `widgets` | `auth_sessions`, `login_lockout_notifications`, `mfa_factors`, `mfa_recovery_codes`, `password_reset_requests`, `password_reset_tokens`, `refresh_tokens`, `users` |
+| `identity` | flat | `email` | `ai`, `audit`, `authz`, `billing`, `conversations`, `customers`, `escalations`, `integrations`, `knowledge`, `notifications`, `platform`, `privacy`, `tenancy`, `tools`, `widgets` | `auth_sessions`, `login_lockout_notifications`, `mfa_factors`, `mfa_recovery_codes`, `password_reset_requests`, `password_reset_tokens`, `refresh_tokens`, `users` |
 | `integrations` | flat | `identity`, `tenancy` | `conversations`, `privacy`, `whatsapp` | `integration_catalog`, `integration_connections`, `integration_events`, `integration_secrets`, `integration_webhook_deliveries` |
 | `knowledge` | flat | `authz`, `identity`, `tenancy` | – | `knowledge_categories`, `knowledge_chunks`, `knowledge_documents`, `knowledge_index_state`, `knowledge_item_tags`, `knowledge_items` |
 | `notifications` | flat | `authz`, `escalations`, `identity`, `tenancy` | – | `notifications` |
-| `platform` | flat | `tenancy` | – | – |
+| `platform` | flat | `identity`, `tenancy` | – | – |
 | `privacy` | flat | `ai`, `authz`, `conversations`, `customers`, `escalations`, `feedback`, `identity`, `integrations`, `tenancy`, `tools`, `whatsapp`, `widgets` | – | `privacy_request_steps`, `privacy_requests` |
 | `tenancy` | layered | `authz`, `email`, `identity` | `ai`, `analytics`, `audit`, `billing`, `conversations`, `customers`, `escalations`, `feedback`, `integrations`, `knowledge`, `notifications`, `platform`, `privacy`, `tools`, `whatsapp`, `widgets` | `platform_access_sessions`, `tenant_invitations`, `tenant_memberships`, `tenant_rate_limit_overrides`, `tenants` |
 | `tools` | flat | `conversations`, `customers`, `identity`, `tenancy` | `escalations`, `privacy` | `tenant_tool_policies`, `tenant_tools`, `tool_requests` |
@@ -75,6 +75,7 @@ flowchart LR
   notifications --> escalations
   notifications --> identity
   notifications --> tenancy
+  platform --> identity
   platform --> tenancy
   privacy --> ai
   privacy --> authz

@@ -57,6 +57,7 @@
     "billing": "Billing",
     "systemHealth": "System health",
     "aiProviders": "AI providers",
+    "aiCosts": "AI costs",
     "overview": "Platform overview"
   },
   "tenantSwitcher": {
@@ -261,6 +262,10 @@
     "platformAiProviders": {
       "title": "AI provider status",
       "subtitle": "Platform administration"
+    },
+    "platformAiCosts": {
+      "title": "AI costs",
+      "subtitle": "Versioned prices and recorded usage costs"
     },
     "notifications": {
       "title": "Notifications",

@@ -63,6 +63,7 @@ const platformRoutes = [
   '/platform/manage-billing',
   '/platform/system-health',
   '/platform/ai-providers',
+  '/platform/ai-costs',
 ];
 const tenant = { id: 'tenant-1', name: 'Acme Support', slug: 'acme-support', status: 'active' };
 const identity = {
@@ -103,6 +104,16 @@ async function mockSignedIn(page: Page, me: unknown = identity) {
     if (path === '/tenant/routing/capacity' && route.request().method() === 'GET')
       return json(route, routingCapacity());
     if (path === '/platform/access-session') return noPlatformAccess(route);
+    if (path === '/platform/analytics/ai-costs')
+      return json(route, {
+        range: { from: '2026-01-01', to: '2026-01-30' },
+        grouping: 'day',
+        limit: 500,
+        truncated: false,
+        data: [],
+        generated_at: '2026-01-31T00:00:00Z',
+      });
+    if (path === '/platform/ai/prices') return json(route, { data: [] });
     return json(route, { items: [], nextCursor: null });
   });
 }

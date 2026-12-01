@@ -97,4 +97,13 @@ export const PLATFORM_ROUTES: Routes = [
     loadComponent: () =>
       import('./ai-providers/ai-providers.component').then((m) => m.AiProvidersComponent),
   },
+  {
+    path: APP_PATHS.platform.aiCosts,
+    canMatch: [permissionGuard],
+    data: {
+      pageTitle: 'platformAiCosts',
+      requiredPermission: PAGE_PERMISSIONS[APP_PATHS.platform.aiCosts],
+    },
+    loadComponent: () => import('./ai-costs/ai-costs.component').then((m) => m.AiCostsComponent),
+  },
 ];

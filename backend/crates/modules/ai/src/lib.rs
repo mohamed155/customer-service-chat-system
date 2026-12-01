@@ -14,7 +14,7 @@
 //! - Per-tenant config / credential resolution (tenant → platform fallback)
 //! - AES-256-GCM credential encryption via [`crypto`]
 //! - Retry/failover policy (exponential back-off with jitter, fallback models)
-//! - Usage recording (token counts, latency, cost attribution)
+//! - Usage recording (provider token counts, credential scope, and immutable cost attribution)
 //! - Audited admin API ([`routes`] with `authz` RBAC enforcement)
 //! - Agent configuration ([`agent_config`], [`agent_routes`])
 //! - Versioned prompt management ([`prompt_store`], [`prompt_validate`], [`prompt_routes`])
@@ -53,7 +53,8 @@
 //! - `ai_configurations` — per-tenant or platform-wide AI config (including
 //!   `embedding_model` column added in 0047)
 //! - `ai_credentials` — encrypted API keys (AES-256-GCM)
-//! - `ai_usage_records` — per-call usage ledger
+//! - `ai_usage_records` — per-call token, credential-scope, and cost ledger
+//! - `ai_model_prices` — append-only platform-global effective-dated price versions
 //! - `agent_configurations` — per-tenant AI agent settings (system_prompt dropped in 0045)
 //! - `agent_avatar_uploads` — uploaded avatar images
 //! - `agent_prompts` — tenant-level prompt object (one per tenant, prompt_kind = 'system')
@@ -91,6 +92,7 @@ pub mod generation_record;
 pub mod model;
 pub mod outbox;
 pub mod ports;
+pub mod prices;
 pub mod prompt_routes;
 pub mod prompt_store;
 pub mod prompt_validate;

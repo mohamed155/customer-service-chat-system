@@ -44,6 +44,15 @@ describe('PLATFORM_ROUTES', () => {
     expect(newRoute?.data?.['requiredPermission']).toBe('platform.tenants.list');
   });
 
+  it('defines the analytics-gated AI cost catalog page', async () => {
+    const route = PLATFORM_ROUTES.find((r) => r.path === 'ai-costs');
+    expect(route?.data?.['pageTitle']).toBe('platformAiCosts');
+    expect(route?.data?.['requiredPermission']).toBe('platform.analytics.view');
+    expect(route?.canMatch).toBeDefined();
+    const loaded = await (route?.loadComponent as () => Promise<unknown>)();
+    expect(loaded).toBeDefined();
+  });
+
   it('defines a route for editing a tenant at platform/tenants/:id/edit', () => {
     const editRoute = PLATFORM_ROUTES.find(
       (r) => typeof r.path === 'string' && r.path === 'tenants/:id/edit',

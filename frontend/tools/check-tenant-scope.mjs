@@ -22,6 +22,7 @@ export const EXEMPT = {
   [`${platform}/tenants/tenants.store.ts`]:
     'the platform operator tenant directory: it lists all workspaces, not the active one',
   [`${platform}/ai-providers/ai-providers.store.ts`]: 'platform-wide AI provider settings',
+  [`${platform}/ai-costs/ai-costs.store.ts`]: 'platform-wide AI cost reports and price catalog',
   [`${platform}/audit-logs/platform-audit-logs.store.ts`]:
     'the platform audit log across all workspaces',
   [`${platform}/billing/platform-billing.store.ts`]: 'platform billing across all workspaces',

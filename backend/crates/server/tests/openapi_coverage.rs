@@ -77,6 +77,8 @@ const EXPECTED: &[(&str, &str)] = &[
     // Platform AI
     ("GET", "/platform/ai/config"),
     ("PUT", "/platform/ai/config"),
+    ("GET", "/platform/ai/prices"),
+    ("POST", "/platform/ai/prices"),
     ("PUT", "/platform/ai/credentials/{provider}"),
     ("DELETE", "/platform/ai/credentials/{provider}"),
     ("POST", "/platform/ai/config/test"),
@@ -198,6 +200,7 @@ const EXPECTED: &[(&str, &str)] = &[
     ("GET", "/platform/audit-logs"),
     // Platform analytics & health (032)
     ("GET", "/platform/analytics/summary"),
+    ("GET", "/platform/analytics/ai-costs"),
     ("GET", "/platform/health"),
     ("GET", "/platform/ai-providers"),
     // Billing (031)

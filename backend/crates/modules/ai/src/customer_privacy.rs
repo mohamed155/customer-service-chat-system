@@ -8,7 +8,8 @@ pub async fn export_customer(
     export: &mut dyn db::json_export::JsonExport,
 ) -> sqlx::Result<()> {
     db::json_export::write_rows(conn, export, "ai_usage_records.json", sqlx::query_scalar(
-        "SELECT to_jsonb(r) FROM ai_usage_records r
+        "SELECT to_jsonb(r) - ARRAY['cost_micros', 'cost_currency', 'price_id', 'cost_status']
+         FROM ai_usage_records r
          WHERE tenant_id = $1 AND id IN (SELECT usage_record_id FROM ai_generations WHERE tenant_id = $1 AND conversation_id = ANY($2)) ORDER BY id",
     )
     .bind(tenant_id)

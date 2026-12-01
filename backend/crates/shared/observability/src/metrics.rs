@@ -98,6 +98,10 @@ pub fn init() {
         "Errors reported by the dashboard in users' browsers (MOH-168), by kind and by the \
          release of the backend that received them"
     );
+    metrics::describe_counter!(
+        "ai_usage_unknown_model_total",
+        "AI usage records without a complete effective model price, by provider"
+    );
     metrics::describe_gauge!("outbox_backlog", "Number of pending outbox messages");
     metrics::describe_gauge!(
         "outbox_oldest_age_seconds",
@@ -124,6 +128,17 @@ pub fn record_frontend_errors(kind: &'static str, release: &str, count: u64) {
         "release" => release.to_owned(),
     )
     .increment(count);
+}
+
+/// Count usage calls without a complete effective model price. The only label
+/// is a closed-set provider; model names may contain tenant-controlled data.
+pub fn record_unknown_model(provider: &str) {
+    let provider = match provider {
+        "openai" | "anthropic" | "gemini" => provider,
+        _ => "unknown",
+    };
+    metrics::counter!("ai_usage_unknown_model_total", "provider" => provider.to_owned())
+        .increment(1);
 }
 
 /// Count an error answered in the legacy envelope format (ADR-012, gap A2). `route` is the matched
@@ -175,6 +190,25 @@ pub fn spawn_dependency_updater(checks: Vec<Arc<dyn HealthCheck>>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unknown_model_metric_exposes_only_the_closed_provider_label() {
+        init();
+        record_unknown_model("gemini");
+
+        let body = prometheus_handle().render();
+        let sample = body
+            .lines()
+            .find(|line| {
+                line.starts_with("ai_usage_unknown_model_total{")
+                    && line.contains("provider=\"gemini\"")
+            })
+            .expect("unknown model metric sample for gemini");
+        assert!(
+            !sample.contains("model="),
+            "tenant-controlled model names must not become Prometheus labels: {sample}"
+        );
+    }
 
     /// The latency alert (`HighLatency`) and the dashboard use `histogram_quantile` over
     /// `http_request_duration_seconds_bucket`. An exporter left on its default renders a summary

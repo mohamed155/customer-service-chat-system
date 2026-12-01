@@ -471,6 +471,37 @@ async fn platform_dashboard_functions_aggregate_across_tenants() {
     .unwrap();
     assert!(totals.0 >= 2 && totals.1 >= 1 && totals.2 >= 1 && totals.3 >= 20 && totals.4 >= 10);
 
+    // The detailed cost report is also an audited cross-tenant boundary. Historical rows default
+    // to not_computed, so this fixture must still be visible by model with that state counted.
+    db::testing::become_platform(&mut tx).await;
+    let report_actor = seed_user(&mut tx).await;
+    db::testing::become_runtime(&mut tx).await;
+    let report: Vec<(String, String, i64)> = sqlx::query_as(
+        "SELECT model, credential_scope, not_computed_calls \
+         FROM xtenant.platform_ai_cost_analytics( \
+             now() - interval '1 day', now() + interval '1 day', 'day', $1, 100)",
+    )
+    .bind(report_actor)
+    .fetch_all(&mut *tx)
+    .await
+    .unwrap();
+    assert!(report
+        .iter()
+        .any(|(model, scope, count)| model == "m" && scope == "unknown" && *count >= 2));
+    db::testing::become_platform(&mut tx).await;
+    let audited: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit_logs WHERE actor_user_id = $1 \
+         AND action = 'xtenant.platform_ai_cost_analytics' AND tenant_id IS NULL \
+         AND resource_type = 'cross_tenant_access' AND resource_id LIKE $2",
+    )
+    .bind(report_actor)
+    .bind(format!("{report_actor}/%"))
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    assert_eq!(audited, 1, "the report records its cross-tenant audit row");
+    db::testing::become_runtime(&mut tx).await;
+
     let metrics: Vec<(String, i64, i64, i64, Option<i64>, i64)> = sqlx::query_as(
         "SELECT provider, total, successes, failures, p50_latency_ms, timeout \
          FROM xtenant.platform_provider_metrics(now() - interval '1 day', now() + interval '1 day')",
@@ -525,6 +556,64 @@ async fn platform_dashboard_functions_aggregate_across_tenants() {
         in_this_tx, 1,
         "polling four times in an hour writes one audit row"
     );
+}
+
+#[tokio::test]
+async fn platform_ai_cost_analytics_audits_each_actor_and_rejects_null_actor() {
+    if !can_run() {
+        return;
+    }
+    let mut tx = db::testing::owner_tx().await;
+    db::testing::become_platform(&mut tx).await;
+    let actor_a = seed_user(&mut tx).await;
+    let actor_b = seed_user(&mut tx).await;
+    db::testing::become_runtime(&mut tx).await;
+
+    let from = "2026-01-01T00:00:00Z";
+    let to = "2026-01-02T00:00:00Z";
+    for actor in [actor_a, actor_b, actor_a] {
+        sqlx::query(
+            "SELECT * FROM xtenant.platform_ai_cost_analytics($1::timestamptz, $2::timestamptz, 'day', $3, 10)",
+        )
+        .bind(from)
+        .bind(to)
+        .bind(actor)
+        .fetch_all(&mut *tx)
+        .await
+        .unwrap();
+    }
+
+    db::testing::become_platform(&mut tx).await;
+    let audited: Vec<(Uuid, String)> = sqlx::query_as(
+        "SELECT actor_user_id, resource_id FROM audit_logs \
+         WHERE action = 'xtenant.platform_ai_cost_analytics' \
+           AND resource_type = 'cross_tenant_access' \
+           AND actor_user_id IN ($1, $2) ORDER BY actor_user_id",
+    )
+    .bind(actor_a)
+    .bind(actor_b)
+    .fetch_all(&mut *tx)
+    .await
+    .unwrap();
+    assert_eq!(audited.len(), 2, "each actor gets a distinct audit row");
+    let mut expected_actor_ids = vec![actor_a, actor_b];
+    expected_actor_ids.sort_unstable();
+    let audited_actor_ids: Vec<Uuid> = audited.iter().map(|(actor, _)| *actor).collect();
+    assert_eq!(audited_actor_ids, expected_actor_ids);
+    assert!(audited
+        .iter()
+        .all(|(actor, resource)| resource.contains(&actor.to_string())));
+
+    db::testing::become_runtime(&mut tx).await;
+    let null_actor = sqlx::query(
+        "SELECT * FROM xtenant.platform_ai_cost_analytics($1::timestamptz, $2::timestamptz, 'day', NULL, 10)",
+    )
+    .bind(from)
+    .bind(to)
+    .fetch_all(&mut *tx)
+    .await;
+    assert!(null_actor.is_err(), "a null actor must be rejected");
+    tx.rollback().await.unwrap();
 }
 
 // ---------------------------------------------------------------------------------------------

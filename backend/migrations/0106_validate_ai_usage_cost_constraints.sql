@@ -1,0 +1,9 @@
+-- MOH-119: finish validating the cost constraints introduced without table scans in 0102.
+ALTER TABLE ai_usage_records VALIDATE CONSTRAINT ai_usage_records_cached_read_tokens_check;
+ALTER TABLE ai_usage_records VALIDATE CONSTRAINT ai_usage_records_cache_write_tokens_check;
+ALTER TABLE ai_usage_records VALIDATE CONSTRAINT ai_usage_records_credential_scope_check;
+ALTER TABLE ai_usage_records VALIDATE CONSTRAINT ai_usage_records_cost_micros_check;
+ALTER TABLE ai_usage_records VALIDATE CONSTRAINT ai_usage_records_cost_currency_check;
+ALTER TABLE ai_usage_records VALIDATE CONSTRAINT ai_usage_records_price_id_fkey;
+ALTER TABLE ai_usage_records VALIDATE CONSTRAINT ai_usage_records_cost_status_check;
+ALTER TABLE ai_usage_records VALIDATE CONSTRAINT ai_usage_cost_state_check;

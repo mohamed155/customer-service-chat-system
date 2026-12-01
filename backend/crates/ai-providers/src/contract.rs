@@ -50,6 +50,16 @@ pub struct ChatRequest {
 pub struct TokenUsage {
     pub input: Option<u32>,
     pub output: Option<u32>,
+    /// Input tokens served from a provider cache. Provider-specific usage
+    /// semantics are preserved; see `cache_included_in_input`.
+    #[serde(default)]
+    pub cached_read: Option<u32>,
+    /// Input tokens written to a provider cache.
+    #[serde(default)]
+    pub cache_write: Option<u32>,
+    /// Whether `input` already includes the cache token counts.
+    #[serde(default)]
+    pub cache_included_in_input: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

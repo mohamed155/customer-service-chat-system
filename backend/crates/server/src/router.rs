@@ -694,6 +694,14 @@ fn platform_routes(include_test_routes: bool) -> OpenApiRouter<sqlx::PgPool> {
                 )
             }),
         )
+        .routes(routes!(ai::prices::list, ai::prices::create).map(|_| {
+            merge_with_permissions(
+                routing::get(ai::prices::list),
+                Permission::PlatformAdmin,
+                routing::post(ai::prices::create),
+                Permission::PlatformAdmin,
+            )
+        }))
         .routes(
             routes!(
                 ai::routes::put_platform_credential,
@@ -748,6 +756,10 @@ fn platform_routes(include_test_routes: bool) -> OpenApiRouter<sqlx::PgPool> {
         // Platform analytics summary (032)
         .routes(
             routes!(platform::routes::get_platform_analytics_summary)
+                .layer(require_permission(Permission::PlatformAnalyticsView)),
+        )
+        .routes(
+            routes!(platform::routes::get_platform_ai_cost_analytics)
                 .layer(require_permission(Permission::PlatformAnalyticsView)),
         )
         // Platform system health (032)

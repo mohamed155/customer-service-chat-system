@@ -1,4 +1,22 @@
 groups:
+  - name: ai_usage_pricing
+    rules:
+      - alert: AiUsageUnknownModelPrice
+        expr: |
+          increase(ai_usage_unknown_model_total[10m]) > 0
+            or
+          (ai_usage_unknown_model_total unless ai_usage_unknown_model_total offset 10m)
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "AI model usage has no effective price"
+          description: >
+            AI calls to provider {{ $labels.provider }} could not be priced. Find the unpriced
+            model names in platform AI cost analytics grouped by model, then add a price version
+            in the platform AI price catalog. This alert is expected after deployment until
+            administrators enter model prices.
+
   # Error rate ≥ 1% for 5m (SC-014 threshold)
   - name: error_rate
     rules:

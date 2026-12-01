@@ -74,8 +74,16 @@ pub struct Attempt {
     pub provider: String,
     pub model: String,
     pub key: ai_providers::SecretKey,
+    pub credential_scope: &'static str,
     pub max_output_tokens: Option<u32>,
     pub temperature: Option<f32>,
+}
+
+fn credential_scope_for_provider(attempts: &[Attempt], provider: &str) -> Option<&'static str> {
+    attempts
+        .iter()
+        .find(|attempt| attempt.provider == provider)
+        .map(|attempt| attempt.credential_scope)
 }
 
 #[doc(hidden)]
@@ -280,7 +288,7 @@ impl AiService {
 
         let mut attempts: Vec<Attempt> = Vec::new();
 
-        if let Some((key, _source_is_tenant)) =
+        if let Some((key, source_is_tenant)) =
             resolve_credential(&self.0.pool, vault, scope, &config.provider)
                 .await
                 .map_err(AiCallError::Internal)?
@@ -289,6 +297,11 @@ impl AiService {
                 provider: config.provider.clone(),
                 model: config.model.clone(),
                 key,
+                credential_scope: if source_is_tenant {
+                    "tenant"
+                } else {
+                    "platform"
+                },
                 max_output_tokens: config.max_output_tokens.map(|v| v as u32),
                 temperature: config.temperature,
             });
@@ -312,7 +325,7 @@ impl AiService {
                 .unwrap_or_default();
 
         for fb in &fallbacks {
-            if let Some((key, _source_is_tenant)) =
+            if let Some((key, source_is_tenant)) =
                 resolve_credential(&self.0.pool, vault, scope, &fb.provider)
                     .await
                     .map_err(AiCallError::Internal)?
@@ -321,6 +334,11 @@ impl AiService {
                     provider: fb.provider.clone(),
                     model: fb.model.clone(),
                     key,
+                    credential_scope: if source_is_tenant {
+                        "tenant"
+                    } else {
+                        "platform"
+                    },
                     max_output_tokens: config.max_output_tokens.map(|v| v as u32),
                     temperature: config.temperature,
                 });
@@ -361,6 +379,10 @@ impl AiService {
                     model: ai_result.model.clone(),
                     input_tokens: ai_result.usage.input.map(|v| v as i32),
                     output_tokens: ai_result.usage.output.map(|v| v as i32),
+                    cached_read_tokens: ai_result.usage.cached_read.map(|v| v as i32),
+                    cache_write_tokens: ai_result.usage.cache_write.map(|v| v as i32),
+                    cache_included_in_input: ai_result.usage.cache_included_in_input,
+                    credential_scope: credential_scope_for_provider(&attempts, &ai_result.provider),
                     status: "success",
                     error_category: None,
                     streamed: false,
@@ -388,6 +410,13 @@ impl AiService {
                     model: model.clone(),
                     input_tokens: None,
                     output_tokens: None,
+                    cached_read_tokens: None,
+                    cache_write_tokens: None,
+                    cache_included_in_input: false,
+                    credential_scope: attempts
+                        .iter()
+                        .find(|attempt| attempt.provider == *provider && attempt.model == *model)
+                        .map(|attempt| attempt.credential_scope),
                     status: "failure",
                     error_category: Some(category.as_str()),
                     streamed: false,
@@ -426,16 +455,20 @@ impl AiService {
 
         let vault = self.0.vault.as_deref().ok_or(AiCallError::NotConfigured)?;
 
-        let key = resolve_credential(&self.0.pool, vault, scope, provider)
+        let (key, source_is_tenant) = resolve_credential(&self.0.pool, vault, scope, provider)
             .await
             .map_err(AiCallError::Internal)?
-            .ok_or(AiCallError::NotConfigured)?
-            .0;
+            .ok_or(AiCallError::NotConfigured)?;
 
         let attempts = vec![Attempt {
             provider: provider.to_string(),
             model: model.to_string(),
             key,
+            credential_scope: if source_is_tenant {
+                "tenant"
+            } else {
+                "platform"
+            },
             max_output_tokens: None,
             temperature: None,
         }];
@@ -470,6 +503,10 @@ impl AiService {
                     model: ai_result.model.clone(),
                     input_tokens: ai_result.usage.input.map(|v| v as i32),
                     output_tokens: ai_result.usage.output.map(|v| v as i32),
+                    cached_read_tokens: ai_result.usage.cached_read.map(|v| v as i32),
+                    cache_write_tokens: ai_result.usage.cache_write.map(|v| v as i32),
+                    cache_included_in_input: ai_result.usage.cache_included_in_input,
+                    credential_scope: credential_scope_for_provider(&attempts, &ai_result.provider),
                     status: "success",
                     error_category: None,
                     streamed: false,
@@ -497,6 +534,10 @@ impl AiService {
                     model: model.clone(),
                     input_tokens: None,
                     output_tokens: None,
+                    cached_read_tokens: None,
+                    cache_write_tokens: None,
+                    cache_included_in_input: false,
+                    credential_scope: credential_scope_for_provider(&attempts, provider),
                     status: "failure",
                     error_category: Some(category.as_str()),
                     streamed: false,
@@ -583,6 +624,10 @@ impl AiService {
                     model: response.model.clone(),
                     input_tokens: response.usage.input.map(|v| v as i32),
                     output_tokens: response.usage.output.map(|v| v as i32),
+                    cached_read_tokens: response.usage.cached_read.map(|v| v as i32),
+                    cache_write_tokens: response.usage.cache_write.map(|v| v as i32),
+                    cache_included_in_input: response.usage.cache_included_in_input,
+                    credential_scope: Some("platform"),
                     status: "success",
                     error_category: None,
                     streamed: false,
@@ -604,6 +649,10 @@ impl AiService {
                     model: req.model.clone(),
                     input_tokens: None,
                     output_tokens: None,
+                    cached_read_tokens: None,
+                    cache_write_tokens: None,
+                    cache_included_in_input: false,
+                    credential_scope: Some("platform"),
                     status: "failure",
                     error_category: Some(err.category.as_str()),
                     streamed: false,
@@ -646,7 +695,7 @@ impl AiService {
 
         let mut attempts: Vec<Attempt> = Vec::new();
 
-        if let Some((key, _source_is_tenant)) =
+        if let Some((key, source_is_tenant)) =
             resolve_credential(&self.0.pool, vault, scope, &config.provider)
                 .await
                 .map_err(AiCallError::Internal)?
@@ -655,6 +704,11 @@ impl AiService {
                 provider: config.provider.clone(),
                 model: config.model.clone(),
                 key,
+                credential_scope: if source_is_tenant {
+                    "tenant"
+                } else {
+                    "platform"
+                },
                 max_output_tokens: config.max_output_tokens.map(|v| v as u32),
                 temperature: config.temperature,
             });
@@ -678,7 +732,7 @@ impl AiService {
                 .unwrap_or_default();
 
         for fb in &fallbacks {
-            if let Some((key, _source_is_tenant)) =
+            if let Some((key, source_is_tenant)) =
                 resolve_credential(&self.0.pool, vault, scope, &fb.provider)
                     .await
                     .map_err(AiCallError::Internal)?
@@ -687,6 +741,11 @@ impl AiService {
                     provider: fb.provider.clone(),
                     model: fb.model.clone(),
                     key,
+                    credential_scope: if source_is_tenant {
+                        "tenant"
+                    } else {
+                        "platform"
+                    },
                     max_output_tokens: config.max_output_tokens.map(|v| v as u32),
                     temperature: config.temperature,
                 });
@@ -729,6 +788,13 @@ impl AiService {
                 model: complete_result.model.clone(),
                 input_tokens: complete_result.usage.input.map(|v| v as i32),
                 output_tokens: complete_result.usage.output.map(|v| v as i32),
+                cached_read_tokens: complete_result.usage.cached_read.map(|v| v as i32),
+                cache_write_tokens: complete_result.usage.cache_write.map(|v| v as i32),
+                cache_included_in_input: complete_result.usage.cache_included_in_input,
+                credential_scope: credential_scope_for_provider(
+                    &attempts,
+                    &complete_result.provider,
+                ),
                 status: "success",
                 error_category: None,
                 streamed: false,
@@ -773,8 +839,9 @@ impl AiService {
             let started = Instant::now();
             let mut first_delta_sent = false;
             let mut last_error: Option<AiCallError> = None;
-            // Provider and model of the stream that delivered text, for the usage row if it is cut off.
+            // Provider and model of the stream that emitted content or a tool call, for a cut-off usage row.
             let mut streamed_from: Option<(String, String)> = None;
+            let mut streamed_credential_scope: Option<&'static str> = None;
 
             for attempt in &attempts {
                 if first_delta_sent {
@@ -810,6 +877,9 @@ impl AiService {
                             'stream_loop: while let Some(event) = vendor_stream.next().await {
                                 match event {
                                     Ok(ai_providers::StreamEvent::ToolCall(tc)) => {
+                                        streamed_from =
+                                            Some((attempt.provider.clone(), attempt.model.clone()));
+                                        streamed_credential_scope = Some(attempt.credential_scope);
                                         tool_calls_accumulated.push(tc.clone());
                                         if tx.send(AiStreamEvent::ToolCall(tc)).await.is_err() {
                                             return;
@@ -817,6 +887,7 @@ impl AiService {
                                     }
                                     Ok(ai_providers::StreamEvent::Delta(text)) => {
                                         first_delta_sent = true;
+                                        streamed_credential_scope = Some(attempt.credential_scope);
                                         streamed_from =
                                             Some((attempt.provider.clone(), attempt.model.clone()));
                                         content_accumulated.push_str(&text);
@@ -827,6 +898,10 @@ impl AiService {
                                                 model: attempt.model.clone(),
                                                 input_tokens: None,
                                                 output_tokens: None,
+                                                cached_read_tokens: None,
+                                                cache_write_tokens: None,
+                                                cache_included_in_input: false,
+                                                credential_scope: Some(attempt.credential_scope),
                                                 status: "failure",
                                                 error_category: Some("unavailable"),
                                                 streamed: true,
@@ -869,6 +944,10 @@ impl AiService {
                                             model,
                                             input_tokens: usage.input.map(|v| v as i32),
                                             output_tokens: usage.output.map(|v| v as i32),
+                                            cached_read_tokens: usage.cached_read.map(|v| v as i32),
+                                            cache_write_tokens: usage.cache_write.map(|v| v as i32),
+                                            cache_included_in_input: usage.cache_included_in_input,
+                                            credential_scope: Some(attempt.credential_scope),
                                             status: "success",
                                             error_category: None,
                                             streamed: true,
@@ -919,6 +998,10 @@ impl AiService {
                                             model: attempt.model.clone(),
                                             input_tokens: None,
                                             output_tokens: None,
+                                            cached_read_tokens: None,
+                                            cache_write_tokens: None,
+                                            cache_included_in_input: false,
+                                            credential_scope: Some(attempt.credential_scope),
                                             status: "failure",
                                             error_category: Some(err.category.as_str()),
                                             streamed: true,
@@ -978,10 +1061,10 @@ impl AiService {
                 }
             }
 
-            // Text was sent and the vendor stream then ended without `Done` or an error: it was cut
+            // Content was sent and the vendor stream then ended without `Done` or an error: it was cut
             // off. Every other way out of the loop returned above, so tell the consumer instead of
             // closing the stream as if the answer were complete.
-            if first_delta_sent {
+            if streamed_from.is_some() {
                 if let Some((provider, model)) = streamed_from.take() {
                     let w = usage::UsageWrite {
                         tenant_id: ctx_tenant_id,
@@ -989,6 +1072,10 @@ impl AiService {
                         model,
                         input_tokens: None,
                         output_tokens: None,
+                        cached_read_tokens: None,
+                        cache_write_tokens: None,
+                        cache_included_in_input: false,
+                        credential_scope: streamed_credential_scope,
                         status: "failure",
                         error_category: Some("unavailable"),
                         streamed: true,
@@ -1016,33 +1103,31 @@ impl AiService {
                         category: ai_providers::ErrorCategory::Unavailable,
                     })
                     .await;
-            }
-
-            if !first_delta_sent {
-                let use_model = last_error
-                    .as_ref()
-                    .and_then(|e| {
-                        if let AiCallError::Provider { model, .. } = e {
-                            Some(model.clone())
-                        } else {
-                            None
-                        }
-                    })
-                    .unwrap_or_default();
-                let use_category = last_error.as_ref().and_then(|e| {
-                    if let AiCallError::Provider { category, .. } = e {
-                        Some(*category)
-                    } else {
-                        None
-                    }
+            } else if !first_delta_sent {
+                let last_provider_error = last_error.as_ref().and_then(|error| match error {
+                    AiCallError::Provider {
+                        category,
+                        provider,
+                        model,
+                    } => Some((*category, provider, model)),
+                    AiCallError::NotConfigured | AiCallError::Internal(_) => None,
                 });
-                if let Some(cat) = use_category {
+                if let Some((cat, provider, model)) = last_provider_error {
                     let w = usage::UsageWrite {
                         tenant_id: ctx_tenant_id,
-                        provider: String::new(),
-                        model: use_model,
+                        provider: provider.clone(),
+                        model: model.clone(),
                         input_tokens: None,
                         output_tokens: None,
+                        cached_read_tokens: None,
+                        cache_write_tokens: None,
+                        cache_included_in_input: false,
+                        credential_scope: attempts
+                            .iter()
+                            .find(|attempt| {
+                                attempt.provider == *provider && attempt.model == *model
+                            })
+                            .map(|attempt| attempt.credential_scope),
                         status: "failure",
                         error_category: Some(cat.as_str()),
                         streamed: true,
@@ -1088,16 +1173,20 @@ impl AiService {
 
         let vault = self.0.vault.as_deref().ok_or(AiCallError::NotConfigured)?;
 
-        let key = resolve_credential(&self.0.pool, vault, scope, provider)
+        let (key, source_is_tenant) = resolve_credential(&self.0.pool, vault, scope, provider)
             .await
             .map_err(AiCallError::Internal)?
-            .ok_or(AiCallError::NotConfigured)?
-            .0;
+            .ok_or(AiCallError::NotConfigured)?;
 
         let attempt = Attempt {
             provider: provider.to_string(),
             model: model.to_string(),
             key,
+            credential_scope: if source_is_tenant {
+                "tenant"
+            } else {
+                "platform"
+            },
             max_output_tokens: None,
             temperature: None,
         };
@@ -1116,6 +1205,7 @@ impl AiService {
             };
 
             let started = Instant::now();
+            let credential_scope = attempt.credential_scope;
             let complete_result = run_attempts_traced(
                 &self.0.registry,
                 &[attempt],
@@ -1133,6 +1223,10 @@ impl AiService {
                 model: complete_result.model.clone(),
                 input_tokens: complete_result.usage.input.map(|v| v as i32),
                 output_tokens: complete_result.usage.output.map(|v| v as i32),
+                cached_read_tokens: complete_result.usage.cached_read.map(|v| v as i32),
+                cache_write_tokens: complete_result.usage.cache_write.map(|v| v as i32),
+                cache_included_in_input: complete_result.usage.cache_included_in_input,
+                credential_scope: Some(credential_scope),
                 status: "success",
                 error_category: None,
                 streamed: true,
@@ -1217,6 +1311,10 @@ impl AiService {
                                         model: attempt.model.clone(),
                                         input_tokens: None,
                                         output_tokens: None,
+                                        cached_read_tokens: None,
+                                        cache_write_tokens: None,
+                                        cache_included_in_input: false,
+                                        credential_scope: Some(attempt.credential_scope),
                                         status: "failure",
                                         error_category: Some("unavailable"),
                                         streamed: true,
@@ -1259,6 +1357,10 @@ impl AiService {
                                     model,
                                     input_tokens: usage.input.map(|v| v as i32),
                                     output_tokens: usage.output.map(|v| v as i32),
+                                    cached_read_tokens: usage.cached_read.map(|v| v as i32),
+                                    cache_write_tokens: usage.cache_write.map(|v| v as i32),
+                                    cache_included_in_input: usage.cache_included_in_input,
+                                    credential_scope: Some(attempt.credential_scope),
                                     status: "success",
                                     error_category: None,
                                     streamed: true,
@@ -1291,6 +1393,10 @@ impl AiService {
                                     model: attempt.model.clone(),
                                     input_tokens: None,
                                     output_tokens: None,
+                                    cached_read_tokens: None,
+                                    cache_write_tokens: None,
+                                    cache_included_in_input: false,
+                                    credential_scope: Some(attempt.credential_scope),
                                     status: "failure",
                                     error_category: Some(err.category.as_str()),
                                     streamed: true,
@@ -1328,6 +1434,10 @@ impl AiService {
                         model: attempt.model.clone(),
                         input_tokens: None,
                         output_tokens: None,
+                        cached_read_tokens: None,
+                        cache_write_tokens: None,
+                        cache_included_in_input: false,
+                        credential_scope: Some(attempt.credential_scope),
                         status: "failure",
                         error_category: Some("unavailable"),
                         streamed: true,
@@ -1370,6 +1480,10 @@ impl AiService {
                         model: attempt.model.clone(),
                         input_tokens: None,
                         output_tokens: None,
+                        cached_read_tokens: None,
+                        cache_write_tokens: None,
+                        cache_included_in_input: false,
+                        credential_scope: Some(attempt.credential_scope),
                         status: "failure",
                         error_category: Some(err.category.as_str()),
                         streamed: true,
@@ -1477,6 +1591,7 @@ mod tests {
             provider: provider.to_string(),
             model: model.to_string(),
             key: SecretKey::new("sk-test".into()),
+            credential_scope: "platform",
             max_output_tokens: None,
             temperature: None,
         }
@@ -1489,6 +1604,7 @@ mod tests {
             usage: TokenUsage {
                 input: Some(10),
                 output: Some(5),
+                ..TokenUsage::default()
             },
             finish: FinishReason::Stop,
             tool_calls: vec![],
@@ -1548,24 +1664,33 @@ mod tests {
         });
         let registry = make_registry(primary, fallback);
 
-        let handle = tokio::spawn(async move {
-            run_attempts(
-                &registry,
-                &[
-                    make_attempt("openai", "gpt-4"),
-                    make_attempt("anthropic", "claude-3"),
-                ],
-                None,
-                vec![],
-                vec![],
-            )
-            .await
-        });
+        let mut tenant_attempt = make_attempt("openai", "gpt-4");
+        tenant_attempt.credential_scope = "tenant";
+        let platform_attempt = make_attempt("anthropic", "claude-3");
+        let attempts = [tenant_attempt, platform_attempt];
+
+        let handle =
+            tokio::spawn(
+                async move { run_attempts(&registry, &attempts, None, vec![], vec![]).await },
+            );
         tokio::time::advance(Duration::from_secs(10)).await;
         let result = handle.await.unwrap().unwrap();
 
         assert_eq!(result.content, "fallback-ok");
         assert_eq!(result.provider, "anthropic");
+        let mut tenant_attempt = make_attempt("openai", "gpt-4");
+        tenant_attempt.credential_scope = "tenant";
+        let platform_attempt = make_attempt("anthropic", "claude-3");
+        assert_eq!(
+            credential_scope_for_provider(&[tenant_attempt, platform_attempt], &result.provider),
+            Some("platform"),
+            "a failed tenant-key attempt must not attribute the platform-key fallback to tenant credentials"
+        );
+        assert_eq!(
+            credential_scope_for_provider(&[], &result.provider),
+            None,
+            "a provider absent from the configured attempts has no credential scope"
+        );
         assert_eq!(count_primary.load(Ordering::SeqCst), 3);
         assert_eq!(count_fallback.load(Ordering::SeqCst), 1);
     }
@@ -1725,6 +1850,7 @@ mod tests {
                     usage: TokenUsage {
                         input: Some(5),
                         output: Some(2),
+                        ..TokenUsage::default()
                     },
                     model: "gpt-4".into(),
                     finish: FinishReason::Stop,
