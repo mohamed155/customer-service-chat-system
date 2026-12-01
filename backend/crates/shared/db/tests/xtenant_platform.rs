@@ -596,8 +596,10 @@ async fn platform_ai_cost_analytics_audits_each_actor_and_rejects_null_actor() {
     .await
     .unwrap();
     assert_eq!(audited.len(), 2, "each actor gets a distinct audit row");
-    assert_eq!(audited[0].0, actor_a);
-    assert_eq!(audited[1].0, actor_b);
+    let mut expected_actor_ids = vec![actor_a, actor_b];
+    expected_actor_ids.sort_unstable();
+    let audited_actor_ids: Vec<Uuid> = audited.iter().map(|(actor, _)| *actor).collect();
+    assert_eq!(audited_actor_ids, expected_actor_ids);
     assert!(audited
         .iter()
         .all(|(actor, resource)| resource.contains(&actor.to_string())));
