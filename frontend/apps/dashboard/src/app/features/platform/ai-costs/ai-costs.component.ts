@@ -135,9 +135,13 @@ export class AiCostsComponent implements OnInit {
     this.store.load(this.permissions.has('platform.admin'));
   }
 
-  protected errorKey(error: ApiError): string {
+  protected priceErrorKey(error: ApiError): string {
     if (error.status === 409) return marker('platform.costs.priceConflict');
     if (error.status === 422) return marker('platform.costs.priceInvalid');
+    return errorMessageKey(error);
+  }
+
+  protected reportErrorKey(error: ApiError): string {
     return errorMessageKey(error);
   }
 

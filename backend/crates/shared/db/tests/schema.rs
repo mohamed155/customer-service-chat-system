@@ -147,6 +147,7 @@ async fn run_migrations_succeeds() {
         (103, "ai model price immutable grants"),
         (104, "ai model price audit action"),
         (105, "platform ai cost analytics"),
+        (106, "validate ai usage cost constraints"),
     ];
     assert_eq!(
         rows.len(),

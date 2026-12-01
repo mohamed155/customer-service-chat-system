@@ -9,7 +9,7 @@ use axum::Json;
 use chrono::Utc;
 use futures::future::join_all;
 use identity::Principal;
-use kernel::ApiError;
+use kernel::{ApiError, ErrorEnvelope};
 use observability::health::HealthCheck;
 use sqlx::PgPool;
 use storage::{ObjectStorage, StorageBackend};
@@ -34,10 +34,10 @@ use crate::queries;
     ),
     responses(
         (status = 200, description = "Platform AI cost report ordered newest period first; truncated indicates the oldest rows were omitted.", body = model::AiCostAnalyticsDto),
-        (status = 401, description = "Authentication required."),
-        (status = 403, description = "Insufficient permissions."),
-        (status = 422, description = "Invalid date range, grouping, or row limit."),
-        (status = 500, description = "Internal server error."),
+        (status = 401, description = "Authentication required.", body = ErrorEnvelope),
+        (status = 403, description = "Insufficient permissions.", body = ErrorEnvelope),
+        (status = 422, description = "Invalid date range, grouping, or row limit.", body = ErrorEnvelope),
+        (status = 500, description = "Internal server error.", body = ErrorEnvelope),
     ),
     security(("session_cookie" = []))
 )]

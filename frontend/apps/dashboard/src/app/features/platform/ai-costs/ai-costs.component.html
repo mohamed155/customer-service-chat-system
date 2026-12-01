@@ -6,7 +6,7 @@
   }
   @if (store.error(); as error) {
     <app-inline-alert tone="error" [requestId]="error.requestId">{{
-      errorKey(error) | transloco
+      reportErrorKey(error) | transloco
     }}</app-inline-alert>
   }
 
@@ -124,6 +124,7 @@
                               priced: row.priced_calls,
                               unknown: row.unknown_model_calls,
                               historical: row.not_computed_calls,
+                              noTokens: row.no_tokens_calls,
                             }
                     }}
                   </td>
@@ -142,9 +143,10 @@
       <p class="note">{{ 'platform.costs.appendOnly' | transloco }}</p>
       <p class="note">{{ 'platform.costs.backdated' | transloco }}</p>
       <p class="note">{{ 'platform.costs.exactModel' | transloco }}</p>
+      <p class="note">{{ 'platform.costs.cacheRateHelp' | transloco }}</p>
       @if (store.saveError(); as error) {
         <app-inline-alert tone="error" [requestId]="error.requestId">{{
-          errorKey(error) | transloco
+          priceErrorKey(error) | transloco
         }}</app-inline-alert>
       }
       @if (invalidPrice()) {
@@ -259,7 +261,7 @@
         <app-loading-state [label]="'platform.costs.catalogLoading' | transloco" />
       } @else if (store.pricesError(); as error) {
         <app-inline-alert tone="error" [requestId]="error.requestId">
-          {{ errorKey(error) | transloco }}
+          {{ reportErrorKey(error) | transloco }}
         </app-inline-alert>
       } @else if (store.pricesLoaded() && store.prices().length === 0) {
         <p class="empty-muted">{{ 'platform.costs.noPrices' | transloco }}</p>

@@ -390,6 +390,19 @@ async fn platform_ai_cost_analytics_groups_utc_scopes_and_incomplete_calls() {
             created_at: "2026-01-31T22:00:00Z",
         },
         AiCostFixture {
+            tenant_id: tenant_a,
+            model: &model,
+            input_tokens: 0,
+            output_tokens: 0,
+            cached_read_tokens: 0,
+            cache_write_tokens: 0,
+            credential_scope: Some("platform"),
+            cost_micros: None,
+            price_id: None,
+            cost_status: "no_tokens",
+            created_at: "2026-01-31T22:30:00Z",
+        },
+        AiCostFixture {
             tenant_id: tenant_b,
             model: "another-model",
             input_tokens: 0,
@@ -440,6 +453,7 @@ async fn platform_ai_cost_analytics_groups_utc_scopes_and_incomplete_calls() {
     assert_eq!(jan_platform["priced_calls"], 1);
     assert_eq!(jan_platform["unknown_model_calls"], 1);
     assert_eq!(jan_platform["not_computed_calls"], 0);
+    assert_eq!(jan_platform["no_tokens_calls"], 1);
 
     let feb_platform = rows
         .iter()

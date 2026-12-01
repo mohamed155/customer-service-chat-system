@@ -491,9 +491,11 @@ async fn platform_dashboard_functions_aggregate_across_tenants() {
     db::testing::become_platform(&mut tx).await;
     let audited: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM audit_logs WHERE actor_user_id = $1 \
-         AND action = 'xtenant.platform_ai_cost_analytics' AND tenant_id IS NULL",
+         AND action = 'xtenant.platform_ai_cost_analytics' AND tenant_id IS NULL \
+         AND resource_type = 'cross_tenant_access' AND resource_id LIKE $2",
     )
     .bind(report_actor)
+    .bind(format!("{report_actor}/%"))
     .fetch_one(&mut *tx)
     .await
     .unwrap();
@@ -554,6 +556,62 @@ async fn platform_dashboard_functions_aggregate_across_tenants() {
         in_this_tx, 1,
         "polling four times in an hour writes one audit row"
     );
+}
+
+#[tokio::test]
+async fn platform_ai_cost_analytics_audits_each_actor_and_rejects_null_actor() {
+    if !can_run() {
+        return;
+    }
+    let mut tx = db::testing::owner_tx().await;
+    db::testing::become_platform(&mut tx).await;
+    let actor_a = seed_user(&mut tx).await;
+    let actor_b = seed_user(&mut tx).await;
+    db::testing::become_runtime(&mut tx).await;
+
+    let from = "2026-01-01T00:00:00Z";
+    let to = "2026-01-02T00:00:00Z";
+    for actor in [actor_a, actor_b, actor_a] {
+        sqlx::query(
+            "SELECT * FROM xtenant.platform_ai_cost_analytics($1::timestamptz, $2::timestamptz, 'day', $3, 10)",
+        )
+        .bind(from)
+        .bind(to)
+        .bind(actor)
+        .fetch_all(&mut *tx)
+        .await
+        .unwrap();
+    }
+
+    db::testing::become_platform(&mut tx).await;
+    let audited: Vec<(Uuid, String)> = sqlx::query_as(
+        "SELECT actor_user_id, resource_id FROM audit_logs \
+         WHERE action = 'xtenant.platform_ai_cost_analytics' \
+           AND resource_type = 'cross_tenant_access' \
+           AND actor_user_id IN ($1, $2) ORDER BY actor_user_id",
+    )
+    .bind(actor_a)
+    .bind(actor_b)
+    .fetch_all(&mut *tx)
+    .await
+    .unwrap();
+    assert_eq!(audited.len(), 2, "each actor gets a distinct audit row");
+    assert_eq!(audited[0].0, actor_a);
+    assert_eq!(audited[1].0, actor_b);
+    assert!(audited
+        .iter()
+        .all(|(actor, resource)| resource.contains(&actor.to_string())));
+
+    db::testing::become_runtime(&mut tx).await;
+    let null_actor = sqlx::query(
+        "SELECT * FROM xtenant.platform_ai_cost_analytics($1::timestamptz, $2::timestamptz, 'day', NULL, 10)",
+    )
+    .bind(from)
+    .bind(to)
+    .fetch_all(&mut *tx)
+    .await;
+    assert!(null_actor.is_err(), "a null actor must be rejected");
+    tx.rollback().await.unwrap();
 }
 
 // ---------------------------------------------------------------------------------------------

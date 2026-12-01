@@ -2491,6 +2491,8 @@ export interface components {
       input_tokens: number;
       model: string;
       /** Format: int64 */
+      no_tokens_calls: number;
+      /** Format: int64 */
       not_computed_calls: number;
       /** Format: int64 */
       output_tokens: number;
@@ -6148,28 +6150,40 @@ export interface operations {
         headers: {
           [name: string]: unknown;
         };
-        content?: never;
+        content: {
+          'application/json': components['schemas']['ErrorEnvelope'];
+          'application/problem+json': components['schemas']['ProblemDetails'];
+        };
       };
       /** @description Insufficient permissions. */
       403: {
         headers: {
           [name: string]: unknown;
         };
-        content?: never;
+        content: {
+          'application/json': components['schemas']['ErrorEnvelope'];
+          'application/problem+json': components['schemas']['ProblemDetails'];
+        };
       };
       /** @description Invalid date range, grouping, or row limit. */
       422: {
         headers: {
           [name: string]: unknown;
         };
-        content?: never;
+        content: {
+          'application/json': components['schemas']['ErrorEnvelope'];
+          'application/problem+json': components['schemas']['ProblemDetails'];
+        };
       };
       /** @description Internal server error. */
       500: {
         headers: {
           [name: string]: unknown;
         };
-        content?: never;
+        content: {
+          'application/json': components['schemas']['ErrorEnvelope'];
+          'application/problem+json': components['schemas']['ProblemDetails'];
+        };
       };
     };
   };

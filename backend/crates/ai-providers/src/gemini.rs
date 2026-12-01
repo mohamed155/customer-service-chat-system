@@ -124,7 +124,16 @@ struct GeminiResponseFunctionCall {
 struct GeminiUsageMetadata {
     prompt_token_count: Option<u32>,
     candidates_token_count: Option<u32>,
+    thoughts_token_count: Option<u32>,
     cached_content_token_count: Option<u32>,
+}
+
+fn output_token_count(candidates: Option<u32>, thoughts: Option<u32>) -> Option<u32> {
+    match (candidates, thoughts) {
+        (Some(candidates), Some(thoughts)) => Some(candidates.saturating_add(thoughts)),
+        (Some(tokens), None) | (None, Some(tokens)) => Some(tokens),
+        (None, None) => None,
+    }
 }
 
 #[derive(serde::Deserialize)]
@@ -379,7 +388,7 @@ impl ChatProvider for GeminiAdapter {
             .as_ref()
             .map(|u| TokenUsage {
                 input: u.prompt_token_count,
-                output: u.candidates_token_count,
+                output: output_token_count(u.candidates_token_count, u.thoughts_token_count),
                 cached_read: u.cached_content_token_count,
                 cache_write: None,
                 // Gemini promptTokenCount includes cachedContentTokenCount.
@@ -667,7 +676,9 @@ fn gemini_sse_to_events(
                         json["modelVersion"].as_str().unwrap_or(&model).to_string();
                     if let Some(usage) = json.get("usageMetadata") {
                         let input = usage["promptTokenCount"].as_u64().map(|v| v as u32);
-                        let output = usage["candidatesTokenCount"].as_u64().map(|v| v as u32);
+                        let candidates = usage["candidatesTokenCount"].as_u64().map(|v| v as u32);
+                        let thoughts = usage["thoughtsTokenCount"].as_u64().map(|v| v as u32);
+                        let output = output_token_count(candidates, thoughts);
                         let cached_read =
                             usage["cachedContentTokenCount"].as_u64().map(|v| v as u32);
                         *crate::lock(&total_usage) = Some(TokenUsage {
@@ -790,6 +801,15 @@ mod tests {
     use wiremock::matchers::{header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
+    #[test]
+    fn output_tokens_include_thoughts_when_either_count_is_present() {
+        assert_eq!(output_token_count(Some(8), Some(3)), Some(11));
+        assert_eq!(output_token_count(Some(8), None), Some(8));
+        assert_eq!(output_token_count(None, Some(3)), Some(3));
+        assert_eq!(output_token_count(None, None), None);
+        assert_eq!(output_token_count(Some(u32::MAX), Some(1)), Some(u32::MAX));
+    }
+
     fn test_key() -> SecretKey {
         SecretKey::new("test-gemini-key-123".into())
     }
@@ -830,6 +850,7 @@ mod tests {
             "usageMetadata": {
                 "promptTokenCount": 10,
                 "candidatesTokenCount": 8,
+                "thoughtsTokenCount": 3,
                 "cachedContentTokenCount": 6
             },
             "modelVersion": "gemini-2.0-flash-001"
@@ -861,7 +882,7 @@ mod tests {
         assert_eq!(completion.content, "Hello! How can I help you today?");
         assert_eq!(completion.model, "gemini-2.0-flash-001");
         assert_eq!(completion.usage.input, Some(10));
-        assert_eq!(completion.usage.output, Some(8));
+        assert_eq!(completion.usage.output, Some(11));
         assert_eq!(completion.usage.cached_read, Some(6));
         assert!(completion.usage.cache_included_in_input);
         assert_eq!(completion.finish, FinishReason::Stop);
@@ -1196,7 +1217,7 @@ data: {\"candidates\":[{\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptT
         );
 
         let sse_body = "\
-data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Hello!\"}],\"role\":\"model\"},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":10,\"candidatesTokenCount\":5}}
+data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Hello!\"}],\"role\":\"model\"},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":10,\"candidatesTokenCount\":5,\"thoughtsTokenCount\":4}}
 
 ";
 
@@ -1215,7 +1236,16 @@ data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Hello!\"}],\"role\":
         assert!(matches!(first, Some(Ok(StreamEvent::Delta(ref c))) if c == "Hello!"));
 
         let second = stream.next().await;
-        assert!(matches!(second, Some(Ok(StreamEvent::Done { .. }))));
+        assert!(matches!(
+            second,
+            Some(Ok(StreamEvent::Done {
+                usage: TokenUsage {
+                    output: Some(9),
+                    ..
+                },
+                ..
+            }))
+        ));
 
         let third = stream.next().await;
         assert!(third.is_none());

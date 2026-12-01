@@ -8,8 +8,9 @@ AI usage cost is computed when each `ai_usage_records` row is inserted. Deployme
 empty price book by design. After deploy, a platform administrator must add a price version for
 each exact provider/model name returned in usage records through `POST /api/v1/platform/ai/prices`
 or the platform AI price catalog API. List versions with `GET /api/v1/platform/ai/prices`.
-Prices are micro-USD per million tokens; cached-input and cache-write rates may be omitted only
-when that token category is not charged by the provider. The first matching effective version at
+Prices are micro-USD per million tokens. Enter a rate for every token category the provider reports,
+including `0` when that category is free. Leave a cached-input or cache-write rate empty only when
+the provider never reports that category. The first matching effective version at
 the call's creation time is snapshotted permanently on the usage row. Changes append a new version;
 they do not revise historical costs. Until a complete matching price exists, usage is recorded as
 `unknown_model` and `AiUsageUnknownModelPrice` will fire. This alert is expected until prices are

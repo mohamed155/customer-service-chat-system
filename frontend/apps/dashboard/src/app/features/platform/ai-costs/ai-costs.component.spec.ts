@@ -33,6 +33,26 @@ const CREATED_PRICE: ModelPrice = {
   created_at: '2026-02-03T04:06:00Z',
 };
 
+const REPORT_ROW = {
+  tenant_id: 'tenant-1',
+  tenant_name: 'Acme',
+  tenant_slug: 'acme',
+  provider: 'openai',
+  model: 'gpt-stale',
+  period_start: '2026-01-01',
+  credential_scope: 'tenant',
+  currency: 'USD',
+  cost_micros: 1,
+  input_tokens: 1,
+  output_tokens: 1,
+  cached_read_tokens: 0,
+  cache_write_tokens: 0,
+  priced_calls: 1,
+  unknown_model_calls: 0,
+  not_computed_calls: 0,
+  no_tokens_calls: 0,
+} as AiCostReport['data'][number];
+
 function setupComponent(
   permissions: Permission[] = ['platform.admin', 'platform.analytics.view'],
   overrides: {
@@ -122,6 +142,58 @@ describe('AiCostsComponent', () => {
     const [from, to] = api.getReport.mock.calls[0] as [string, string, string];
     const days = (Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000 + 1;
     expect(days).toBe(30);
+  });
+
+  it('defaults the report end date to today in UTC', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-04-05T23:30:00Z'));
+    const { api } = setupComponent(['platform.analytics.view']);
+    const [, to] = api.getReport.mock.calls[0] as [string, string, string];
+    expect(to).toBe('2026-04-05');
+    vi.useRealTimers();
+  });
+
+  it('clears the previous report while a newly selected range is loading', async () => {
+    const nextReport = new Subject<{ data: AiCostReport }>();
+    const firstReport = { ...EMPTY_REPORT, data: [REPORT_ROW] };
+    const getReport = vi
+      .fn()
+      .mockReturnValueOnce(of({ data: firstReport }))
+      .mockReturnValue(nextReport);
+    const { fixture } = setupComponent(['platform.analytics.view'], { getReport });
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(fixture.nativeElement.textContent).toContain('gpt-stale');
+    });
+
+    await fill(fixture, 'cost-from', '2026-02-03');
+    await fill(fixture, 'cost-to', '2026-02-03');
+    (fixture.nativeElement.querySelector('app-button button') as HTMLButtonElement).click();
+    fixture.detectChanges();
+
+    expect(fixture.nativeElement.textContent).not.toContain('gpt-stale');
+    expect(fixture.nativeElement.textContent).toContain('Loading AI cost analytics');
+  });
+
+  it('maps a report validation error through the shared error code mapping', async () => {
+    const reportError: ApiError = {
+      code: 'validation_failed',
+      message: 'hidden validation details',
+      status: 422,
+      requestId: 'req_report_invalid',
+    };
+    const { fixture } = setupComponent(['platform.analytics.view'], {
+      getReport: vi.fn(() => throwError(() => reportError)),
+    });
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(fixture.nativeElement.textContent).toContain(
+        'The request could not be completed. Check your input and try again.',
+      );
+      expectRequestReference(fixture, 'req_report_invalid');
+    });
+    expect(fixture.nativeElement.textContent).not.toContain('The price version is invalid');
+    expect(fixture.nativeElement.textContent).not.toContain('hidden validation details');
   });
 
   it('allows the same date at both inclusive range controls', () => {

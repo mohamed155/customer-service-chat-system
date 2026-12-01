@@ -27,26 +27,26 @@ interface AiCostsState {
   readonly saveError: ApiError | null;
 }
 
-const today = new Date().toISOString().slice(0, 10);
-const thirtyDaysAgoDate = new Date(`${today}T00:00:00.000Z`);
-thirtyDaysAgoDate.setUTCDate(thirtyDaysAgoDate.getUTCDate() - 29);
-const thirtyDaysAgo = thirtyDaysAgoDate.toISOString().slice(0, 10);
-
 export const AiCostsStore = signalStore(
-  withState<AiCostsState>({
-    prices: [],
-    pricesLoading: false,
-    pricesLoaded: false,
-    pricesError: null,
-    createdPrice: null,
-    report: null,
-    from: thirtyDaysAgo,
-    to: today,
-    grouping: 'day',
-    loading: false,
-    saving: false,
-    error: null,
-    saveError: null,
+  withState<AiCostsState>(() => {
+    const today = new Date().toISOString().slice(0, 10);
+    const thirtyDaysAgoDate = new Date(`${today}T00:00:00.000Z`);
+    thirtyDaysAgoDate.setUTCDate(thirtyDaysAgoDate.getUTCDate() - 29);
+    return {
+      prices: [],
+      pricesLoading: false,
+      pricesLoaded: false,
+      pricesError: null,
+      createdPrice: null,
+      report: null,
+      from: thirtyDaysAgoDate.toISOString().slice(0, 10),
+      to: today,
+      grouping: 'day',
+      loading: false,
+      saving: false,
+      error: null,
+      saveError: null,
+    };
   }),
   withMethods((store, api = inject(AiCostsApiService)) => {
     const loadPrices = rxMethod<void>(
@@ -74,7 +74,7 @@ export const AiCostsStore = signalStore(
     const loadReport = rxMethod<{ from: string; to: string; grouping: 'day' | 'month' }>(
       pipe(
         tap(({ from, to, grouping }) =>
-          patchState(store, { from, to, grouping, loading: true, error: null }),
+          patchState(store, { from, to, grouping, loading: true, error: null, report: null }),
         ),
         switchMap(({ from, to, grouping }) =>
           api.getReport(from, to, grouping).pipe(

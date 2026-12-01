@@ -29,6 +29,7 @@ async fn get_pool() -> Option<PgPool> {
 }
 
 struct PriceSpec<'a> {
+    provider: &'a str,
     model: &'a str,
     effective_from: chrono::DateTime<Utc>,
     input: i64,
@@ -37,14 +38,26 @@ struct PriceSpec<'a> {
     write: Option<i64>,
 }
 
+struct UsageSpec<'a> {
+    provider: &'a str,
+    model: &'a str,
+    input_tokens: Option<i32>,
+    output_tokens: Option<i32>,
+    cached_read_tokens: Option<i32>,
+    cache_write_tokens: Option<i32>,
+    cache_included_in_input: bool,
+    status: &'static str,
+}
+
 async fn insert_price(owner: &PgPool, created_by: Uuid, price: PriceSpec<'_>) -> Uuid {
     sqlx::query_scalar(
         "INSERT INTO ai_model_prices
          (provider, model, input_micro_usd_per_million, output_micro_usd_per_million,
           cached_input_micro_usd_per_million, cache_write_micro_usd_per_million,
           effective_from, created_by)
-         VALUES ('openai', $1, $2, $3, $4, $5, $6, $7) RETURNING id",
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id",
     )
+    .bind(price.provider)
     .bind(price.model)
     .bind(price.input)
     .bind(price.output)
@@ -57,29 +70,21 @@ async fn insert_price(owner: &PgPool, created_by: Uuid, price: PriceSpec<'_>) ->
     .unwrap()
 }
 
-async fn write_usage(
-    pool: &PgPool,
-    tenant_id: Uuid,
-    model: &str,
-    input_tokens: Option<i32>,
-    output_tokens: Option<i32>,
-    cache_write_tokens: Option<i32>,
-    status: &'static str,
-) -> Uuid {
+async fn write_usage(pool: &PgPool, tenant_id: Uuid, usage: UsageSpec<'_>) -> Uuid {
     ai::usage::insert(
         pool,
         ai::usage::UsageWrite {
             tenant_id,
-            provider: "openai".into(),
-            model: model.into(),
-            input_tokens,
-            output_tokens,
-            cached_read_tokens: None,
-            cache_write_tokens,
-            cache_included_in_input: cache_write_tokens.is_some(),
+            provider: usage.provider.into(),
+            model: usage.model.into(),
+            input_tokens: usage.input_tokens,
+            output_tokens: usage.output_tokens,
+            cached_read_tokens: usage.cached_read_tokens,
+            cache_write_tokens: usage.cache_write_tokens,
+            cache_included_in_input: usage.cache_included_in_input,
             credential_scope: Some("tenant"),
-            status,
-            error_category: (status == "failure").then_some("unavailable"),
+            status: usage.status,
+            error_category: (usage.status == "failure").then_some("unavailable"),
             streamed: false,
             latency_ms: 10,
             request_id: None,
@@ -134,6 +139,7 @@ async fn usage_costs_use_effective_prices_and_freeze_call_attribution() {
         &owner,
         created_by,
         PriceSpec {
+            provider: "openai",
             model: &model,
             effective_from: now - ChronoDuration::days(2),
             input: 1_000_000,
@@ -147,6 +153,7 @@ async fn usage_costs_use_effective_prices_and_freeze_call_attribution() {
         &owner,
         created_by,
         PriceSpec {
+            provider: "openai",
             model: &model,
             effective_from: now - ChronoDuration::hours(1),
             input: 3_000_000,
@@ -160,6 +167,7 @@ async fn usage_costs_use_effective_prices_and_freeze_call_attribution() {
         &owner,
         created_by,
         PriceSpec {
+            provider: "openai",
             model: &model,
             effective_from: now + ChronoDuration::days(1),
             input: 99_000_000,
@@ -173,6 +181,7 @@ async fn usage_costs_use_effective_prices_and_freeze_call_attribution() {
         &owner,
         created_by,
         PriceSpec {
+            provider: "openai",
             model: &missing_cache_model,
             effective_from: now - ChronoDuration::hours(1),
             input: 3_000_000,
@@ -183,7 +192,64 @@ async fn usage_costs_use_effective_prices_and_freeze_call_attribution() {
     )
     .await;
 
-    let priced_id = write_usage(&pool, tenant_id, &model, Some(10), Some(2), None, "success").await;
+    for (provider, cache_included_in_input, expected_cost) in [
+        ("openai", true, 270),
+        ("gemini", true, 270),
+        ("anthropic", false, 360),
+    ] {
+        let cache_model = format!("cache-inclusion-{provider}-{suffix}");
+        insert_price(
+            &owner,
+            created_by,
+            PriceSpec {
+                provider,
+                model: &cache_model,
+                effective_from: now - ChronoDuration::hours(1),
+                input: 3_000_000,
+                output: 7_000_000,
+                cached: Some(1_000_000),
+                write: Some(4_000_000),
+            },
+        )
+        .await;
+        let usage_id = write_usage(
+            &pool,
+            tenant_id,
+            UsageSpec {
+                provider,
+                model: &cache_model,
+                input_tokens: Some(100),
+                output_tokens: Some(0),
+                cached_read_tokens: Some(20),
+                cache_write_tokens: Some(10),
+                cache_included_in_input,
+                status: "success",
+            },
+        )
+        .await;
+        let (cost, _, status, currency, _) = stored_cost(usage_id).await;
+        assert_eq!(
+            (cost, status.as_str(), currency.as_deref()),
+            (Some(expected_cost), "priced", Some("USD")),
+            "unexpected cache input accounting for {provider}"
+        );
+    }
+
+    let priced_id = write_usage(
+        &pool,
+        tenant_id,
+        UsageSpec {
+            provider: "openai",
+            model: &model,
+            input_tokens: Some(10),
+            output_tokens: Some(2),
+            cached_read_tokens: None,
+            cache_write_tokens: None,
+            cache_included_in_input: true,
+            status: "success",
+        },
+    )
+    .await;
     let (cost, price_id, status, currency, scope) = stored_cost(priced_id).await;
     assert_eq!(
         (
@@ -205,11 +271,16 @@ async fn usage_costs_use_effective_prices_and_freeze_call_attribution() {
     let unknown_id = write_usage(
         &pool,
         tenant_id,
-        &unknown_model,
-        Some(2),
-        Some(1),
-        None,
-        "success",
+        UsageSpec {
+            provider: "openai",
+            model: &unknown_model,
+            input_tokens: Some(2),
+            output_tokens: Some(1),
+            cached_read_tokens: None,
+            cache_write_tokens: None,
+            cache_included_in_input: true,
+            status: "success",
+        },
     )
     .await;
     let (cost, price_id, status, currency, _) = stored_cost(unknown_id).await;
@@ -221,11 +292,16 @@ async fn usage_costs_use_effective_prices_and_freeze_call_attribution() {
     let missing_cache_id = write_usage(
         &pool,
         tenant_id,
-        &missing_cache_model,
-        Some(10),
-        Some(0),
-        Some(2),
-        "success",
+        UsageSpec {
+            provider: "openai",
+            model: &missing_cache_model,
+            input_tokens: Some(10),
+            output_tokens: Some(0),
+            cached_read_tokens: None,
+            cache_write_tokens: Some(2),
+            cache_included_in_input: true,
+            status: "success",
+        },
     )
     .await;
     let (cost, price_id, status, currency, _) = stored_cost(missing_cache_id).await;
@@ -234,15 +310,42 @@ async fn usage_costs_use_effective_prices_and_freeze_call_attribution() {
         (None, None, "unknown_model", None)
     );
 
-    let no_tokens_id =
-        write_usage(&pool, tenant_id, &model, Some(0), Some(0), None, "success").await;
+    let no_tokens_id = write_usage(
+        &pool,
+        tenant_id,
+        UsageSpec {
+            provider: "openai",
+            model: &model,
+            input_tokens: Some(0),
+            output_tokens: Some(0),
+            cached_read_tokens: None,
+            cache_write_tokens: None,
+            cache_included_in_input: true,
+            status: "success",
+        },
+    )
+    .await;
     let (cost, price_id, status, currency, _) = stored_cost(no_tokens_id).await;
     assert_eq!(
         (cost, price_id, status.as_str(), currency),
         (None, None, "no_tokens", None)
     );
 
-    let failed_id = write_usage(&pool, tenant_id, &model, Some(10), Some(2), None, "failure").await;
+    let failed_id = write_usage(
+        &pool,
+        tenant_id,
+        UsageSpec {
+            provider: "openai",
+            model: &model,
+            input_tokens: Some(10),
+            output_tokens: Some(2),
+            cached_read_tokens: None,
+            cache_write_tokens: None,
+            cache_included_in_input: true,
+            status: "failure",
+        },
+    )
+    .await;
     let (cost, price_id, status, currency, _) = stored_cost(failed_id).await;
     assert_eq!(
         (cost, price_id, status.as_str(), currency.as_deref()),
@@ -253,6 +356,7 @@ async fn usage_costs_use_effective_prices_and_freeze_call_attribution() {
         &owner,
         created_by,
         PriceSpec {
+            provider: "openai",
             model: &model,
             effective_from: Utc::now() - ChronoDuration::minutes(30),
             input: 20_000_000,

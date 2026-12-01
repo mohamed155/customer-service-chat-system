@@ -483,6 +483,10 @@
           "model": {
             "type": "string"
           },
+          "no_tokens_calls": {
+            "format": "int64",
+            "type": "integer"
+          },
           "not_computed_calls": {
             "format": "int64",
             "type": "integer"
@@ -533,7 +537,8 @@
           "cache_write_tokens",
           "priced_calls",
           "unknown_model_calls",
-          "not_computed_calls"
+          "not_computed_calls",
+          "no_tokens_calls"
         ],
         "type": "object"
       },
@@ -9407,15 +9412,67 @@
             "description": "Platform AI cost report ordered newest period first; truncated indicates the oldest rows were omitted."
           },
           "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                },
+                "x-deprecated": true
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
             "description": "Authentication required."
           },
           "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                },
+                "x-deprecated": true
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
             "description": "Insufficient permissions."
           },
           "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                },
+                "x-deprecated": true
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
             "description": "Invalid date range, grouping, or row limit."
           },
           "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                },
+                "x-deprecated": true
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
             "description": "Internal server error."
           }
         },

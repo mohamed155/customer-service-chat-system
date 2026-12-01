@@ -79,6 +79,13 @@ pub struct Attempt {
     pub temperature: Option<f32>,
 }
 
+fn credential_scope_for_provider(attempts: &[Attempt], provider: &str) -> Option<&'static str> {
+    attempts
+        .iter()
+        .find(|attempt| attempt.provider == provider)
+        .map(|attempt| attempt.credential_scope)
+}
+
 #[doc(hidden)]
 pub async fn run_attempts(
     registry: &ai_providers::Registry,
@@ -375,10 +382,7 @@ impl AiService {
                     cached_read_tokens: ai_result.usage.cached_read.map(|v| v as i32),
                     cache_write_tokens: ai_result.usage.cache_write.map(|v| v as i32),
                     cache_included_in_input: ai_result.usage.cache_included_in_input,
-                    credential_scope: attempts
-                        .iter()
-                        .find(|attempt| attempt.provider == ai_result.provider)
-                        .map(|attempt| attempt.credential_scope),
+                    credential_scope: credential_scope_for_provider(&attempts, &ai_result.provider),
                     status: "success",
                     error_category: None,
                     streamed: false,
@@ -502,7 +506,7 @@ impl AiService {
                     cached_read_tokens: ai_result.usage.cached_read.map(|v| v as i32),
                     cache_write_tokens: ai_result.usage.cache_write.map(|v| v as i32),
                     cache_included_in_input: ai_result.usage.cache_included_in_input,
-                    credential_scope: Some(attempts[0].credential_scope),
+                    credential_scope: credential_scope_for_provider(&attempts, &ai_result.provider),
                     status: "success",
                     error_category: None,
                     streamed: false,
@@ -533,7 +537,7 @@ impl AiService {
                     cached_read_tokens: None,
                     cache_write_tokens: None,
                     cache_included_in_input: false,
-                    credential_scope: Some(attempts[0].credential_scope),
+                    credential_scope: credential_scope_for_provider(&attempts, provider),
                     status: "failure",
                     error_category: Some(category.as_str()),
                     streamed: false,
@@ -787,7 +791,10 @@ impl AiService {
                 cached_read_tokens: complete_result.usage.cached_read.map(|v| v as i32),
                 cache_write_tokens: complete_result.usage.cache_write.map(|v| v as i32),
                 cache_included_in_input: complete_result.usage.cache_included_in_input,
-                credential_scope: Some(attempts[0].credential_scope),
+                credential_scope: credential_scope_for_provider(
+                    &attempts,
+                    &complete_result.provider,
+                ),
                 status: "success",
                 error_category: None,
                 streamed: false,
@@ -1657,24 +1664,33 @@ mod tests {
         });
         let registry = make_registry(primary, fallback);
 
-        let handle = tokio::spawn(async move {
-            run_attempts(
-                &registry,
-                &[
-                    make_attempt("openai", "gpt-4"),
-                    make_attempt("anthropic", "claude-3"),
-                ],
-                None,
-                vec![],
-                vec![],
-            )
-            .await
-        });
+        let mut tenant_attempt = make_attempt("openai", "gpt-4");
+        tenant_attempt.credential_scope = "tenant";
+        let platform_attempt = make_attempt("anthropic", "claude-3");
+        let attempts = [tenant_attempt, platform_attempt];
+
+        let handle =
+            tokio::spawn(
+                async move { run_attempts(&registry, &attempts, None, vec![], vec![]).await },
+            );
         tokio::time::advance(Duration::from_secs(10)).await;
         let result = handle.await.unwrap().unwrap();
 
         assert_eq!(result.content, "fallback-ok");
         assert_eq!(result.provider, "anthropic");
+        let mut tenant_attempt = make_attempt("openai", "gpt-4");
+        tenant_attempt.credential_scope = "tenant";
+        let platform_attempt = make_attempt("anthropic", "claude-3");
+        assert_eq!(
+            credential_scope_for_provider(&[tenant_attempt, platform_attempt], &result.provider),
+            Some("platform"),
+            "a failed tenant-key attempt must not attribute the platform-key fallback to tenant credentials"
+        );
+        assert_eq!(
+            credential_scope_for_provider(&[], &result.provider),
+            None,
+            "a provider absent from the configured attempts has no credential scope"
+        );
         assert_eq!(count_primary.load(Ordering::SeqCst), 3);
         assert_eq!(count_fallback.load(Ordering::SeqCst), 1);
     }

@@ -24,7 +24,8 @@ RETURNS TABLE (
     cache_write_tokens bigint,
     priced_calls bigint,
     unknown_model_calls bigint,
-    not_computed_calls bigint
+    not_computed_calls bigint,
+    no_tokens_calls bigint
 )
 LANGUAGE plpgsql
 SECURITY DEFINER
@@ -33,6 +34,9 @@ AS $$
 DECLARE
     audit_resource text;
 BEGIN
+    IF p_actor_id IS NULL THEN
+        RAISE EXCEPTION 'platform_ai_cost_analytics requires an actor';
+    END IF;
     IF p_from >= p_to THEN
         RAISE EXCEPTION 'platform_ai_cost_analytics requires from before to';
     END IF;
@@ -46,7 +50,7 @@ BEGIN
         RAISE EXCEPTION 'platform_ai_cost_analytics limit must be between 1 and 1001';
     END IF;
 
-    audit_resource := p_from::text || '/' || p_to::text || '/' || p_grouping;
+    audit_resource := p_actor_id::text || '/' || p_from::text || '/' || p_to::text || '/' || p_grouping;
     PERFORM xtenant._audit(
         'platform_ai_cost_analytics',
         NULL,
@@ -93,7 +97,8 @@ BEGIN
                COALESCE(SUM(s.cache_write_tokens), 0)::bigint AS cache_write_tokens,
                COUNT(*) FILTER (WHERE s.cost_status = 'priced')::bigint AS priced_calls,
                COUNT(*) FILTER (WHERE s.cost_status = 'unknown_model')::bigint AS unknown_model_calls,
-               COUNT(*) FILTER (WHERE s.cost_status = 'not_computed')::bigint AS not_computed_calls
+               COUNT(*) FILTER (WHERE s.cost_status = 'not_computed')::bigint AS not_computed_calls,
+               COUNT(*) FILTER (WHERE s.cost_status = 'no_tokens')::bigint AS no_tokens_calls
           FROM selected s
          GROUP BY s.tenant_id, s.tenant_name, s.tenant_slug, s.provider, s.model,
                   s.period_start, s.credential_scope
@@ -101,7 +106,7 @@ BEGIN
     SELECT g.tenant_id, g.tenant_name, g.tenant_slug, g.provider, g.model,
            g.period_start, g.credential_scope, g.currency, g.cost_micros,
            g.input_tokens, g.output_tokens, g.cached_read_tokens, g.cache_write_tokens,
-           g.priced_calls, g.unknown_model_calls, g.not_computed_calls
+           g.priced_calls, g.unknown_model_calls, g.not_computed_calls, g.no_tokens_calls
       FROM grouped g
      ORDER BY g.period_start DESC, g.tenant_slug, g.provider, g.model, g.credential_scope
      LIMIT p_limit;

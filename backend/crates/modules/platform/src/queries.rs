@@ -53,7 +53,7 @@ pub async fn ai_cost_analytics(
         "SELECT tenant_id, tenant_name, tenant_slug, provider, model, period_start,
                 credential_scope, currency, cost_micros, input_tokens, output_tokens,
                 cached_read_tokens, cache_write_tokens, priced_calls, unknown_model_calls,
-                not_computed_calls
+                not_computed_calls, no_tokens_calls
          FROM xtenant.platform_ai_cost_analytics($1, $2, $3, $4, $5)",
     )
     .bind(from_ts)

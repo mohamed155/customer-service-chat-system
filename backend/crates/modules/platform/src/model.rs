@@ -99,6 +99,7 @@ pub struct AiCostAnalyticsRow {
     pub priced_calls: i64,
     pub unknown_model_calls: i64,
     pub not_computed_calls: i64,
+    pub no_tokens_calls: i64,
 }
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
