@@ -8,6 +8,7 @@ use axum::Extension;
 use axum::Json;
 use chrono::Utc;
 use futures::future::join_all;
+use identity::Principal;
 use kernel::ApiError;
 use observability::health::HealthCheck;
 use sqlx::PgPool;
@@ -18,6 +19,69 @@ use tracing;
 use crate::health;
 use crate::model;
 use crate::queries;
+
+#[utoipa::path(
+    get,
+    path = "/platform/analytics/ai-costs",
+    tag = "platform-analytics",
+    operation_id = "get_platform_ai_cost_analytics",
+    summary = "Report platform AI costs by tenant, model, UTC period, and credential scope",
+    params(
+        ("from" = String, Query, description = "Inclusive UTC start date (YYYY-MM-DD)"),
+        ("to" = String, Query, description = "Inclusive UTC end date (YYYY-MM-DD), on or after from"),
+        ("grouping" = Option<String>, Query, description = "UTC period grouping: day or month (default day)"),
+        ("limit" = Option<u32>, Query, description = "Maximum rows, 1 to 1000 (default 500)"),
+    ),
+    responses(
+        (status = 200, description = "Platform AI cost report ordered newest period first; truncated indicates the oldest rows were omitted.", body = model::AiCostAnalyticsDto),
+        (status = 401, description = "Authentication required."),
+        (status = 403, description = "Insufficient permissions."),
+        (status = 422, description = "Invalid date range, grouping, or row limit."),
+        (status = 500, description = "Internal server error."),
+    ),
+    security(("session_cookie" = []))
+)]
+pub async fn get_platform_ai_cost_analytics(
+    State(pool): State<PgPool>,
+    Extension(principal): Extension<Principal>,
+    axum::extract::Query(query): axum::extract::Query<model::AiCostQuery>,
+) -> Response {
+    let resolved = match query.resolve() {
+        Ok(value) => value,
+        Err(message) => return ApiError::unprocessable_entity(message).into_response(),
+    };
+    let mut rows = match queries::ai_cost_analytics(
+        &pool,
+        resolved.from_ts,
+        resolved.to_ts,
+        resolved.grouping,
+        principal.user_id,
+        resolved.limit + 1,
+    )
+    .await
+    {
+        Ok(rows) => rows,
+        Err(error) => {
+            tracing::error!(%error, "failed to load platform AI cost analytics");
+            return ApiError::internal_error("Failed to load platform AI cost analytics")
+                .into_response();
+        }
+    };
+    let truncated = rows.len() > resolved.limit as usize;
+    rows.truncate(resolved.limit as usize);
+    let dto = model::AiCostAnalyticsDto {
+        range: model::DateRangeDto {
+            from: resolved.from_date,
+            to: resolved.to_date,
+        },
+        grouping: resolved.grouping,
+        limit: resolved.limit,
+        truncated,
+        data: rows,
+        generated_at: Utc::now(),
+    };
+    (StatusCode::OK, Json(dto)).into_response()
+}
 
 #[utoipa::path(
     get,

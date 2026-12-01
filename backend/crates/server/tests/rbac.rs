@@ -113,6 +113,7 @@ const PLATFORM_OPERATIONS: &[&str] = &[
     "/api/v1/platform/ai/prices",
     "/api/v1/platform/audit-logs",
     "/api/v1/platform/analytics/summary",
+    "/api/v1/platform/analytics/ai-costs?from=2026-01-01&to=2026-01-02",
     "/api/v1/platform/health",
     "/api/v1/platform/ai-providers",
 ];
@@ -134,6 +135,10 @@ const PLATFORM_OPERATIONS_DENY_BY_DEFAULT: &[(&str, Method)] = &[
     ("/api/v1/test/platform/billing/manage", Method::GET),
     ("/api/v1/test/platform/diagnostics/view", Method::GET),
     ("/api/v1/platform/analytics/summary", Method::GET),
+    (
+        "/api/v1/platform/analytics/ai-costs?from=2026-01-01&to=2026-01-02",
+        Method::GET,
+    ),
     ("/api/v1/platform/health", Method::GET),
     ("/api/v1/platform/ai-providers", Method::GET),
     ("/api/v1/platform/ai/prices", Method::GET),

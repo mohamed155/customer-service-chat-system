@@ -3598,6 +3598,7 @@ dependencies = [
  "axum",
  "chrono",
  "futures",
+ "identity",
  "kernel",
  "observability",
  "resilience",

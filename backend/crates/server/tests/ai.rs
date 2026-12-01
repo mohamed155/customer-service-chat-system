@@ -1,6 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // test code: a failed unwrap is the failed test
 #[path = "support/openai_mock.rs"]
 mod openai_mock;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -2795,30 +2796,137 @@ async fn streaming_cut_off_after_tool_call_records_the_attempt_credential_scope(
         .await
         .unwrap();
     let mut saw_tool_call = false;
-    let mut saw_error = false;
+    let mut error_count = 0;
     while let Some(event) = stream.next().await {
         match event {
             ai::AiStreamEvent::ToolCall(call) => {
                 saw_tool_call = true;
                 assert_eq!(call.name, "lookup");
             }
-            ai::AiStreamEvent::Error { .. } => saw_error = true,
+            ai::AiStreamEvent::Error { .. } => error_count += 1,
             _ => {}
         }
     }
     assert!(saw_tool_call);
-    assert!(saw_error);
+    assert_eq!(
+        error_count, 1,
+        "cut-off stream has exactly one terminal error"
+    );
 
-    let row: (String, String, String, Option<String>) = sqlx::query_as(
+    let rows: Vec<(String, String, String, Option<String>)> = sqlx::query_as(
         "SELECT provider, model, status, credential_scope FROM ai_usage_records
          WHERE tenant_id = $1 AND request_id = 'sse-tool-cutoff'",
     )
     .bind(tenant_id)
-    .fetch_one(&db::testing::seed_pool())
+    .fetch_all(&db::testing::seed_pool())
     .await
     .unwrap();
     assert_eq!(
-        row,
+        rows.len(),
+        1,
+        "cut-off stream writes exactly one terminal usage row"
+    );
+    assert_eq!(
+        rows[0],
+        (
+            "openai".into(),
+            "gpt-4".into(),
+            "failure".into(),
+            Some("tenant".into())
+        )
+    );
+}
+
+#[tokio::test]
+async fn streaming_tool_call_cut_off_then_retry_start_failure_records_one_terminal_row() {
+    let pool = match get_pool().await {
+        Some(pool) => pool,
+        None => return,
+    };
+    setup(&pool).await;
+    let openai_mock = MockServer::start().await;
+    let state = wiremock_state(pool.clone(), &openai_mock.uri(), "", "");
+    let tenant_id = seed_tenant(&pool).await;
+    let master = master_key();
+    seed_ai_config(
+        &pool,
+        Some(tenant_id),
+        "openai",
+        "gpt-4",
+        serde_json::json!([]),
+    )
+    .await;
+    seed_ai_credential(
+        &pool,
+        Some(tenant_id),
+        "openai",
+        "sk-stream-tool-retry-cut",
+        &master,
+    )
+    .await;
+
+    let requests = Arc::new(AtomicUsize::new(0));
+    let request_count = Arc::clone(&requests);
+    let body = build_sse_tool_call_cut_off();
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .and(header("Authorization", "Bearer sk-stream-tool-retry-cut"))
+        .respond_with(move |_: &wiremock::Request| {
+            if request_count.fetch_add(1, Ordering::SeqCst) == 0 {
+                ResponseTemplate::new(200)
+                    .insert_header("Content-Type", "text/event-stream")
+                    .set_body_raw(body.clone(), "text/event-stream")
+            } else {
+                ResponseTemplate::new(503)
+            }
+        })
+        .mount(&openai_mock)
+        .await;
+
+    let request_id = "sse-tool-cut-retry-start-failure";
+    let mut stream = state
+        .ai
+        .stream(
+            ai::AiCallContext {
+                tenant_id,
+                request_id: Some(request_id.into()),
+            },
+            ai_input(),
+        )
+        .await
+        .unwrap();
+    let mut error_count = 0;
+    while let Some(event) = stream.next().await {
+        if matches!(event, ai::AiStreamEvent::Error { .. }) {
+            error_count += 1;
+        }
+    }
+
+    assert_eq!(
+        requests.load(Ordering::SeqCst),
+        3,
+        "both retries fail at stream start"
+    );
+    assert_eq!(
+        error_count, 1,
+        "cut-off stream has exactly one terminal error"
+    );
+    let rows: Vec<(String, String, String, Option<String>)> = sqlx::query_as(
+        "SELECT provider, model, status, credential_scope FROM ai_usage_records
+         WHERE tenant_id = $1 AND request_id = $2",
+    )
+    .bind(tenant_id)
+    .bind(request_id)
+    .fetch_all(&db::testing::seed_pool())
+    .await
+    .unwrap();
+    assert_eq!(
+        rows.len(),
+        1,
+        "cut-off and failed retry share one terminal usage row"
+    );
+    assert_eq!(
+        rows[0],
         (
             "openai".into(),
             "gpt-4".into(),

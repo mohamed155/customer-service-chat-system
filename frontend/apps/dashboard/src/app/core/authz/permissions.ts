@@ -54,6 +54,7 @@ export const PAGE_PERMISSIONS = {
   [APP_PATHS.platform.overviewPlaceholder]: 'platform.analytics.view',
   [APP_PATHS.platform.systemHealth]: 'platform.diagnostics.view',
   [APP_PATHS.platform.aiProviders]: 'platform.diagnostics.view',
+  [APP_PATHS.platform.aiCosts]: 'platform.analytics.view',
   [APP_PATHS.tenant.escalations]: 'conversations.view',
   [APP_PATHS.tenant.widgets]: 'widgets.view',
   [APP_PATHS.tenant.notifications]: 'overview.view',

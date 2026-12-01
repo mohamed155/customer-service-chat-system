@@ -290,14 +290,14 @@ pub async fn insert(pool: &PgPool, w: UsageWrite) -> Result<Uuid, sqlx::Error> {
     if result.is_ok() {
         uow.commit().await?;
         if unknown_model {
-            record_unknown_model(&w.provider, &w.model);
+            record_unknown_model(&w.provider);
         }
     }
     result
 }
 
-fn record_unknown_model(provider: &str, model: &str) {
-    observability::metrics::record_unknown_model(provider, model);
+fn record_unknown_model(provider: &str) {
+    observability::metrics::record_unknown_model(provider);
 }
 
 // ---------------------------------------------------------------------------

@@ -19,6 +19,7 @@ export const APP_PATHS = {
     billing: 'manage-billing',
     systemHealth: 'system-health',
     aiProviders: 'ai-providers',
+    aiCosts: 'ai-costs',
   },
   tenant: {
     base: 'tenant',

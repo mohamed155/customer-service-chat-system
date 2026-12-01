@@ -73,6 +73,7 @@ fn make_state() -> AppState {
 #[tokio::test]
 async fn metrics_body_contains_no_uuid_label_values() {
     observability::metrics::init();
+    observability::metrics::record_unknown_model("gemini");
     let app = router::app(make_state());
 
     let _ = app
@@ -120,5 +121,16 @@ async fn metrics_body_contains_no_uuid_label_values() {
         body.contains("route="),
         "Metrics exposition must contain route= labels (not path=)\n\
          Per data-model.md, the label key is 'route', not 'path'."
+    );
+    let unknown_model_sample = body
+        .lines()
+        .find(|line| {
+            line.starts_with("ai_usage_unknown_model_total{")
+                && line.contains("provider=\"gemini\"")
+        })
+        .expect("unknown-model metric has a provider-only sample");
+    assert!(
+        !unknown_model_sample.contains("model="),
+        "tenant-controlled model names must not be exported as Prometheus labels: {unknown_model_sample}"
     );
 }

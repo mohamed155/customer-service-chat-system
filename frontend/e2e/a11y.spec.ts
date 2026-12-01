@@ -52,7 +52,12 @@ const identities = {
     email: 'admin@helix.test',
     displayName: 'Priya Platform',
     platformRole: 'super_admin',
-    platformPermissions: ['platform.admin', 'platform.tenants.list', 'platform.tenants.switch'],
+    platformPermissions: [
+      'platform.admin',
+      'platform.tenants.list',
+      'platform.tenants.switch',
+      'platform.analytics.view',
+    ],
     staffTenantPermissions: null,
     memberships: [],
   },
@@ -130,6 +135,17 @@ async function mockApi(
       return json(route, { data: [], pagination: { next_cursor: null, has_more: false } });
     }
     if (path === '/platform/tenants') return json(route, page1([tenant]));
+    if (path === '/platform/ai/prices') return json(route, { data: [] });
+    if (path === '/platform/analytics/ai-costs') {
+      return json(route, {
+        range: { from: '2026-11-15', to: '2026-11-16' },
+        grouping: 'day',
+        limit: 500,
+        truncated: false,
+        data: [],
+        generated_at: NOW,
+      });
+    }
     if (path === '/tenant/analytics/summary') {
       return json(route, {
         data: {
@@ -237,6 +253,12 @@ const TARGETS: readonly Target[] = [
     url: '/platform/tenants',
     identity: 'platform',
     ready: 'Acme Support',
+  },
+  {
+    name: 'platform AI costs',
+    url: '/platform/ai-costs',
+    identity: 'platform',
+    ready: 'AI cost analytics',
   },
 ];
 

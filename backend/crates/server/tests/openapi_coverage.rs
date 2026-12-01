@@ -200,6 +200,7 @@ const EXPECTED: &[(&str, &str)] = &[
     ("GET", "/platform/audit-logs"),
     // Platform analytics & health (032)
     ("GET", "/platform/analytics/summary"),
+    ("GET", "/platform/analytics/ai-costs"),
     ("GET", "/platform/health"),
     ("GET", "/platform/ai-providers"),
     // Billing (031)

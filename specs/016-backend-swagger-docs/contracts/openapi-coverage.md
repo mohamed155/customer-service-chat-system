@@ -37,6 +37,12 @@ This is the authoritative inventory of every endpoint the OpenAPI document MUST 
 | GET | `/platform/access-session` | — | 200 `PlatformAccessSession` | 401, 403, 404 | cookie | `platform.tenants.switch` |
 | POST | `/platform/access-session/end` | — | 204 | 401, 403 | cookie | `platform.tenants.switch` |
 
+## Platform — analytics (tag: platform-analytics)
+
+| Method | Path | Request | Success | Errors | Security | Permission |
+|--------|------|---------|---------|--------|----------|------------|
+| GET | `/platform/analytics/ai-costs` | query `from`, `to`, `grouping`, `limit` | 200 `AiCostAnalyticsDto` (bounded rows with explicit truncation) | 401, 403, 422, 500 | cookie | `platform.analytics.view` |
+
 ## Platform — AI config (tag: platform-ai)
 
 | Method | Path | Request | Success | Errors | Security | Permission |

@@ -11,11 +11,6 @@ const REQUEST_DURATION_BUCKETS: [f64; 11] = [
     0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0,
 ];
 
-const UNKNOWN_MODEL_LABEL_LIMIT: usize = 100;
-const UNKNOWN_MODEL_LABEL_LENGTH: usize = 64;
-static UNKNOWN_MODEL_LABELS: LazyLock<std::sync::Mutex<std::collections::HashSet<String>>> =
-    LazyLock::new(|| std::sync::Mutex::new(std::collections::HashSet::new()));
-
 // Runs once, when the first `/metrics` or recorder user asks for the handle at process start: a
 // recorder that cannot be installed (or constant buckets that are invalid) is a startup failure,
 // not a request-path one.
@@ -105,7 +100,7 @@ pub fn init() {
     );
     metrics::describe_counter!(
         "ai_usage_unknown_model_total",
-        "AI usage records without a complete effective model price, by bounded provider/model labels"
+        "AI usage records without a complete effective model price, by provider"
     );
     metrics::describe_gauge!("outbox_backlog", "Number of pending outbox messages");
     metrics::describe_gauge!(
@@ -135,32 +130,15 @@ pub fn record_frontend_errors(kind: &'static str, release: &str, count: u64) {
     .increment(count);
 }
 
-/// Count usage calls without a complete effective model price. Provider labels
-/// use a closed set, model labels are length limited, and at most 100 distinct
-/// model labels are admitted per process. No tenant data is attached.
-pub fn record_unknown_model(provider: &str, model: &str) {
+/// Count usage calls without a complete effective model price. The only label
+/// is a closed-set provider; model names may contain tenant-controlled data.
+pub fn record_unknown_model(provider: &str) {
     let provider = match provider {
         "openai" | "anthropic" | "gemini" => provider,
         _ => "unknown",
     };
-    let label = {
-        let mut labels = UNKNOWN_MODEL_LABELS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        bounded_model_label(model, &mut labels)
-    };
-    metrics::counter!("ai_usage_unknown_model_total", "provider" => provider.to_owned(), "model" => label)
+    metrics::counter!("ai_usage_unknown_model_total", "provider" => provider.to_owned())
         .increment(1);
-}
-
-fn bounded_model_label(model: &str, labels: &mut std::collections::HashSet<String>) -> String {
-    let clipped: String = model.chars().take(UNKNOWN_MODEL_LABEL_LENGTH).collect();
-    if labels.contains(&clipped) || labels.len() < UNKNOWN_MODEL_LABEL_LIMIT {
-        labels.insert(clipped.clone());
-        clipped
-    } else {
-        "__overflow__".to_owned()
-    }
 }
 
 /// Count an error answered in the legacy envelope format (ADR-012, gap A2). `route` is the matched
@@ -214,21 +192,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn unknown_model_metric_labels_have_a_fixed_cardinality_and_length_bound() {
-        let mut labels = std::collections::HashSet::new();
-        for index in 0..UNKNOWN_MODEL_LABEL_LIMIT {
-            let _ = bounded_model_label(&format!("model-{index}"), &mut labels);
-        }
-        assert_eq!(labels.len(), UNKNOWN_MODEL_LABEL_LIMIT);
-        assert_eq!(
-            bounded_model_label("new-overflow-model", &mut labels),
-            "__overflow__"
-        );
+    fn unknown_model_metric_exposes_only_the_closed_provider_label() {
+        init();
+        record_unknown_model("gemini");
 
-        let mut fresh = std::collections::HashSet::new();
-        assert_eq!(
-            bounded_model_label(&"x".repeat(UNKNOWN_MODEL_LABEL_LENGTH + 20), &mut fresh).len(),
-            UNKNOWN_MODEL_LABEL_LENGTH
+        let body = prometheus_handle().render();
+        let sample = body
+            .lines()
+            .find(|line| {
+                line.starts_with("ai_usage_unknown_model_total{")
+                    && line.contains("provider=\"gemini\"")
+            })
+            .expect("unknown model metric sample for gemini");
+        assert!(
+            !sample.contains("model="),
+            "tenant-controlled model names must not become Prometheus labels: {sample}"
         );
     }
 

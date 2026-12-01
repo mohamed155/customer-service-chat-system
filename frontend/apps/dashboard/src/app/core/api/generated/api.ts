@@ -513,6 +513,23 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/platform/analytics/ai-costs': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Report platform AI costs by tenant, model, UTC period, and credential scope */
+    get: operations['get_platform_ai_cost_analytics'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/platform/analytics/summary': {
     parameters: {
       query?: never;
@@ -2450,6 +2467,47 @@ export interface components {
       /** Format: date-time */
       updated_at: string;
     };
+    AiCostAnalyticsDto: {
+      data: components['schemas']['AiCostAnalyticsRow'][];
+      /** Format: date-time */
+      generated_at: string;
+      grouping: components['schemas']['AiCostGrouping'];
+      /** Format: int32 */
+      limit: number;
+      range: components['schemas']['DateRangeDto'];
+      truncated: boolean;
+    };
+    AiCostAnalyticsRow: {
+      /** Format: int64 */
+      cache_write_tokens: number;
+      /** Format: int64 */
+      cached_read_tokens: number;
+      /** Format: int64 */
+      cost_micros: number;
+      /** @description `platform`, `tenant`, or `unknown`; kept as a scope dimension so spend is never conflated. */
+      credential_scope: string;
+      currency: string;
+      /** Format: int64 */
+      input_tokens: number;
+      model: string;
+      /** Format: int64 */
+      not_computed_calls: number;
+      /** Format: int64 */
+      output_tokens: number;
+      /** Format: date */
+      period_start: string;
+      /** Format: int64 */
+      priced_calls: number;
+      provider: string;
+      /** Format: uuid */
+      tenant_id: string;
+      tenant_name: string;
+      tenant_slug: string;
+      /** Format: int64 */
+      unknown_model_calls: number;
+    };
+    /** @enum {string} */
+    AiCostGrouping: 'day' | 'month';
     AiHandlingPayload: {
       mode: string;
     };
@@ -6026,6 +6084,16 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDetails'];
         };
       };
+      /** @description Price version already exists. */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorEnvelope'];
+          'application/problem+json': components['schemas']['ProblemDetails'];
+        };
+      };
       /** @description Invalid price version. */
       422: {
         headers: {
@@ -6045,6 +6113,63 @@ export interface operations {
           'application/json': components['schemas']['ErrorEnvelope'];
           'application/problem+json': components['schemas']['ProblemDetails'];
         };
+      };
+    };
+  };
+  get_platform_ai_cost_analytics: {
+    parameters: {
+      query: {
+        /** @description Inclusive UTC start date (YYYY-MM-DD) */
+        from: string;
+        /** @description Inclusive UTC end date (YYYY-MM-DD), on or after from */
+        to: string;
+        /** @description UTC period grouping: day or month (default day) */
+        grouping?: string;
+        /** @description Maximum rows, 1 to 1000 (default 500) */
+        limit?: number;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Platform AI cost report ordered newest period first; truncated indicates the oldest rows were omitted. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['AiCostAnalyticsDto'];
+        };
+      };
+      /** @description Authentication required. */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description Insufficient permissions. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description Invalid date range, grouping, or row limit. */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description Internal server error. */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
       };
     };
   };

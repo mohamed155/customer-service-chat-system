@@ -1096,9 +1096,7 @@ impl AiService {
                         category: ai_providers::ErrorCategory::Unavailable,
                     })
                     .await;
-            }
-
-            if !first_delta_sent {
+            } else if !first_delta_sent {
                 let last_provider_error = last_error.as_ref().and_then(|error| match error {
                     AiCallError::Provider {
                         category,

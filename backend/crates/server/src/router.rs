@@ -758,6 +758,10 @@ fn platform_routes(include_test_routes: bool) -> OpenApiRouter<sqlx::PgPool> {
             routes!(platform::routes::get_platform_analytics_summary)
                 .layer(require_permission(Permission::PlatformAnalyticsView)),
         )
+        .routes(
+            routes!(platform::routes::get_platform_ai_cost_analytics)
+                .layer(require_permission(Permission::PlatformAnalyticsView)),
+        )
         // Platform system health (032)
         .routes(
             routes!(platform::routes::get_platform_health)

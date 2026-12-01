@@ -471,6 +471,35 @@ async fn platform_dashboard_functions_aggregate_across_tenants() {
     .unwrap();
     assert!(totals.0 >= 2 && totals.1 >= 1 && totals.2 >= 1 && totals.3 >= 20 && totals.4 >= 10);
 
+    // The detailed cost report is also an audited cross-tenant boundary. Historical rows default
+    // to not_computed, so this fixture must still be visible by model with that state counted.
+    db::testing::become_platform(&mut tx).await;
+    let report_actor = seed_user(&mut tx).await;
+    db::testing::become_runtime(&mut tx).await;
+    let report: Vec<(String, String, i64)> = sqlx::query_as(
+        "SELECT model, credential_scope, not_computed_calls \
+         FROM xtenant.platform_ai_cost_analytics( \
+             now() - interval '1 day', now() + interval '1 day', 'day', $1, 100)",
+    )
+    .bind(report_actor)
+    .fetch_all(&mut *tx)
+    .await
+    .unwrap();
+    assert!(report
+        .iter()
+        .any(|(model, scope, count)| model == "m" && scope == "unknown" && *count >= 2));
+    db::testing::become_platform(&mut tx).await;
+    let audited: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit_logs WHERE actor_user_id = $1 \
+         AND action = 'xtenant.platform_ai_cost_analytics' AND tenant_id IS NULL",
+    )
+    .bind(report_actor)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    assert_eq!(audited, 1, "the report records its cross-tenant audit row");
+    db::testing::become_runtime(&mut tx).await;
+
     let metrics: Vec<(String, i64, i64, i64, Option<i64>, i64)> = sqlx::query_as(
         "SELECT provider, total, successes, failures, p50_latency_ms, timeout \
          FROM xtenant.platform_provider_metrics(now() - interval '1 day', now() + interval '1 day')",

@@ -1,0 +1,312 @@
+<app-page-container>
+  <app-page-header [title]="'platform.costs.title' | transloco" />
+
+  @if (store.loading() && !store.report()) {
+    <app-loading-state [label]="'platform.costs.loading' | transloco" />
+  }
+  @if (store.error(); as error) {
+    <app-inline-alert tone="error" [requestId]="error.requestId">{{
+      errorKey(error) | transloco
+    }}</app-inline-alert>
+  }
+
+  <section class="section" aria-labelledby="cost-report-heading">
+    <h2 id="cost-report-heading">{{ 'platform.costs.reportTitle' | transloco }}</h2>
+    <div class="toolbar">
+      <label for="cost-from"
+        >{{ 'platform.costs.from' | transloco }}
+        <tui-textfield>
+          <input
+            tuiTextfield
+            id="cost-from"
+            type="date"
+            [attr.aria-label]="'platform.costs.from' | transloco"
+            [(ngModel)]="from"
+          />
+        </tui-textfield>
+      </label>
+      <label for="cost-to"
+        >{{ 'platform.costs.to' | transloco }}
+        <tui-textfield>
+          <input
+            tuiTextfield
+            id="cost-to"
+            type="date"
+            [attr.aria-label]="'platform.costs.to' | transloco"
+            [(ngModel)]="to"
+          />
+        </tui-textfield>
+      </label>
+      <label for="cost-grouping"
+        >{{ 'platform.costs.grouping' | transloco }}
+        <select id="cost-grouping" class="input-sm" [(ngModel)]="grouping">
+          <option value="day">{{ 'platform.costs.day' | transloco }}</option>
+          <option value="month">{{ 'platform.costs.month' | transloco }}</option>
+        </select>
+      </label>
+      <app-button variant="primary" (pressed)="applyRange()">
+        {{ 'platform.costs.apply' | transloco }}
+      </app-button>
+    </div>
+
+    @if (store.report(); as report) {
+      @if (report.data.length === 0) {
+        <p>{{ 'platform.costs.empty' | transloco }}</p>
+      } @else {
+        @if (hasIncomplete(report.data)) {
+          <app-inline-alert tone="warning">{{
+            'platform.costs.incomplete' | transloco
+          }}</app-inline-alert>
+        }
+        <p class="note">{{ 'platform.costs.scopeNote' | transloco }}</p>
+        @if (report.truncated) {
+          <app-inline-alert tone="warning">{{
+            'platform.costs.truncated' | transloco
+          }}</app-inline-alert>
+        }
+        <div
+          class="table-wrap"
+          role="region"
+          tabindex="0"
+          [attr.aria-label]="'platform.costs.reportTableScroll' | transloco"
+        >
+          <table>
+            <caption>
+              {{
+                'platform.costs.caption' | transloco
+              }}
+            </caption>
+            <thead>
+              <tr>
+                <th scope="col">{{ 'platform.costs.tenant' | transloco }}</th>
+                <th scope="col">{{ 'platform.costs.provider' | transloco }}</th>
+                <th scope="col">{{ 'platform.costs.model' | transloco }}</th>
+                <th scope="col">{{ 'platform.costs.period' | transloco }}</th>
+                <th scope="col">{{ 'platform.costs.scope' | transloco }}</th>
+                <th scope="col">{{ 'platform.costs.cost' | transloco }}</th>
+                <th scope="col">{{ 'platform.costs.tokens' | transloco }}</th>
+                <th scope="col">{{ 'platform.costs.callCounts' | transloco }}</th>
+              </tr>
+            </thead>
+            <tbody>
+              @for (
+                row of report.data;
+                track row.tenant_id +
+                  row.provider +
+                  row.model +
+                  row.period_start +
+                  row.credential_scope
+              ) {
+                <tr>
+                  <td>{{ row.tenant_name }} ({{ row.tenant_slug }})</td>
+                  <td>{{ row.provider }}</td>
+                  <td>{{ row.model }}</td>
+                  <td>{{ row.period_start | localeDate: 'utcDate' }}</td>
+                  <td>{{ scopeLabelKey(row.credential_scope) | transloco }}</td>
+                  <td>{{ money(row.cost_micros, row.currency) }}</td>
+                  <td>
+                    {{
+                      'platform.costs.tokenCounts'
+                        | transloco
+                          : {
+                              input: row.input_tokens,
+                              output: row.output_tokens,
+                              cached: row.cached_read_tokens,
+                              write: row.cache_write_tokens,
+                            }
+                    }}
+                  </td>
+                  <td>
+                    {{
+                      'platform.costs.counts'
+                        | transloco
+                          : {
+                              priced: row.priced_calls,
+                              unknown: row.unknown_model_calls,
+                              historical: row.not_computed_calls,
+                            }
+                    }}
+                  </td>
+                </tr>
+              }
+            </tbody>
+          </table>
+        </div>
+      }
+    }
+  </section>
+
+  @if (permissions.has('platform.admin')) {
+    <section class="section" aria-labelledby="price-catalog-heading">
+      <h2 id="price-catalog-heading">{{ 'platform.costs.catalogTitle' | transloco }}</h2>
+      <p class="note">{{ 'platform.costs.appendOnly' | transloco }}</p>
+      <p class="note">{{ 'platform.costs.backdated' | transloco }}</p>
+      <p class="note">{{ 'platform.costs.exactModel' | transloco }}</p>
+      @if (store.saveError(); as error) {
+        <app-inline-alert tone="error" [requestId]="error.requestId">{{
+          errorKey(error) | transloco
+        }}</app-inline-alert>
+      }
+      @if (invalidPrice()) {
+        <app-inline-alert tone="error">{{
+          'platform.costs.localInvalid' | transloco
+        }}</app-inline-alert>
+      }
+      @if (invalidEffectiveFrom()) {
+        <app-inline-alert tone="error">{{
+          'platform.costs.effectiveFromInvalid' | transloco
+        }}</app-inline-alert>
+      }
+      <form (ngSubmit)="addPrice()">
+        <div class="price-grid">
+          <label for="price-provider"
+            >{{ 'platform.costs.provider' | transloco }}
+            <select id="price-provider" class="input-sm" name="provider" [(ngModel)]="provider">
+              <option value="openai">{{ 'platform.costs.openai' | transloco }}</option>
+              <option value="anthropic">{{ 'platform.costs.anthropic' | transloco }}</option>
+              <option value="gemini">{{ 'platform.costs.gemini' | transloco }}</option>
+            </select>
+          </label>
+          <label for="price-model"
+            >{{ 'platform.costs.modelExact' | transloco }}
+            <tui-textfield>
+              <input
+                tuiTextfield
+                id="price-model"
+                name="model"
+                required
+                maxlength="200"
+                [attr.aria-label]="'platform.costs.modelExact' | transloco"
+                [(ngModel)]="model"
+              />
+            </tui-textfield>
+          </label>
+          <label for="price-input"
+            >{{ 'platform.costs.inputRate' | transloco }}
+            <tui-textfield>
+              <input
+                tuiTextfield
+                id="price-input"
+                name="inputRate"
+                inputmode="decimal"
+                required
+                [attr.aria-label]="'platform.costs.inputRate' | transloco"
+                [(ngModel)]="inputRate"
+              />
+            </tui-textfield>
+          </label>
+          <label for="price-output"
+            >{{ 'platform.costs.outputRate' | transloco }}
+            <tui-textfield>
+              <input
+                tuiTextfield
+                id="price-output"
+                name="outputRate"
+                inputmode="decimal"
+                required
+                [attr.aria-label]="'platform.costs.outputRate' | transloco"
+                [(ngModel)]="outputRate"
+              />
+            </tui-textfield>
+          </label>
+          <label for="price-cached"
+            >{{ 'platform.costs.cachedRate' | transloco }}
+            <tui-textfield>
+              <input
+                tuiTextfield
+                id="price-cached"
+                name="cachedRate"
+                inputmode="decimal"
+                [attr.aria-label]="'platform.costs.cachedRate' | transloco"
+                [(ngModel)]="cachedRate"
+              />
+            </tui-textfield>
+          </label>
+          <label for="price-write"
+            >{{ 'platform.costs.cacheWriteRate' | transloco }}
+            <tui-textfield>
+              <input
+                tuiTextfield
+                id="price-write"
+                name="cacheWriteRate"
+                inputmode="decimal"
+                [attr.aria-label]="'platform.costs.cacheWriteRate' | transloco"
+                [(ngModel)]="cacheWriteRate"
+              />
+            </tui-textfield>
+          </label>
+          <label for="price-effective"
+            >{{ 'platform.costs.effective' | transloco }}
+            <tui-textfield>
+              <input
+                tuiTextfield
+                id="price-effective"
+                name="effectiveFrom"
+                type="datetime-local"
+                required
+                [attr.aria-label]="'platform.costs.effective' | transloco"
+                [(ngModel)]="effectiveFrom"
+              />
+            </tui-textfield>
+            <span class="note">{{ 'platform.costs.effectiveHelp' | transloco }}</span>
+          </label>
+        </div>
+        <app-button variant="primary" type="submit" [disabled]="store.saving()">
+          {{ 'platform.costs.addPrice' | transloco }}
+        </app-button>
+      </form>
+      @if (store.pricesLoading() && !store.pricesLoaded()) {
+        <app-loading-state [label]="'platform.costs.catalogLoading' | transloco" />
+      } @else if (store.pricesError(); as error) {
+        <app-inline-alert tone="error" [requestId]="error.requestId">
+          {{ errorKey(error) | transloco }}
+        </app-inline-alert>
+      } @else if (store.pricesLoaded() && store.prices().length === 0) {
+        <p class="empty-muted">{{ 'platform.costs.noPrices' | transloco }}</p>
+      } @else {
+        <div
+          class="table-wrap"
+          role="region"
+          tabindex="0"
+          [attr.aria-label]="'platform.costs.priceTableScroll' | transloco"
+        >
+          <table>
+            <caption>
+              {{
+                'platform.costs.priceVersions' | transloco
+              }}
+            </caption>
+            <thead>
+              <tr>
+                <th scope="col">{{ 'platform.costs.provider' | transloco }}</th>
+                <th scope="col">{{ 'platform.costs.model' | transloco }}</th>
+                <th scope="col">{{ 'platform.costs.effective' | transloco }}</th>
+                <th scope="col">{{ 'platform.costs.inputRate' | transloco }}</th>
+                <th scope="col">{{ 'platform.costs.outputRate' | transloco }}</th>
+                <th scope="col">{{ 'platform.costs.cachedRate' | transloco }}</th>
+                <th scope="col">{{ 'platform.costs.cacheWriteRate' | transloco }}</th>
+              </tr>
+            </thead>
+            <tbody>
+              @for (price of store.prices(); track price.id) {
+                <tr>
+                  <td>{{ price.provider }}</td>
+                  <td>{{ price.model }}</td>
+                  <td>{{ price.effective_from | localeDate: 'utcDateTime' }}</td>
+                  <td>{{ money(price.input_micro_usd_per_million, price.currency) }}</td>
+                  <td>{{ money(price.output_micro_usd_per_million, price.currency) }}</td>
+                  <td>
+                    {{ optionalMoney(price.cached_input_micro_usd_per_million, price.currency) }}
+                  </td>
+                  <td>
+                    {{ optionalMoney(price.cache_write_micro_usd_per_million, price.currency) }}
+                  </td>
+                </tr>
+              }
+            </tbody>
+          </table>
+        </div>
+      }
+    </section>
+  }
+</app-page-container>

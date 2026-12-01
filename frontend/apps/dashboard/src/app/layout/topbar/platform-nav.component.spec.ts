@@ -95,12 +95,11 @@ describe('PlatformNavComponent', () => {
     expect(options[2].textContent).toContain('Billing');
     expect(options[3].textContent).toContain('System health');
     expect(options[4].textContent).toContain('AI providers');
-    expect(options[5].textContent).toContain('Platform overview');
-
+    expect(options[5].textContent).toContain('AI costs');
     (options[5] as HTMLElement).click();
     fixture.detectChanges();
 
-    expect(routerMock.navigate).toHaveBeenCalledWith(['/platform/overview-placeholder']);
+    expect(routerMock.navigate).toHaveBeenCalledWith(['/platform/ai-costs']);
     const dropdown = (fixture.nativeElement as HTMLElement).querySelector('.dropdown');
     expect(dropdown).toBeNull();
   });

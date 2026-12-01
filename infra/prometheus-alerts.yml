@@ -12,9 +12,10 @@ groups:
         annotations:
           summary: "AI model usage has no effective price"
           description: >
-            AI calls to provider {{ $labels.provider }} and model {{ $labels.model }} could not
-            be priced. Add a price version in the platform AI price catalog. This alert is
-            expected after deployment until administrators enter model prices.
+            AI calls to provider {{ $labels.provider }} could not be priced. Find the unpriced
+            model names in platform AI cost analytics grouped by model, then add a price version
+            in the platform AI price catalog. This alert is expected after deployment until
+            administrators enter model prices.
 
   # Error rate ≥ 1% for 5m (SC-014 threshold)
   - name: error_rate

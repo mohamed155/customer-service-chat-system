@@ -38,6 +38,7 @@ export type PageTitleKey =
   | 'platformBilling'
   | 'platformSystemHealth'
   | 'platformAiProviders'
+  | 'platformAiCosts'
   | 'billing'
   | 'notifications';
 
@@ -166,6 +167,10 @@ export const PAGE_TITLES: Readonly<Record<PageTitleKey, PageTitleEntry>> = {
   platformAiProviders: {
     title: marker('pages.platformAiProviders.title'),
     subtitle: marker('pages.platformAiProviders.subtitle'),
+  },
+  platformAiCosts: {
+    title: marker('pages.platformAiCosts.title'),
+    subtitle: marker('pages.platformAiCosts.subtitle'),
   },
   notifications: {
     title: marker('pages.notifications.title'),
