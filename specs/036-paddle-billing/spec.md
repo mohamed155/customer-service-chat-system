@@ -128,9 +128,11 @@ then upgrade, downgrade, cancel and undo.
    month's charge never exceeds what the limits in force allowed.
 5. **Given** the tenant's reply would use its own provider key, **Then** overage does not extend
    the allowance.
-6. **Given** a month ends with overage, **Then** it is added to the next Paddle invoice once.
+6. **Given** a month ends with overage, **Then** it is charged once and appears on the first
+   Paddle invoice issued after the charge.
 7. **Given** the Owner cancels, **Then** overage turns off and the accrued amount is charged at
-   once.
+   once. While the subscription is `past_due` the charge waits for payment to recover; if the
+   subscription ends first, it is recorded as uncollected. Cancellation is never blocked.
 8. **Given** Paddle's answer to a charge is unknown, **Then** it is checked with Paddle, never
    resent automatically, and shown to staff if unconfirmed.
 
@@ -163,7 +165,10 @@ then upgrade, downgrade, cancel and undo.
 - **FR-005**: A tenant MUST be resolved only from a server-created checkout mapping or a binding
   derived from it.
 - **FR-006**: Provider statuses map as: `active` and `trialing` to `active`; `past_due` to
-  `past_due`; `paused` and `canceled` to `canceled`.
+  `past_due`; `paused` and `canceled` to `canceled`. The provider status is kept as well. A
+  subscription is **live** until Paddle reports `canceled`: a paused one still blocks a new
+  checkout and a manual assignment, resumes when Paddle reports it active again, and can only be
+  canceled at once.
 - **FR-007**: An event MUST apply only if newer than the last one applied to that record.
 - **FR-008**: Every applied state change MUST write an audit record that names the event. Audit
   records for events are never suppressed as duplicates.
@@ -181,7 +186,8 @@ then upgrade, downgrade, cancel and undo.
 #### Purchase and changes
 
 - **FR-013**: A plan is purchasable when it is active and linked to a Paddle price. Linking MUST
-  verify the price is monthly, in USD and equal to the plan's price. A link cannot be changed.
+  verify the price is monthly, in USD and equal to the plan's price, compared as whole cents. A
+  link cannot be changed.
 - **FR-014**: A checkout MUST be refused when the tenant has a live Paddle subscription. An open
   checkout for the same plan younger than 24 hours is returned again.
 - **FR-015**: A checkout link MUST be accepted from Paddle only if its origin is the configured
@@ -211,8 +217,11 @@ then upgrade, downgrade, cancel and undo.
   20 of them in 24 hours, overage pauses until the count falls.
 - **FR-023**: Each chargeable usage record MUST be accrued at most once and charged at most once.
 - **FR-024**: A closed month's accrual MUST be charged from 01:00 UTC on the 1st, in whole cents
-  rounded down; less than one cent is not charged. With a cancellation scheduled, it is charged at
-  once.
+  rounded down; less than one cent is not charged. It goes on the first invoice issued after the
+  charge, so a subscription that renews before that time pays it at the following renewal. With a
+  cancellation scheduled, accrual is charged at once. A charge Paddle refuses because the
+  subscription is `past_due` MUST wait for recovery, and becomes uncollected if the subscription
+  is canceled first.
 - **FR-025**: A charge intent MUST be stored before the call. Unknown results are reconciled after
   15 minutes and, if unconfirmed, wait for a person.
 

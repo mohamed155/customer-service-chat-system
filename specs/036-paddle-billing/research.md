@@ -21,6 +21,13 @@ against a Paddle account.** Items we rely on but could not confirm are in the
 | Invoices | `GET /transactions/{id}/invoice` for completed, non-zero transactions; the link expires after an hour | [Invoice](https://developer.paddle.com/api-reference/transactions/get-transaction-invoice) |
 | Dunning | Without Retain, up to seven retries over 30 days, then cancel | [Payment recovery](https://developer.paddle.com/build/retain/configure-payment-recovery-dunning) |
 
+## Not found
+
+No idempotency key or `Idempotency-Key` header is mentioned on the API quickstart, errors or
+rate-limiting pages, nor in the parts read of the create-transaction, create-charge,
+update-subscription and cancel pages (2026-12-01). The long endpoint pages were not read to the
+end. If Paddle turns out to support one, use it as an extra guard; the recorded intent stays.
+
 ## Sandbox checklist
 
 Every item must be confirmed in a Paddle sandbox before self-serve purchase is ticked on MOH-140
@@ -45,3 +52,6 @@ or enabled in production. A result that differs changes the code, not only this 
 11. The payment-method transaction works for `active` and `past_due` subscriptions.
 12. The invoice link downloads, and what receipt emails Paddle sends the buyer.
 13. Two checkouts with the same email share a customer, and nothing we show crosses tenants.
+14. A notification replayed after the signature tolerance has passed: record whether it carries a
+    new `ts` and whether we accept it. If it is rejected, change the recovery design before
+    purchase is enabled.

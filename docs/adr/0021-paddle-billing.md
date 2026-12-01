@@ -58,8 +58,9 @@ on Paddle types.
 4. The tenant comes only from a mapping the server created: the Paddle transaction it opened for a
    checkout. `custom_data` is never used, because a browser can set it.
 5. A subscription's plan follows the Paddle price it pays for, not what a browser asked for,
-   except while a pending downgrade to that price is in effect (section 5).
-6. A subscription managed by Paddle cannot be changed by hand while it is not canceled.
+   except while a pending downgrade to that price is in effect (section 5 and spec 036, FR-028).
+6. A subscription managed by Paddle cannot be changed by hand until Paddle reports it canceled. A
+   paused subscription counts as not canceled.
 
 ### 3. Checkout runs on its own origin
 
@@ -89,13 +90,14 @@ returns for that tenant's own subscription.
 | Overage | Off until the Owner enables it with a monthly limit |
 | Overage price | Recorded provider cost plus a platform-wide markup |
 | Crossing call | The call that crosses the allowance is free |
-| Period | Allowances and overage use the UTC calendar month; a month's overage goes on the next Paddle invoice |
+| Period | Allowances and overage use the UTC calendar month; a month's overage goes on the first Paddle invoice issued after it is charged |
 
 ### 6. Money movements are recorded before they are requested
 
-No idempotency keys were found in Paddle's documentation. Every overage charge is written as an
-intent before the call. A call with an unknown result is checked against Paddle; if it cannot be
-confirmed, a person reviews it. It is never sent again automatically.
+We found no idempotency key in the Paddle documentation pages we read (see the research
+notes). Every overage charge is written as an intent before the call. A call with an unknown
+result is checked against Paddle; if it cannot be confirmed, a person reviews it. It is never
+sent again automatically.
 
 ## Alternatives considered
 

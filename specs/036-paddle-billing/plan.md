@@ -29,8 +29,8 @@ enforcement::check and overview --> billing::policy (one pause rule)
 - **Pause rule**: `billing::policy` takes the subscription, usage, overage state and the time, and
   returns allowed, reason and the date replies will pause. New reasons: `overage_limit`,
   `overage_unpriced`.
-- **Overage**: `ai` passes each recorded call to `billing` inside the usage transaction, and the
-  credential scope of the next reply to the gate. Billing takes the tenant's advisory lock before
+- **Overage**: `ai` passes each recorded call to `billing` inside the usage transaction. Before a
+  reply, it tells the gate which credential scope that reply will use. Billing takes the tenant's advisory lock before
   it reads earlier usage. `ai` depends on `billing`, never the reverse.
 - **Charges**: `pending → sending → sent`, or `failed` (definite refusal, retried when it can
   succeed), `unknown` (reconciled), `needs_review`, `uncollected`. A stale `sending` row is
