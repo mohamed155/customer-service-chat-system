@@ -118,10 +118,7 @@ impl ChatProvider for OpenAiAdapter {
             .unwrap_or("")
             .to_string();
         let model = json["model"].as_str().unwrap_or(&req.model).to_string();
-        let input = json["usage"]["prompt_tokens"].as_u64().map(|v| v as u32);
-        let output = json["usage"]["completion_tokens"]
-            .as_u64()
-            .map(|v| v as u32);
+        let usage = parse_chat_usage(&json["usage"]);
         let finish = match json["choices"][0]["finish_reason"].as_str() {
             Some("stop") => FinishReason::Stop,
             Some("length") => FinishReason::Length,
@@ -160,7 +157,7 @@ impl ChatProvider for OpenAiAdapter {
         Ok(ChatCompletion {
             content,
             model,
-            usage: TokenUsage { input, output },
+            usage,
             finish,
             tool_calls,
         })
@@ -266,6 +263,22 @@ impl ChatProvider for OpenAiAdapter {
     }
 }
 
+fn parse_chat_usage(usage: &serde_json::Value) -> TokenUsage {
+    TokenUsage {
+        input: usage["prompt_tokens"].as_u64().map(|v| v as u32),
+        output: usage["completion_tokens"].as_u64().map(|v| v as u32),
+        cached_read: usage["prompt_tokens_details"]["cached_tokens"]
+            .as_u64()
+            .map(|v| v as u32),
+        cache_write: usage["prompt_tokens_details"]["cache_write_tokens"]
+            .as_u64()
+            .map(|v| v as u32),
+        // OpenAI prompt_tokens is the total prompt count; cached and cache-write
+        // token counts are breakdowns within that count.
+        cache_included_in_input: true,
+    }
+}
+
 #[async_trait::async_trait]
 impl EmbeddingProvider for OpenAiAdapter {
     async fn embed(
@@ -356,7 +369,13 @@ impl EmbeddingProvider for OpenAiAdapter {
         Ok(EmbeddingResponse {
             embeddings,
             model: response_model,
-            usage: TokenUsage { input, output },
+            usage: TokenUsage {
+                input,
+                output,
+                cached_read: None,
+                cache_write: None,
+                cache_included_in_input: false,
+            },
         })
     }
 }
@@ -539,14 +558,8 @@ fn openai_sse_to_events(
                             }
                         }
                         if json.get("usage").is_some() {
-                            let input = json["usage"]["prompt_tokens"]
-                                .as_u64()
-                                .map(|v| v as u32);
-                            let output = json["usage"]["completion_tokens"]
-                                .as_u64()
-                                .map(|v| v as u32);
                             *crate::lock(&recorded_usage) =
-                                Some(TokenUsage { input, output });
+                                Some(parse_chat_usage(&json["usage"]));
                         }
                         if let Some(model) = json["model"].as_str() {
                             *crate::lock(&response_model) = Some(model.to_string());
@@ -643,7 +656,7 @@ mod tests {
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
                 "choices": [{"message": {"content": "Hi there!"}, "finish_reason": "stop"}],
                 "model": "gpt-4",
-                "usage": {"prompt_tokens": 10, "completion_tokens": 5}
+                "usage": {"prompt_tokens": 10, "completion_tokens": 5, "prompt_tokens_details": {"cached_tokens": 3, "cache_write_tokens": 2}}
             })))
             .mount(&mock)
             .await;
@@ -669,6 +682,9 @@ mod tests {
         assert_eq!(result.model, "gpt-4");
         assert_eq!(result.usage.input, Some(10));
         assert_eq!(result.usage.output, Some(5));
+        assert_eq!(result.usage.cached_read, Some(3));
+        assert_eq!(result.usage.cache_write, Some(2));
+        assert!(result.usage.cache_included_in_input);
         assert_eq!(result.finish, FinishReason::Stop);
     }
 
@@ -704,6 +720,33 @@ mod tests {
         let result = adapter.complete(&key, &req).await.unwrap();
         assert_eq!(result.usage.input, None);
         assert_eq!(result.usage.output, None);
+    }
+
+    #[tokio::test]
+    async fn streaming_usage_keeps_cached_read_and_write_counts() {
+        use futures::StreamExt;
+
+        let frames = futures::stream::iter(vec![Ok(crate::sse::SseFrame {
+            event: None,
+            data: r#"{"model":"gpt-4-2025-01-01","choices":[],"usage":{"prompt_tokens":10,"completion_tokens":5,"prompt_tokens_details":{"cached_tokens":3,"cache_write_tokens":2}}}"#.into(),
+        }), Ok(crate::sse::SseFrame {
+            event: None,
+            data: "[DONE]".into(),
+        })]);
+        let mut stream = openai_sse_to_events(frames, "gpt-4".into());
+        let event = stream.next().await.unwrap().unwrap();
+        assert!(matches!(event, StreamEvent::Done {
+            usage: TokenUsage {
+                input: Some(10),
+                output: Some(5),
+                cached_read: Some(3),
+                cache_write: Some(2),
+                cache_included_in_input: true,
+            },
+            model,
+            ..
+        } if model == "gpt-4-2025-01-01"));
+        assert!(stream.next().await.is_none());
     }
 
     #[tokio::test]

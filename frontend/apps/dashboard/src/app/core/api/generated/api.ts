@@ -495,6 +495,24 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/platform/ai/prices': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** List versioned AI model prices */
+    get: operations['list_platform_ai_model_prices'];
+    put?: never;
+    /** Add a versioned AI model price */
+    post: operations['create_platform_ai_model_price'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/platform/analytics/summary': {
     parameters: {
       query?: never;
@@ -2851,6 +2869,20 @@ export interface components {
     CreateMessagePayload: {
       body: string;
     };
+    CreateModelPrice: {
+      /** Format: int64 */
+      cache_write_micro_usd_per_million?: number | null;
+      /** Format: int64 */
+      cached_input_micro_usd_per_million?: number | null;
+      /** Format: date-time */
+      effective_from: string;
+      /** Format: int64 */
+      input_micro_usd_per_million: number;
+      model: string;
+      /** Format: int64 */
+      output_micro_usd_per_million: number;
+      provider: string;
+    };
     CreatePlanRequest: {
       /** Format: int32 */
       conversation_allowance?: number | null;
@@ -3423,6 +3455,30 @@ export interface components {
        *     dashboard must send the user to set one up before anything else.
        */
       sessionSecondFactor: boolean;
+    };
+    ModelPriceList: {
+      data: components['schemas']['ModelPriceView'][];
+    };
+    ModelPriceView: {
+      /** Format: int64 */
+      cache_write_micro_usd_per_million?: number | null;
+      /** Format: int64 */
+      cached_input_micro_usd_per_million?: number | null;
+      /** Format: date-time */
+      created_at: string;
+      /** Format: uuid */
+      created_by: string;
+      currency: string;
+      /** Format: date-time */
+      effective_from: string;
+      /** Format: uuid */
+      id: string;
+      /** Format: int64 */
+      input_micro_usd_per_million: number;
+      model: string;
+      /** Format: int64 */
+      output_micro_usd_per_million: number;
+      provider: string;
     };
     NotificationActorDto: {
       displayName: string;
@@ -5858,6 +5914,120 @@ export interface operations {
       };
       /** @description No credential found for this provider. */
       404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorEnvelope'];
+          'application/problem+json': components['schemas']['ProblemDetails'];
+        };
+      };
+      /** @description Internal server error. */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorEnvelope'];
+          'application/problem+json': components['schemas']['ProblemDetails'];
+        };
+      };
+    };
+  };
+  list_platform_ai_model_prices: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description All immutable price versions. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ModelPriceList'];
+        };
+      };
+      /** @description Authentication required. */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorEnvelope'];
+          'application/problem+json': components['schemas']['ProblemDetails'];
+        };
+      };
+      /** @description Insufficient permissions. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorEnvelope'];
+          'application/problem+json': components['schemas']['ProblemDetails'];
+        };
+      };
+      /** @description Internal server error. */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorEnvelope'];
+          'application/problem+json': components['schemas']['ProblemDetails'];
+        };
+      };
+    };
+  };
+  create_platform_ai_model_price: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['CreateModelPrice'];
+      };
+    };
+    responses: {
+      /** @description Price version created. */
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ModelPriceView'];
+        };
+      };
+      /** @description Authentication required. */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorEnvelope'];
+          'application/problem+json': components['schemas']['ProblemDetails'];
+        };
+      };
+      /** @description Insufficient permissions. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorEnvelope'];
+          'application/problem+json': components['schemas']['ProblemDetails'];
+        };
+      };
+      /** @description Invalid price version. */
+      422: {
         headers: {
           [name: string]: unknown;
         };

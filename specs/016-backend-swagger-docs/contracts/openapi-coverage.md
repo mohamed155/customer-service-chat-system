@@ -43,6 +43,8 @@ This is the authoritative inventory of every endpoint the OpenAPI document MUST 
 |--------|------|---------|---------|--------|----------|------------|
 | GET | `/platform/ai/config` | — | 200 `AiConfigurationView` | 401, 403 | cookie | `platform.admin` |
 | PUT | `/platform/ai/config` | `ConfigPayload` | 200 `AiConfigurationView` | 400, 403, 422 | cookie | `platform.admin` |
+| GET | `/platform/ai/prices` | — | 200 `ModelPriceList` | 401, 403, 500 | cookie | `platform.admin` |
+| POST | `/platform/ai/prices` | `CreateModelPrice` | 201 `ModelPriceView` | 401, 403, 422, 500 | cookie | `platform.admin` |
 | PUT | `/platform/ai/credentials/{provider}` | path `provider`, `CredentialPayload` (write-only) | 200/204 | 400, 403, 422 | cookie | `platform.admin` |
 | DELETE | `/platform/ai/credentials/{provider}` | path `provider` | 204 | 403, 404 | cookie | `platform.admin` |
 | POST | `/platform/ai/config/test` | `ConfigPayload` | 200 (test result) | 400, 403, 422 | cookie | `platform.admin` |

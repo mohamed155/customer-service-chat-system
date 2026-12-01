@@ -56,7 +56,15 @@ pub const CATEGORY_PREFIXES: &[(&str, &[&str])] = &[
     ("tenant", &["platform.", "tenant."]),
     ("members", &["member.", "skill.", "availability."]),
     ("prompts", &["agent_prompt."]),
-    ("ai", &["ai_config.", "ai_credential.", "agent_config."]),
+    (
+        "ai",
+        &[
+            "ai_config.",
+            "ai_credential.",
+            "ai_model_price.",
+            "agent_config.",
+        ],
+    ),
     ("tools", &["tool."]),
     (
         "billing",
@@ -113,6 +121,11 @@ mod tests {
             category_for_action("agent_prompt.version_created"),
             "prompts"
         );
+    }
+
+    #[test]
+    fn category_for_action_model_price_created() {
+        assert_eq!(category_for_action("ai_model_price.created"), "ai");
     }
 
     #[test]

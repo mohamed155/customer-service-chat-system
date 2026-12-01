@@ -110,6 +110,7 @@ const PLATFORM_OPERATIONS: &[&str] = &[
     "/api/v1/test/platform/billing/manage",
     "/api/v1/test/platform/diagnostics/view",
     "/api/v1/platform/ai/config",
+    "/api/v1/platform/ai/prices",
     "/api/v1/platform/audit-logs",
     "/api/v1/platform/analytics/summary",
     "/api/v1/platform/health",
@@ -135,6 +136,8 @@ const PLATFORM_OPERATIONS_DENY_BY_DEFAULT: &[(&str, Method)] = &[
     ("/api/v1/platform/analytics/summary", Method::GET),
     ("/api/v1/platform/health", Method::GET),
     ("/api/v1/platform/ai-providers", Method::GET),
+    ("/api/v1/platform/ai/prices", Method::GET),
+    ("/api/v1/platform/ai/prices", Method::POST),
 ];
 
 fn test_config(environment: Environment) -> config::AppConfig {
@@ -182,6 +185,228 @@ fn test_config(environment: Environment) -> config::AppConfig {
         release_sha: None,
         trusted_proxy: false,
         outbound_http: config::OutboundHttpConfig::default(),
+    }
+}
+
+#[tokio::test]
+async fn platform_ai_price_api_is_authorized_audited_append_only_and_returns_conflicts() {
+    let Some(pool) = get_pool().await else { return };
+    db::testing::migrate().await;
+
+    let admin = seed_user(&pool, Some("super_admin")).await;
+    let platform_non_admin = seed_user(&pool, Some("support")).await;
+    let tenant_user = seed_user(&pool, None).await;
+    let model = format!("rbac-price-{}", Uuid::new_v4().simple());
+    let effective_from = chrono::Utc::now().to_rfc3339();
+    let payload = json!({
+        "provider": "openai",
+        "model": model,
+        "input_micro_usd_per_million": 1000000,
+        "output_micro_usd_per_million": 2000000,
+        "cached_input_micro_usd_per_million": 500000,
+        "cache_write_micro_usd_per_million": 1500000,
+        "effective_from": effective_from,
+    });
+
+    let unauthenticated = send(
+        pool.clone(),
+        Environment::Test,
+        Request::get("/api/v1/platform/ai/prices")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(unauthenticated.status(), StatusCode::UNAUTHORIZED);
+    let unauthenticated_post = send(
+        pool.clone(),
+        Environment::Test,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/api/v1/platform/ai/prices")
+            .header("content-type", "application/json")
+            .body(Body::from(payload.to_string()))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(unauthenticated_post.status(), StatusCode::UNAUTHORIZED);
+
+    for user in [platform_non_admin, tenant_user] {
+        let get = authenticated_request(
+            &pool,
+            "/api/v1/platform/ai/prices",
+            Method::GET,
+            user,
+            None,
+            Environment::Test,
+        )
+        .await;
+        assert_eq!(
+            send(pool.clone(), Environment::Test, get).await.status(),
+            StatusCode::FORBIDDEN
+        );
+
+        let post = authenticated_json_request(
+            &pool,
+            "/api/v1/platform/ai/prices",
+            Method::POST,
+            user,
+            None,
+            Environment::Test,
+            payload.clone(),
+        )
+        .await;
+        assert_eq!(
+            send(pool.clone(), Environment::Test, post).await.status(),
+            StatusCode::FORBIDDEN
+        );
+    }
+
+    let created = send(
+        pool.clone(),
+        Environment::Test,
+        authenticated_json_request(
+            &pool,
+            "/api/v1/platform/ai/prices",
+            Method::POST,
+            admin,
+            None,
+            Environment::Test,
+            payload.clone(),
+        )
+        .await,
+    )
+    .await;
+    let created_status = created.status();
+    let created_body = body_json(created).await;
+    assert_eq!(created_status, StatusCode::CREATED, "{created_body}");
+    let price_id = created_body["id"].as_str().expect("created price id");
+    let price_uuid = Uuid::parse_str(price_id).expect("created price UUID");
+
+    let listed = send(
+        pool.clone(),
+        Environment::Test,
+        authenticated_request(
+            &pool,
+            "/api/v1/platform/ai/prices",
+            Method::GET,
+            admin,
+            None,
+            Environment::Test,
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(listed.status(), StatusCode::OK);
+    let listed_body = body_json(listed).await;
+    assert!(listed_body["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|price| price["id"] == price_id));
+
+    let duplicate = send(
+        pool.clone(),
+        Environment::Test,
+        authenticated_json_request(
+            &pool,
+            "/api/v1/platform/ai/prices",
+            Method::POST,
+            admin,
+            None,
+            Environment::Test,
+            payload.clone(),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(duplicate.status(), StatusCode::CONFLICT);
+    assert_eq!(body_json(duplicate).await["error"]["code"], "conflict");
+
+    let mut invalid = payload.clone();
+    invalid["provider"] = json!("unknown");
+    let invalid_response = send(
+        pool.clone(),
+        Environment::Test,
+        authenticated_json_request(
+            &pool,
+            "/api/v1/platform/ai/prices",
+            Method::POST,
+            admin,
+            None,
+            Environment::Test,
+            invalid,
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(invalid_response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let mut invalid_rate = payload.clone();
+    invalid_rate["output_micro_usd_per_million"] = json!(-1);
+    let invalid_rate_response = send(
+        pool.clone(),
+        Environment::Test,
+        authenticated_json_request(
+            &pool,
+            "/api/v1/platform/ai/prices",
+            Method::POST,
+            admin,
+            None,
+            Environment::Test,
+            invalid_rate,
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(
+        invalid_rate_response.status(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+
+    let owner = db::testing::seed_pool();
+    let audit_count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit_logs WHERE action = 'ai_model_price.created' AND resource_id = $1",
+    )
+    .bind(price_id)
+    .fetch_one(&owner)
+    .await
+    .unwrap();
+    assert_eq!(
+        audit_count, 1,
+        "price and audit are committed by the same request transaction"
+    );
+
+    let update =
+        sqlx::query("UPDATE ai_model_prices SET input_micro_usd_per_million = 7 WHERE id = $1")
+            .bind(price_uuid)
+            .execute(&pool)
+            .await;
+    assert!(
+        update.is_err(),
+        "runtime must not update an immutable price"
+    );
+    let delete = sqlx::query("DELETE FROM ai_model_prices WHERE id = $1")
+        .bind(price_uuid)
+        .execute(&pool)
+        .await;
+    assert!(
+        delete.is_err(),
+        "runtime must not delete an immutable price"
+    );
+
+    let platform = db::testing::seed_pool();
+    for mutation in [
+        "UPDATE ai_model_prices SET input_micro_usd_per_million = 7 WHERE id = $1",
+        "DELETE FROM ai_model_prices WHERE id = $1",
+    ] {
+        let error = sqlx::query(mutation)
+            .bind(price_uuid)
+            .execute(&platform)
+            .await
+            .expect_err("database trigger must reject price mutations");
+        assert!(
+            error.to_string().contains("ai_model_prices is append-only"),
+            "expected append-only trigger rejection, got {error}"
+        );
     }
 }
 

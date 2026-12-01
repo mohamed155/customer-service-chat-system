@@ -10,6 +10,7 @@ secrets = { path = "../../shared/secrets" }
 db = { path = "../../shared/db" }
 ai-providers = { path = "../../ai-providers" }
 outbound = { path = "../../shared/outbound" }
+observability = { path = "../../shared/observability" }
 reqwest.workspace = true
 resilience = { path = "../../shared/resilience" }
 aes-gcm.workspace = true

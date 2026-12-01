@@ -173,6 +173,79 @@ impl db::json_export::JsonExport for CapturedJsonExport {
 }
 
 #[tokio::test]
+async fn ai_usage_export_omits_platform_cost_and_price_identifiers() {
+    let Some(pool) = pool().await else { return };
+    let marker = format!("privacy-ai-cost-{}", Uuid::new_v4().simple());
+    let (tenant, created_by, _customer, conversation) = seed(&pool, &marker).await;
+    let owner = db::testing::seed_pool();
+    let trigger_message: Uuid = sqlx::query_scalar(
+        "SELECT id FROM messages WHERE tenant_id = $1 AND conversation_id = $2 LIMIT 1",
+    )
+    .bind(tenant)
+    .bind(conversation)
+    .fetch_one(&owner)
+    .await
+    .unwrap();
+    let price_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO ai_model_prices
+         (provider, model, input_micro_usd_per_million, output_micro_usd_per_million,
+          effective_from, created_by)
+         VALUES ('openai', $1, 100, 200, now(), $2) RETURNING id",
+    )
+    .bind(format!("privacy-model-{marker}"))
+    .bind(created_by)
+    .fetch_one(&owner)
+    .await
+    .unwrap();
+    let usage_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO ai_usage_records
+         (tenant_id, provider, model, status, streamed, latency_ms, input_tokens, output_tokens,
+          cost_micros, cost_currency, price_id, cost_status)
+         VALUES ($1, 'openai', $2, 'success', false, 1, 3, 2, 1234, 'USD', $3, 'priced')
+         RETURNING id",
+    )
+    .bind(tenant)
+    .bind(format!("privacy-model-{marker}"))
+    .bind(price_id)
+    .fetch_one(&owner)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO ai_generations
+         (tenant_id, conversation_id, trigger_message_id, usage_record_id, outcome, latency_ms)
+         VALUES ($1, $2, $3, $4, 'success', 1)",
+    )
+    .bind(tenant)
+    .bind(conversation)
+    .bind(trigger_message)
+    .bind(usage_id)
+    .execute(&owner)
+    .await
+    .unwrap();
+
+    let mut work = db::UnitOfWork::begin_for_tenant(&pool, tenant)
+        .await
+        .unwrap();
+    let mut exported = CapturedJsonExport::default();
+    ai::customer_privacy::export_customer(work.conn(), tenant, &[conversation], &mut exported)
+        .await
+        .unwrap();
+    work.commit().await.unwrap();
+
+    let usage = exported
+        .rows
+        .iter()
+        .find(|row| row["id"] == usage_id.to_string())
+        .expect("customer export includes the generation's usage record");
+    for private_field in ["cost_micros", "cost_currency", "price_id", "cost_status"] {
+        assert!(
+            usage.get(private_field).is_none(),
+            "customer export must omit {private_field}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn webhook_deliveries_with_empty_subject_lists_export_and_erase_only_unambiguous_matches() {
     let Some(pool) = pool().await else { return };
     let (tenant, _, _, unrelated_conversation) = seed(&pool, "privacy-webhook-empty-subject").await;

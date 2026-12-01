@@ -11,6 +11,11 @@ const REQUEST_DURATION_BUCKETS: [f64; 11] = [
     0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0,
 ];
 
+const UNKNOWN_MODEL_LABEL_LIMIT: usize = 100;
+const UNKNOWN_MODEL_LABEL_LENGTH: usize = 64;
+static UNKNOWN_MODEL_LABELS: LazyLock<std::sync::Mutex<std::collections::HashSet<String>>> =
+    LazyLock::new(|| std::sync::Mutex::new(std::collections::HashSet::new()));
+
 // Runs once, when the first `/metrics` or recorder user asks for the handle at process start: a
 // recorder that cannot be installed (or constant buckets that are invalid) is a startup failure,
 // not a request-path one.
@@ -98,6 +103,10 @@ pub fn init() {
         "Errors reported by the dashboard in users' browsers (MOH-168), by kind and by the \
          release of the backend that received them"
     );
+    metrics::describe_counter!(
+        "ai_usage_unknown_model_total",
+        "AI usage records without a complete effective model price, by bounded provider/model labels"
+    );
     metrics::describe_gauge!("outbox_backlog", "Number of pending outbox messages");
     metrics::describe_gauge!(
         "outbox_oldest_age_seconds",
@@ -124,6 +133,34 @@ pub fn record_frontend_errors(kind: &'static str, release: &str, count: u64) {
         "release" => release.to_owned(),
     )
     .increment(count);
+}
+
+/// Count usage calls without a complete effective model price. Provider labels
+/// use a closed set, model labels are length limited, and at most 100 distinct
+/// model labels are admitted per process. No tenant data is attached.
+pub fn record_unknown_model(provider: &str, model: &str) {
+    let provider = match provider {
+        "openai" | "anthropic" | "gemini" => provider,
+        _ => "unknown",
+    };
+    let label = {
+        let mut labels = UNKNOWN_MODEL_LABELS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        bounded_model_label(model, &mut labels)
+    };
+    metrics::counter!("ai_usage_unknown_model_total", "provider" => provider.to_owned(), "model" => label)
+        .increment(1);
+}
+
+fn bounded_model_label(model: &str, labels: &mut std::collections::HashSet<String>) -> String {
+    let clipped: String = model.chars().take(UNKNOWN_MODEL_LABEL_LENGTH).collect();
+    if labels.contains(&clipped) || labels.len() < UNKNOWN_MODEL_LABEL_LIMIT {
+        labels.insert(clipped.clone());
+        clipped
+    } else {
+        "__overflow__".to_owned()
+    }
 }
 
 /// Count an error answered in the legacy envelope format (ADR-012, gap A2). `route` is the matched
@@ -175,6 +212,25 @@ pub fn spawn_dependency_updater(checks: Vec<Arc<dyn HealthCheck>>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unknown_model_metric_labels_have_a_fixed_cardinality_and_length_bound() {
+        let mut labels = std::collections::HashSet::new();
+        for index in 0..UNKNOWN_MODEL_LABEL_LIMIT {
+            let _ = bounded_model_label(&format!("model-{index}"), &mut labels);
+        }
+        assert_eq!(labels.len(), UNKNOWN_MODEL_LABEL_LIMIT);
+        assert_eq!(
+            bounded_model_label("new-overflow-model", &mut labels),
+            "__overflow__"
+        );
+
+        let mut fresh = std::collections::HashSet::new();
+        assert_eq!(
+            bounded_model_label(&"x".repeat(UNKNOWN_MODEL_LABEL_LENGTH + 20), &mut fresh).len(),
+            UNKNOWN_MODEL_LABEL_LENGTH
+        );
+    }
 
     /// The latency alert (`HighLatency`) and the dashboard use `histogram_quantile` over
     /// `http_request_duration_seconds_bucket`. An exporter left on its default renders a summary

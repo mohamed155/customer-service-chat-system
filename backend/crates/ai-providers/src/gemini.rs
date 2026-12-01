@@ -91,6 +91,7 @@ struct GeminiRequest {
 struct GeminiResponse {
     candidates: Option<Vec<GeminiCandidate>>,
     usage_metadata: Option<GeminiUsageMetadata>,
+    model_version: Option<String>,
 }
 
 #[derive(serde::Deserialize)]
@@ -123,6 +124,7 @@ struct GeminiResponseFunctionCall {
 struct GeminiUsageMetadata {
     prompt_token_count: Option<u32>,
     candidates_token_count: Option<u32>,
+    cached_content_token_count: Option<u32>,
 }
 
 #[derive(serde::Deserialize)]
@@ -378,10 +380,17 @@ impl ChatProvider for GeminiAdapter {
             .map(|u| TokenUsage {
                 input: u.prompt_token_count,
                 output: u.candidates_token_count,
+                cached_read: u.cached_content_token_count,
+                cache_write: None,
+                // Gemini promptTokenCount includes cachedContentTokenCount.
+                cache_included_in_input: true,
             })
             .unwrap_or_else(|| TokenUsage {
                 input: None,
                 output: None,
+                cached_read: None,
+                cache_write: None,
+                cache_included_in_input: true,
             });
 
         tracing::info!(
@@ -394,7 +403,9 @@ impl ChatProvider for GeminiAdapter {
 
         Ok(ChatCompletion {
             content,
-            model: req.model.clone(),
+            model: gemini_resp
+                .model_version
+                .unwrap_or_else(|| req.model.clone()),
             usage,
             finish,
             tool_calls,
@@ -629,6 +640,9 @@ impl EmbeddingProvider for GeminiAdapter {
             usage: TokenUsage {
                 input: None,
                 output: None,
+                cached_read: None,
+                cache_write: None,
+                cache_included_in_input: true,
             },
         })
     }
@@ -649,10 +663,20 @@ fn gemini_sse_to_events(
         let events: Vec<Result<StreamEvent, ProviderError>> = match frame_result {
             Ok(frame) => match serde_json::from_str::<serde_json::Value>(&frame.data) {
                 Ok(json) => {
+                    let response_model =
+                        json["modelVersion"].as_str().unwrap_or(&model).to_string();
                     if let Some(usage) = json.get("usageMetadata") {
                         let input = usage["promptTokenCount"].as_u64().map(|v| v as u32);
                         let output = usage["candidatesTokenCount"].as_u64().map(|v| v as u32);
-                        *crate::lock(&total_usage) = Some(TokenUsage { input, output });
+                        let cached_read =
+                            usage["cachedContentTokenCount"].as_u64().map(|v| v as u32);
+                        *crate::lock(&total_usage) = Some(TokenUsage {
+                            input,
+                            output,
+                            cached_read,
+                            cache_write: None,
+                            cache_included_in_input: true,
+                        });
                     }
 
                     let mut result = Vec::new();
@@ -691,7 +715,7 @@ fn gemini_sse_to_events(
                                         crate::lock(&total_usage).take().unwrap_or_default();
                                     result.push(Ok(StreamEvent::Done {
                                         usage,
-                                        model,
+                                        model: response_model.clone(),
                                         finish: match fr {
                                             "STOP" => FinishReason::Stop,
                                             "MAX_TOKENS" => FinishReason::Length,
@@ -706,7 +730,7 @@ fn gemini_sse_to_events(
                         let usage = crate::lock(&total_usage).take().unwrap_or_default();
                         result.push(Ok(StreamEvent::Done {
                             usage,
-                            model,
+                            model: response_model,
                             finish: FinishReason::Stop,
                         }));
                     }
@@ -805,8 +829,10 @@ mod tests {
             }],
             "usageMetadata": {
                 "promptTokenCount": 10,
-                "candidatesTokenCount": 8
-            }
+                "candidatesTokenCount": 8,
+                "cachedContentTokenCount": 6
+            },
+            "modelVersion": "gemini-2.0-flash-001"
         })
     }
 
@@ -833,9 +859,11 @@ mod tests {
         assert!(result.is_ok());
         let completion = result.unwrap();
         assert_eq!(completion.content, "Hello! How can I help you today?");
-        assert_eq!(completion.model, "gemini-2.0-flash");
+        assert_eq!(completion.model, "gemini-2.0-flash-001");
         assert_eq!(completion.usage.input, Some(10));
         assert_eq!(completion.usage.output, Some(8));
+        assert_eq!(completion.usage.cached_read, Some(6));
+        assert!(completion.usage.cache_included_in_input);
         assert_eq!(completion.finish, FinishReason::Stop);
 
         // Verify the request body was correct by inspecting wiremock's recorded requests
@@ -1008,7 +1036,7 @@ mod tests {
         let sse_body = "\
 data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Hello!\"}],\"role\":\"model\"}}],\"usageMetadata\":{\"promptTokenCount\":10,\"candidatesTokenCount\":5}}
 
-data: {\"candidates\":[{\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":10,\"candidatesTokenCount\":5}}
+data: {\"candidates\":[{\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":10,\"candidatesTokenCount\":5,\"cachedContentTokenCount\":6}}
 
 ";
 
@@ -1027,7 +1055,17 @@ data: {\"candidates\":[{\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptT
         assert!(matches!(first, Some(Ok(StreamEvent::Delta(ref c))) if c == "Hello!"));
 
         let second = stream.next().await;
-        assert!(matches!(second, Some(Ok(StreamEvent::Done { .. }))));
+        assert!(matches!(
+            second,
+            Some(Ok(StreamEvent::Done {
+                usage: TokenUsage {
+                    cached_read: Some(6),
+                    cache_included_in_input: true,
+                    ..
+                },
+                ..
+            }))
+        ));
 
         let third = stream.next().await;
         assert!(third.is_none());

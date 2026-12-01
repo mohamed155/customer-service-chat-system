@@ -63,6 +63,7 @@ that serves it, or the reason it needs none.
 | --- | --- |
 | `tenancy`: `fetch_tenant`, `list_tenants`, `get_tenant_detail`, `switch_tenant`, `create_tenant`, `update_tenant` | `tenants` |
 | `billing`: `list_plans`, `plan_by_id`, `create_plan`, `update_plan` | `billing_plans` |
+| `ai::prices`: `list`, `create` | `ai_model_prices`; writes are append-only and the create path records the actor in `audit_logs` in the same transaction |
 | `identity`: `resolve_cookie_principal`, `resolve_dev_header_principal`, `logout`, `fetch_login_user` | `users`, `auth_sessions`, `refresh_tokens` |
 | `integrations`: `find_catalog_by_slug` | `integration_catalog` |
 

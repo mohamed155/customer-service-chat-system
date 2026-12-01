@@ -30,6 +30,7 @@ impl ChatProvider for EchoProvider {
             usage: TokenUsage {
                 input: Some(1),
                 output: Some(1),
+                ..TokenUsage::default()
             },
             finish: FinishReason::Stop,
             tool_calls: vec![],
@@ -48,6 +49,7 @@ impl ChatProvider for EchoProvider {
                 usage: TokenUsage {
                     input: Some(1),
                     output: Some(1),
+                    ..TokenUsage::default()
                 },
                 model: "echo-model".into(),
                 finish: FinishReason::Stop,
@@ -69,6 +71,7 @@ async fn fourth_provider_works_through_run_attempts() {
         key: SecretKey::new("dummy-key".into()),
         max_output_tokens: None,
         temperature: None,
+        credential_scope: "platform",
     }];
 
     let result = run_attempts(&registry, &attempts, None, vec![], vec![])

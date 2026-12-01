@@ -55,6 +55,7 @@
       "tables": [
         "ai_configurations",
         "ai_credentials",
+        "ai_model_prices",
         "ai_usage_records",
         "ai_generations",
         "agent_configurations",

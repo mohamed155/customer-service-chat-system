@@ -1790,8 +1790,9 @@ async fn usage_recording_success() {
         String,
         bool,
         Option<String>,
+        Option<String>,
     )> = sqlx::query_as(
-        "SELECT provider, model, input_tokens, output_tokens, status, streamed, request_id \
+        "SELECT provider, model, input_tokens, output_tokens, status, streamed, request_id, credential_scope \
              FROM ai_usage_records WHERE tenant_id = $1",
     )
     .bind(tenant_id)
@@ -1799,7 +1800,7 @@ async fn usage_recording_success() {
     .await
     .unwrap();
     assert_eq!(rows.len(), 1, "exactly one usage row");
-    let (provider, model, inp, out, status, streamed, rid) = &rows[0];
+    let (provider, model, inp, out, status, streamed, rid, credential_scope) = &rows[0];
     assert_eq!(provider, "openai");
     assert_eq!(model, "gpt-4");
     assert_eq!(*inp, Some(10));
@@ -1807,6 +1808,7 @@ async fn usage_recording_success() {
     assert_eq!(status, "success");
     assert!(!streamed);
     assert_eq!(rid.as_deref(), Some(request_id));
+    assert_eq!(credential_scope.as_deref(), Some("tenant"));
 }
 
 #[tokio::test]
@@ -1852,8 +1854,15 @@ async fn usage_recording_failure() {
         .unwrap_err();
 
     // One usage row with status=failure, last provider
-    let rows: Vec<(String, Option<i32>, Option<i32>, String, Option<String>)> = sqlx::query_as(
-        "SELECT provider, input_tokens, output_tokens, status, error_category \
+    let rows: Vec<(
+        String,
+        Option<i32>,
+        Option<i32>,
+        String,
+        Option<String>,
+        Option<String>,
+    )> = sqlx::query_as(
+        "SELECT provider, input_tokens, output_tokens, status, error_category, credential_scope \
          FROM ai_usage_records WHERE tenant_id = $1",
     )
     .bind(tenant_id)
@@ -1861,7 +1870,7 @@ async fn usage_recording_failure() {
     .await
     .unwrap();
     assert_eq!(rows.len(), 1, "exactly one usage row on failure");
-    let (provider, inp, out, status, err_cat) = &rows[0];
+    let (provider, inp, out, status, err_cat, credential_scope) = &rows[0];
     assert_eq!(
         provider, "anthropic",
         "should record last attempted provider"
@@ -1870,6 +1879,62 @@ async fn usage_recording_failure() {
     assert_eq!(err_cat.as_deref(), Some("unavailable"));
     assert!(inp.is_none(), "tokens must be NULL on failure");
     assert!(out.is_none(), "tokens must be NULL on failure");
+    assert_eq!(credential_scope.as_deref(), Some("tenant"));
+}
+
+#[tokio::test]
+async fn usage_scope_follows_platform_key_used_after_tenant_key_failover() {
+    let pool = match get_pool().await {
+        Some(pool) => pool,
+        None => return,
+    };
+    setup(&pool).await;
+    let openai_mock = MockServer::start().await;
+    let anthropic_mock = MockServer::start().await;
+    let state = wiremock_state(pool.clone(), &openai_mock.uri(), &anthropic_mock.uri(), "");
+    let tenant_id = seed_tenant(&pool).await;
+    let master = master_key();
+    seed_ai_config(
+        &pool,
+        Some(tenant_id),
+        "openai",
+        "gpt-4",
+        serde_json::json!([{"provider": "anthropic", "model": "claude-sonnet-4-20250514"}]),
+    )
+    .await;
+    seed_ai_credential(&pool, Some(tenant_id), "openai", "sk-tenant-fails", &master).await;
+    seed_ai_credential(&pool, None, "anthropic", "sk-platform-fallback", &master).await;
+    mock_openai_error(&openai_mock, 503).await;
+    mock_anthropic(
+        &anthropic_mock,
+        "sk-platform-fallback",
+        anthropic_response("platform fallback"),
+    )
+    .await;
+
+    let result = state
+        .ai
+        .complete(
+            ai::AiCallContext {
+                tenant_id,
+                request_id: Some("scope-failover".into()),
+            },
+            ai_input(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(result.provider, "anthropic");
+
+    let row: (String, String, Option<String>) = sqlx::query_as(
+        "SELECT provider, model, credential_scope FROM ai_usage_records WHERE tenant_id = $1",
+    )
+    .bind(tenant_id)
+    .fetch_one(&db::testing::seed_pool())
+    .await
+    .unwrap();
+    assert_eq!(row.0, "anthropic");
+    assert_eq!(row.1, "claude-sonnet-4-20250514");
+    assert_eq!(row.2.as_deref(), Some("platform"));
 }
 
 #[tokio::test]
@@ -2594,6 +2659,18 @@ fn build_sse_truncated() -> Vec<u8> {
     format!("data: {}\n\n", good).into_bytes()
 }
 
+fn build_sse_tool_call_cut_off() -> Vec<u8> {
+    let frames = [
+        r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"lookup","arguments":"{\"query\":\"x\"}"}}]},"finish_reason":null}],"model":"gpt-4"}"#,
+        r#"{"choices":[{"delta":{},"finish_reason":"tool_calls"}],"model":"gpt-4"}"#,
+    ];
+    frames
+        .iter()
+        .map(|frame| format!("data: {frame}\n\n"))
+        .collect::<String>()
+        .into_bytes()
+}
+
 fn build_sse_interrupted() -> Vec<u8> {
     let good =
         r#"{"choices":[{"delta":{"content":"Hello"},"finish_reason":null}],"model":"gpt-4"}"#;
@@ -2661,14 +2738,94 @@ async fn streaming_cut_off_after_a_delta_reports_an_error_not_a_finished_answer(
         "it never reports a finished answer"
     );
 
-    let status: String = sqlx::query_scalar(
-        "SELECT status FROM ai_usage_records WHERE tenant_id = $1 ORDER BY created_at DESC LIMIT 1",
+    let (status, credential_scope): (String, Option<String>) = sqlx::query_as(
+        "SELECT status, credential_scope FROM ai_usage_records WHERE tenant_id = $1 ORDER BY created_at DESC LIMIT 1",
     )
     .bind(tenant_id)
     .fetch_one(&db::testing::seed_pool())
     .await
     .unwrap();
     assert_eq!(status, "failure");
+    assert_eq!(credential_scope.as_deref(), Some("tenant"));
+}
+
+#[tokio::test]
+async fn streaming_cut_off_after_tool_call_records_the_attempt_credential_scope() {
+    let pool = match get_pool().await {
+        Some(pool) => pool,
+        None => return,
+    };
+    setup(&pool).await;
+    let openai_mock = MockServer::start().await;
+    let state = wiremock_state(pool.clone(), &openai_mock.uri(), "", "");
+    let tenant_id = seed_tenant(&pool).await;
+    let master = master_key();
+    seed_ai_config(
+        &pool,
+        Some(tenant_id),
+        "openai",
+        "gpt-4",
+        serde_json::json!([]),
+    )
+    .await;
+    seed_ai_credential(
+        &pool,
+        Some(tenant_id),
+        "openai",
+        "sk-stream-tool-cut",
+        &master,
+    )
+    .await;
+    mock_openai_stream(
+        &openai_mock,
+        "sk-stream-tool-cut",
+        build_sse_tool_call_cut_off(),
+    )
+    .await;
+
+    let mut stream = state
+        .ai
+        .stream(
+            ai::AiCallContext {
+                tenant_id,
+                request_id: Some("sse-tool-cutoff".into()),
+            },
+            ai_input(),
+        )
+        .await
+        .unwrap();
+    let mut saw_tool_call = false;
+    let mut saw_error = false;
+    while let Some(event) = stream.next().await {
+        match event {
+            ai::AiStreamEvent::ToolCall(call) => {
+                saw_tool_call = true;
+                assert_eq!(call.name, "lookup");
+            }
+            ai::AiStreamEvent::Error { .. } => saw_error = true,
+            _ => {}
+        }
+    }
+    assert!(saw_tool_call);
+    assert!(saw_error);
+
+    let row: (String, String, String, Option<String>) = sqlx::query_as(
+        "SELECT provider, model, status, credential_scope FROM ai_usage_records
+         WHERE tenant_id = $1 AND request_id = 'sse-tool-cutoff'",
+    )
+    .bind(tenant_id)
+    .fetch_one(&db::testing::seed_pool())
+    .await
+    .unwrap();
+    assert_eq!(
+        row,
+        (
+            "openai".into(),
+            "gpt-4".into(),
+            "failure".into(),
+            Some("tenant".into())
+        )
+    );
 }
 
 #[tokio::test]

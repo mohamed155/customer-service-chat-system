@@ -17,6 +17,7 @@ pub const TABLES: &[(&str, Disposition)] = &[
     ("ai_configurations", Disposition::Retain),
     ("ai_credentials", Disposition::Retain),
     ("ai_generations", Disposition::Anonymize),
+    ("ai_model_prices", Disposition::Retain),
     ("ai_usage_records", Disposition::Anonymize),
     ("audit_logs", Disposition::Retain),
     ("auth_sessions", Disposition::Retain),

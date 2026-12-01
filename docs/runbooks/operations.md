@@ -2,6 +2,24 @@
 
 Operational tasks for the AI Customer Service Platform.
 
+## 0. Enter AI model prices after deployment
+
+AI usage cost is computed when each `ai_usage_records` row is inserted. Deployments start with an
+empty price book by design. After deploy, a platform administrator must add a price version for
+each exact provider/model name returned in usage records through `POST /api/v1/platform/ai/prices`
+or the platform AI price catalog API. List versions with `GET /api/v1/platform/ai/prices`.
+Prices are micro-USD per million tokens; cached-input and cache-write rates may be omitted only
+when that token category is not charged by the provider. The first matching effective version at
+the call's creation time is snapshotted permanently on the usage row. Changes append a new version;
+they do not revise historical costs. Until a complete matching price exists, usage is recorded as
+`unknown_model` and `AiUsageUnknownModelPrice` will fire. This alert is expected until prices are
+entered.
+
+Successful provider responses report provider-returned models where available: OpenAI and
+Anthropic return their response model name, and Gemini returns `modelVersion` (falling back to the
+requested name only when the response omits it). The price catalog match is exact, so enter those
+names verbatim. Failed calls that do not receive a response use the configured request model.
+
 ---
 
 ## 1. Promote a Release

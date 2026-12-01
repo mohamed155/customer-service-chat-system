@@ -140,6 +140,8 @@ enum AnthropicContentBlock {
 struct AnthropicUsage {
     input_tokens: Option<u32>,
     output_tokens: Option<u32>,
+    cache_read_input_tokens: Option<u32>,
+    cache_creation_input_tokens: Option<u32>,
 }
 
 #[derive(serde::Deserialize)]
@@ -291,6 +293,10 @@ impl ChatProvider for AnthropicAdapter {
             usage: TokenUsage {
                 input: anthropic_resp.usage.input_tokens,
                 output: anthropic_resp.usage.output_tokens,
+                cached_read: anthropic_resp.usage.cache_read_input_tokens,
+                cache_write: anthropic_resp.usage.cache_creation_input_tokens,
+                // Anthropic input_tokens excludes both cached usage counts.
+                cache_included_in_input: false,
             },
             finish,
             tool_calls,
@@ -411,6 +417,8 @@ fn anthropic_sse_to_events(
 
     let input_tokens = std::sync::Arc::new(std::sync::Mutex::new(None::<u32>));
     let output_tokens = std::sync::Arc::new(std::sync::Mutex::new(None::<u32>));
+    let cached_read_tokens = std::sync::Arc::new(std::sync::Mutex::new(None::<u32>));
+    let cache_write_tokens = std::sync::Arc::new(std::sync::Mutex::new(None::<u32>));
     let model = std::sync::Arc::new(std::sync::Mutex::new(None::<String>));
     let finish = std::sync::Arc::new(std::sync::Mutex::new(FinishReason::Other));
     let tc_accs: std::sync::Arc<
@@ -420,6 +428,8 @@ fn anthropic_sse_to_events(
     frame_stream.flat_map(move |frame_result| {
         let input_tokens = std::sync::Arc::clone(&input_tokens);
         let output_tokens = std::sync::Arc::clone(&output_tokens);
+        let cached_read_tokens = std::sync::Arc::clone(&cached_read_tokens);
+        let cache_write_tokens = std::sync::Arc::clone(&cache_write_tokens);
         let model = std::sync::Arc::clone(&model);
         let finish = std::sync::Arc::clone(&finish);
         let tc_accs = std::sync::Arc::clone(&tc_accs);
@@ -435,6 +445,14 @@ fn anthropic_sse_to_events(
                                 if let Some(msg) = json.get("message") {
                                     *crate::lock(&input_tokens) =
                                         msg["usage"]["input_tokens"].as_u64().map(|v| v as u32);
+                                    *crate::lock(&cached_read_tokens) = msg["usage"]
+                                        ["cache_read_input_tokens"]
+                                        .as_u64()
+                                        .map(|v| v as u32);
+                                    *crate::lock(&cache_write_tokens) = msg["usage"]
+                                        ["cache_creation_input_tokens"]
+                                        .as_u64()
+                                        .map(|v| v as u32);
                                     *crate::lock(&model) =
                                         msg["model"].as_str().map(|s| s.to_string());
                                 }
@@ -560,12 +578,17 @@ fn anthropic_sse_to_events(
                     "message_stop" => {
                         let it = crate::lock(&input_tokens).take();
                         let ot = crate::lock(&output_tokens).take();
+                        let crt = crate::lock(&cached_read_tokens).take();
+                        let cwt = crate::lock(&cache_write_tokens).take();
                         let m = crate::lock(&model).take().unwrap_or_default();
                         let f = crate::lock(&finish).clone();
                         vec![Ok(StreamEvent::Done {
                             usage: TokenUsage {
                                 input: it,
                                 output: ot,
+                                cached_read: crt,
+                                cache_write: cwt,
+                                cache_included_in_input: false,
                             },
                             model: m,
                             finish: f,
@@ -632,7 +655,9 @@ mod tests {
             "type": "message",
             "usage": {
                 "input_tokens": 12,
-                "output_tokens": 5
+                "output_tokens": 5,
+                "cache_read_input_tokens": 4,
+                "cache_creation_input_tokens": 2
             }
         })
     }
@@ -659,6 +684,9 @@ mod tests {
         assert_eq!(result.model, "claude-sonnet-4-20250514");
         assert_eq!(result.usage.input, Some(12));
         assert_eq!(result.usage.output, Some(5));
+        assert_eq!(result.usage.cached_read, Some(4));
+        assert_eq!(result.usage.cache_write, Some(2));
+        assert!(!result.usage.cache_included_in_input);
         assert_eq!(result.finish, FinishReason::Stop);
     }
 
@@ -812,7 +840,7 @@ mod tests {
 
         let sse_body = "\
 event: message_start
-data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_01\",\"model\":\"claude-sonnet-4-20250514\",\"role\":\"assistant\",\"content\":[],\"usage\":{\"input_tokens\":12,\"output_tokens\":0}}}
+data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_01\",\"model\":\"claude-sonnet-4-20250514\",\"role\":\"assistant\",\"content\":[],\"usage\":{\"input_tokens\":12,\"output_tokens\":0,\"cache_read_input_tokens\":4,\"cache_creation_input_tokens\":2}}}
 
 event: content_block_delta
 data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Hi there!\"}}
@@ -853,6 +881,9 @@ data: {\"type\":\"message_stop\"}
             } => {
                 assert_eq!(usage.input, Some(12));
                 assert_eq!(usage.output, Some(5));
+                assert_eq!(usage.cached_read, Some(4));
+                assert_eq!(usage.cache_write, Some(2));
+                assert!(!usage.cache_included_in_input);
                 assert_eq!(model, "claude-sonnet-4-20250514");
                 assert_eq!(finish, FinishReason::Stop);
             }
