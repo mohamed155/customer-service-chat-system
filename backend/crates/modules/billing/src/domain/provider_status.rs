@@ -9,6 +9,7 @@ pub enum SubscriptionStatus {
 }
 
 impl SubscriptionStatus {
+    /// Returns the local access status; Paddle `paused` is locally `canceled` while still live there.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Active => "active",

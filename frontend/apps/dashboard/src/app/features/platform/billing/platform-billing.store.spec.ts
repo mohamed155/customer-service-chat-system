@@ -1,5 +1,5 @@
 import { TestBed } from '@angular/core/testing';
-import { of, throwError } from 'rxjs';
+import { of, Subject, throwError } from 'rxjs';
 import { PlatformPlan, PlatformSubscriptionRow } from '../../../core/api/tenant-api.models';
 import { PlatformBillingApiService } from './platform-billing-api.service';
 import { PlatformBillingStore } from './platform-billing.store';
@@ -203,6 +203,57 @@ describe('PlatformBillingStore', () => {
   });
 
   describe('provider billing actions', () => {
+    it('tracks first-page issue loading until the response arrives', async () => {
+      const response = new Subject<{
+        data: { items: (typeof MOCK_ISSUE)[]; next_cursor: string | null };
+      }>();
+      setupApiMocks();
+      const getIssues = TestBed.inject(PlatformBillingApiService).getIssues as ReturnType<
+        typeof vi.fn
+      >;
+      getIssues.mockReturnValue(response);
+      const store = TestBed.inject(PlatformBillingStore);
+      await vi.waitFor(() => expect(store.issuesLoading()).toBe(true));
+      response.next({ data: { items: [MOCK_ISSUE], next_cursor: null } });
+      response.complete();
+      await vi.waitFor(() => expect(store.issuesLoading()).toBe(false));
+      expect(store.issues()).toEqual([MOCK_ISSUE]);
+    });
+
+    it('ignores a load-more response requested before a first-page refresh', async () => {
+      const stalePage = new Subject<{
+        data: { items: (typeof MOCK_ISSUE)[]; next_cursor: string | null };
+      }>();
+      const { getIssues } = setupApiMocks();
+      getIssues
+        .mockReturnValueOnce(of({ data: { items: [MOCK_ISSUE], next_cursor: 'cursor-1' } }))
+        .mockReturnValueOnce(stalePage)
+        .mockReturnValueOnce(
+          of({
+            data: {
+              items: [{ ...MOCK_ISSUE, id: 'fresh', event_id: 'evt_fresh' }],
+              next_cursor: null,
+            },
+          }),
+        );
+      const store = TestBed.inject(PlatformBillingStore);
+      await vi.waitFor(() => expect(store.nextIssueCursor()).toBe('cursor-1'));
+
+      store.loadMoreIssues();
+      store.loadIssues();
+      await vi.waitFor(() => expect(store.issues()[0]?.id).toBe('fresh'));
+      stalePage.next({
+        data: {
+          items: [{ ...MOCK_ISSUE, id: 'stale', event_id: 'evt_stale' }],
+          next_cursor: null,
+        },
+      });
+      stalePage.complete();
+
+      expect(store.issues().map((issue) => issue.id)).toEqual(['fresh']);
+      expect(store.nextIssueCursor()).toBeNull();
+    });
+
     it('loads provider issues on initialization', async () => {
       const { getIssues } = setupApiMocks();
       const store = TestBed.inject(PlatformBillingStore);

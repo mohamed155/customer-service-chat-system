@@ -21,6 +21,8 @@ pub struct PaddleSubscription {
 pub enum ProviderError {
     #[error("provider circuit is unavailable")]
     Unavailable,
+    #[error("provider price is not recurring")]
+    NonRecurringPrice,
     #[error("provider returned an invalid response")]
     InvalidResponse,
     #[error("provider request failed")]

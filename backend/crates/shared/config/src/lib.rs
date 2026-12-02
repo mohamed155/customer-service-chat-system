@@ -162,6 +162,7 @@ pub enum PaddleProcessMode {
     Gateway,
     Worker,
     All,
+    Maintenance,
 }
 
 /// Optional Paddle integration configuration. Secret values are always redacted in Debug output.
@@ -209,6 +210,12 @@ impl fmt::Debug for PaddleConfig {
 
 impl PaddleConfig {
     fn from_env(mode: PaddleProcessMode, http_timeouts: HttpTimeouts) -> Result<Self, ConfigError> {
+        if mode == PaddleProcessMode::Maintenance {
+            return Ok(Self {
+                http_timeouts,
+                ..PaddleConfig::default()
+            });
+        }
         let present = |key: &str| -> Result<Option<String>, ConfigError> {
             match env::var(key) {
                 Ok(value) if !value.trim().is_empty() => Ok(Some(value)),
@@ -280,6 +287,7 @@ impl PaddleConfig {
                 }
                 (api_key, webhook_secret, checkout)
             }
+            PaddleProcessMode::Maintenance => (None, None, None),
         };
 
         Ok(Self {
@@ -634,6 +642,11 @@ impl AppConfig {
     /// accept Paddle webhooks.
     pub fn from_env_for_mode(mode: PaddleProcessMode) -> Result<Self, ConfigError> {
         Self::from_env_inner(mode != PaddleProcessMode::Gateway, mode)
+    }
+
+    /// Load configuration for maintenance commands that do not call Paddle.
+    pub fn from_env_for_maintenance() -> Result<Self, ConfigError> {
+        Self::from_env_inner(true, PaddleProcessMode::Maintenance)
     }
 
     fn from_env_inner(
@@ -1038,6 +1051,28 @@ mod tests {
         assert!(load(PaddleProcessMode::All).is_err());
         env::set_var("APP_PADDLE_WEBHOOK_SECRET", "fake-webhook-secret");
         assert!(load(PaddleProcessMode::All).is_ok());
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn maintenance_config_ignores_partial_paddle_settings() {
+        let _g = EnvGuard::setup(&[
+            ("DATABASE_URL", "postgres://localhost:5432/test"),
+            ("REDIS_URL", "redis://localhost:6379"),
+            ("APP_ENVIRONMENT", "production"),
+            ("CORS_ALLOWED_ORIGINS", "https://dashboard.example.test"),
+            (
+                "APP_AI_KEY_ENCRYPTION_KEY",
+                "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=",
+            ),
+            ("APP_PADDLE_API_KEY", "fake-api-key"),
+            ("APP_CHECKOUT_BASE_URL", "https://checkout.example.test"),
+        ]);
+
+        let config = AppConfig::from_env_for_maintenance().unwrap();
+        assert!(config.outbound_http.paddle.api_key.is_none());
+        assert!(config.outbound_http.paddle.webhook_secret.is_none());
+        assert!(config.outbound_http.paddle.checkout_base_url.is_none());
     }
 
     #[test]

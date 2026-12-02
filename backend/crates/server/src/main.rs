@@ -634,7 +634,7 @@ Runs as the application role (DATABASE_URL) with the same keys as the server. Se
 /// `server secrets <action>`: maintenance of sealed tenant secrets (ADR-014, MOH-33). Returns the
 /// process exit code: 0 when the action finished with nothing left undone, 1 otherwise.
 async fn secrets_command(args: &[String]) -> i32 {
-    let config = match AppConfig::from_env() {
+    let config = match AppConfig::from_env_for_maintenance() {
         Ok(c) => c,
         Err(e) => {
             eprintln!("Config error: {e}");

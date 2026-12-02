@@ -182,15 +182,21 @@ async fn past_due_subscription_pauses_at_the_seven_day_boundary() {
     let tenant_id = seed_tenant(&pool).await;
     let plan_id = create_plan(&pool, "Any Plan", Some(1_000_000), Some(10_000)).await;
     subscribe(&pool, tenant_id, plan_id, "past_due").await;
-    sqlx::query(
-        "UPDATE tenant_subscriptions SET past_due_since = now() - interval '7 days' WHERE tenant_id = $1",
-    )
-    .bind(tenant_id)
-    .execute(&db::testing::seed_pool())
-    .await
-    .unwrap();
+    let check_at = Utc
+        .with_ymd_and_hms(2026, 11, 12, 0, 0, 0)
+        .single()
+        .unwrap();
+    let past_due_since = check_at - chrono::Duration::days(7);
+    sqlx::query("UPDATE tenant_subscriptions SET past_due_since = $2 WHERE tenant_id = $1")
+        .bind(tenant_id)
+        .bind(past_due_since)
+        .execute(&db::testing::seed_pool())
+        .await
+        .unwrap();
 
-    let decision = billing::enforcement::check(&pool, tenant_id).await.unwrap();
+    let decision = billing::enforcement::check_at(&pool, tenant_id, check_at)
+        .await
+        .unwrap();
     assert!(!decision.allowed);
     assert_eq!(
         decision.reason,

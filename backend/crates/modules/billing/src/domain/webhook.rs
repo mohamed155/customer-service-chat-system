@@ -120,7 +120,7 @@ pub fn normalize(raw: &[u8]) -> Result<NormalizedEvent, WebhookError> {
         .map(|v| bounded(Some(v), 3))
         .transpose()?;
     let total_amount_cents = amount(data_value.pointer("/details/totals/grand_total"))?;
-    let tax_amount_cents = amount(data_value.pointer("/details/totals/tax"))?;
+    let tax_amount_cents = amount(data_value.pointer("/details/totals/grand_total_tax"))?;
     let period_starts_at = timestamp(data_value.pointer("/current_billing_period/starts_at"))?;
     let period_ends_at = timestamp(data_value.pointer("/current_billing_period/ends_at"))?;
     let items = data.get("items").and_then(|v| v.as_array());
@@ -266,6 +266,19 @@ mod tests {
 
         let unknown = br#"{"event_id":"evt_2","event_type":"customer.updated","occurred_at":"2026-12-01T12:00:00Z","data":{"id":"ctm_2"}}"#;
         assert!(!normalize(unknown).unwrap().known);
+    }
+
+    #[test]
+    fn normalization_uses_grand_total_tax_for_ordinary_and_credited_transactions() {
+        let ordinary = br#"{"event_id":"evt_ordinary","event_type":"transaction.completed","occurred_at":"2026-12-01T12:00:00Z","data":{"id":"txn_ordinary","currency_code":"USD","details":{"totals":{"grand_total":"1200","grand_total_tax":"100","tax":"100"}}}}"#;
+        let event = normalize(ordinary).unwrap();
+        assert_eq!(event.total_amount_cents, Some(1200));
+        assert_eq!(event.tax_amount_cents, Some(100));
+
+        let credited = br#"{"event_id":"evt_credited","event_type":"transaction.completed","occurred_at":"2026-12-01T12:00:00Z","data":{"id":"txn_credited","currency_code":"USD","details":{"totals":{"grand_total":"0","grand_total_tax":"0","tax":"125"}}}}"#;
+        let event = normalize(credited).unwrap();
+        assert_eq!(event.total_amount_cents, Some(0));
+        assert_eq!(event.tax_amount_cents, Some(0));
     }
 
     #[test]

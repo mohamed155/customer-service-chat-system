@@ -1009,6 +1009,20 @@ async fn platform_subscription_set_assigns_plans_and_audits_for_the_tenant() {
     let kept = set(active, "canceled").fetch_one(&mut *tx).await.unwrap();
     assert_eq!(kept.0, "ok");
 
+    db::testing::become_platform(&mut tx).await;
+    let canceled_notice_count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM billing_emails WHERE tenant_id=$1 AND kind='canceled'",
+    )
+    .bind(tenant)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    assert_eq!(
+        canceled_notice_count, 1,
+        "manual cancellation queues its notice"
+    );
+    db::testing::become_runtime(&mut tx).await;
+
     let listed: Vec<(Uuid, bool)> =
         sqlx::query_as("SELECT tenant_id, explicit FROM xtenant.platform_subscriptions_list()")
             .fetch_all(&mut *tx)

@@ -8155,6 +8155,16 @@
     "/hooks/billing/paddle": {
       "post": {
         "operationId": "receive_paddle_billing_webhook",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Paddle-Signature",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -9830,6 +9840,11 @@
             "description": "Internal server error"
           }
         },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ],
         "tags": [
           "billing"
         ]
@@ -9924,6 +9939,11 @@
             "description": "Internal server error"
           }
         },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ],
         "tags": [
           "billing"
         ]
@@ -10184,9 +10204,14 @@
                 }
               }
             },
-            "description": "Paddle is not configured"
+            "description": "Paddle not configured or unavailable"
           }
         },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ],
         "summary": "Link an immutable Paddle price to a billing plan",
         "tags": [
           "billing"

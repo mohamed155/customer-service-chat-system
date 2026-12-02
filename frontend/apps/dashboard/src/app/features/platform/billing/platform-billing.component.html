@@ -195,7 +195,9 @@
           errorKey(issuesError) | transloco
         }}</app-inline-alert>
       }
-      @if (store.issues().length === 0 && !store.issuesError()) {
+      @if (store.issuesLoading() && store.issues().length === 0) {
+        <app-loading-state [label]="'platform.billing.loadingProviderIssues' | transloco" />
+      } @else if (store.issues().length === 0 && !store.issuesError()) {
         <p class="empty-muted">{{ 'platform.billing.noProviderIssues' | transloco }}</p>
       } @else if (store.issues().length > 0) {
         <app-data-table>

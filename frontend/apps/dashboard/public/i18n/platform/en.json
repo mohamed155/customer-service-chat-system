@@ -172,6 +172,7 @@
     "linkProviderPrice": "Verify and link",
     "providerIssues": "Paddle provider issues",
     "noProviderIssues": "No provider issues need review.",
+    "loadingProviderIssues": "Loading provider issues…",
     "eventId": "Event ID",
     "eventType": "Event type",
     "issueState": "Issue",

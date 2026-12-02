@@ -67,8 +67,9 @@ struct ProviderIssueRow {
         (status=404, description="Plan not found", body=kernel::ErrorEnvelope),
         (status=409, description="Price already linked or plan link is immutable", body=kernel::ErrorEnvelope),
         (status=422, description="Price does not match the plan", body=kernel::ErrorEnvelope),
-        (status=503, description="Paddle is not configured", body=kernel::ErrorEnvelope),
-        (status=500, description="Internal server error", body=kernel::ErrorEnvelope))
+        (status=503, description="Paddle not configured or unavailable", body=kernel::ErrorEnvelope),
+        (status=500, description="Internal server error", body=kernel::ErrorEnvelope)),
+    security(("session_cookie" = []))
 )]
 pub async fn link_price(
     State(pool): State<PgPool>,
@@ -92,6 +93,10 @@ pub async fn link_price(
         Ok(price) => price,
         Err(crate::application::ProviderError::HttpStatus(400 | 404)) => {
             return ApiError::unprocessable_entity("Paddle price identifier was not found")
+                .into_response()
+        }
+        Err(crate::application::ProviderError::NonRecurringPrice) => {
+            return ApiError::unprocessable_entity("Paddle price must have a monthly billing cycle")
                 .into_response()
         }
         Err(
@@ -194,7 +199,8 @@ pub async fn link_price(
     get, path = "/platform/billing/issues", tag = "billing", operation_id = "list_billing_provider_issues",
     params(IssuesQuery), responses((status=200, description="Unresolved Paddle events", body=ProviderIssueList),
         (status=403, description="Forbidden", body=kernel::ErrorEnvelope), (status=422, description="Invalid cursor", body=kernel::ErrorEnvelope),
-        (status=500, description="Internal server error", body=kernel::ErrorEnvelope))
+        (status=500, description="Internal server error", body=kernel::ErrorEnvelope)),
+    security(("session_cookie" = []))
 )]
 pub async fn list_issues(State(pool): State<PgPool>, Query(query): Query<IssuesQuery>) -> Response {
     let limit = query.limit.unwrap_or(50).clamp(1, 100);
@@ -242,7 +248,8 @@ pub async fn list_issues(State(pool): State<PgPool>, Query(query): Query<IssuesQ
     post, path = "/platform/billing/events/{id}/retry", tag = "billing", operation_id = "retry_billing_provider_event",
     params(("id" = Uuid, Path)), responses((status=202, description="Event returned to the queue"),
         (status=403, description="Forbidden", body=kernel::ErrorEnvelope), (status=404, description="Issue not found", body=kernel::ErrorEnvelope),
-        (status=500, description="Internal server error", body=kernel::ErrorEnvelope))
+        (status=500, description="Internal server error", body=kernel::ErrorEnvelope)),
+    security(("session_cookie" = []))
 )]
 pub async fn retry_event(
     State(pool): State<PgPool>,

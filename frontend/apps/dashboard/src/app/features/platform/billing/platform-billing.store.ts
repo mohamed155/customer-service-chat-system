@@ -15,6 +15,7 @@ export interface PlatformBillingState {
   readonly issues: ProviderIssue[];
   readonly nextIssueCursor: string | null;
   readonly loading: boolean;
+  readonly issuesLoading: boolean;
   readonly error: ApiError | null;
   readonly issuesError: ApiError | null;
   readonly saving: boolean;
@@ -27,11 +28,13 @@ export const PlatformBillingStore = signalStore(
     issues: [],
     nextIssueCursor: null,
     loading: false,
+    issuesLoading: false,
     error: null,
     issuesError: null,
     saving: false,
   }),
   withMethods((store, api = inject(PlatformBillingApiService)) => {
+    let issuesGeneration = 0;
     const loadAll = rxMethod<void>(
       pipe(
         tap(() => patchState(store, { loading: true, error: null })),
@@ -181,23 +184,28 @@ export const PlatformBillingStore = signalStore(
 
     const loadIssues = rxMethod<void>(
       pipe(
-        tap(() => patchState(store, { issuesError: null })),
+        tap(() => {
+          issuesGeneration += 1;
+          patchState(store, { issuesError: null, issuesLoading: true });
+        }),
         switchMap(() =>
           api.getIssues().pipe(
             map(({ data }) => data),
             catchError((err: unknown) => {
-              patchState(store, { issuesError: toApiError(err) });
+              patchState(store, { issuesError: toApiError(err), issuesLoading: false });
               return of(null);
             }),
           ),
         ),
         tap((page) => {
-          if (page)
+          if (page) {
             patchState(store, {
               issues: page.items,
               nextIssueCursor: page.next_cursor,
               issuesError: null,
+              issuesLoading: false,
             });
+          }
         }),
       ),
     );
@@ -207,21 +215,24 @@ export const PlatformBillingStore = signalStore(
         tap(() => patchState(store, { issuesError: null })),
         switchMap(() => {
           const cursor = store.nextIssueCursor();
+          const generation = issuesGeneration;
           return cursor
             ? api.getIssues(cursor).pipe(
-                map(({ data }) => data),
+                map(({ data }) => ({ page: data, generation })),
                 catchError((err: unknown) => {
-                  patchState(store, { issuesError: toApiError(err) });
+                  if (generation === issuesGeneration) {
+                    patchState(store, { issuesError: toApiError(err) });
+                  }
                   return of(null);
                 }),
               )
             : of(null);
         }),
-        tap((page) => {
-          if (page)
+        tap((result) => {
+          if (result && result.generation === issuesGeneration)
             patchState(store, {
-              issues: [...store.issues(), ...page.items],
-              nextIssueCursor: page.next_cursor,
+              issues: [...store.issues(), ...result.page.items],
+              nextIssueCursor: result.page.next_cursor,
             });
         }),
       ),

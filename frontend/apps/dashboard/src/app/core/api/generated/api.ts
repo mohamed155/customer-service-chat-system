@@ -5339,7 +5339,9 @@ export interface operations {
   receive_paddle_billing_webhook: {
     parameters: {
       query?: never;
-      header?: never;
+      header: {
+        'Paddle-Signature': string;
+      };
       path?: never;
       cookie?: never;
     };
@@ -6722,7 +6724,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDetails'];
         };
       };
-      /** @description Paddle is not configured */
+      /** @description Paddle not configured or unavailable */
       503: {
         headers: {
           [name: string]: unknown;

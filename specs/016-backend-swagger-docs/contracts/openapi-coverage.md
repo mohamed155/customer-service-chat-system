@@ -154,7 +154,7 @@ This is the authoritative inventory of every endpoint the OpenAPI document MUST 
 
 | Method | Path | Request | Success | Errors | Security | Permission |
 |--------|------|---------|---------|--------|----------|------------|
-| POST | `/hooks/billing/paddle` | Raw JSON, Paddle-Signature | 200 | 422, 500 | signed webhook | — |
+| POST | `/hooks/billing/paddle` | Raw JSON, Paddle-Signature | 200 | 400, 500 | signed webhook | — |
 
 ## Operational (tag: ops) — outside `/api/v1`
 

@@ -155,7 +155,7 @@ struct Envelope<T> {
 struct PriceData {
     id: String,
     unit_price: UnitPrice,
-    billing_cycle: Option<BillingCycle>,
+    billing_cycle: serde_json::Value,
 }
 #[derive(Deserialize)]
 struct UnitPrice {
@@ -183,10 +183,11 @@ impl PaddleProvider for PaddleApi {
             .amount
             .parse()
             .map_err(|_| ProviderError::InvalidResponse)?;
-        let cycle = envelope
-            .data
-            .billing_cycle
-            .ok_or(ProviderError::InvalidResponse)?;
+        let cycle = match envelope.data.billing_cycle {
+            serde_json::Value::Null => return Err(ProviderError::NonRecurringPrice),
+            value => serde_json::from_value::<BillingCycle>(value)
+                .map_err(|_| ProviderError::InvalidResponse)?,
+        };
         Ok(PaddlePrice {
             id: envelope.data.id,
             currency_code: envelope.data.unit_price.currency_code,
@@ -258,6 +259,40 @@ mod tests {
                 frequency: 1
             }
         );
+    }
+
+    #[tokio::test]
+    async fn distinguishes_one_time_prices_from_malformed_billing_cycles() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/prices/pri_one_time"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({"data":{
+                    "id":"pri_one_time","unit_price":{"amount":"1299","currency_code":"USD"},
+                    "billing_cycle":null
+                }})),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/prices/pri_malformed_cycle"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({"data":{
+                    "id":"pri_malformed_cycle","unit_price":{"amount":"1299","currency_code":"USD"},
+                    "billing_cycle":{"interval":"month"}
+                }})),
+            )
+            .mount(&server)
+            .await;
+        let api = client(server.uri());
+        assert!(matches!(
+            api.get_price("pri_one_time").await,
+            Err(ProviderError::NonRecurringPrice)
+        ));
+        assert!(matches!(
+            api.get_price("pri_malformed_cycle").await,
+            Err(ProviderError::InvalidResponse)
+        ));
     }
 
     #[tokio::test]

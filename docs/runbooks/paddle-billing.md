@@ -32,3 +32,10 @@ history is the source for a new signed delivery.
 The API base defaults to `https://api.paddle.com`. Use the sandbox checklist in
 [`specs/036-paddle-billing/research.md`](../../specs/036-paddle-billing/research.md) before enabling
 live billing.
+
+## Escalation
+
+If a verified Paddle delivery continues to fail after its mapping or price issue is corrected, or
+stored provider state disagrees with Paddle's event history, engage the on-call engineer through the
+established on-call process. Include the Paddle event identifier, issue state and relevant worker
+logs; do not include webhook secrets or raw customer payloads.

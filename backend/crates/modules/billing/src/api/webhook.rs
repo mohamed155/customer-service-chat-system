@@ -18,6 +18,7 @@ use crate::domain::webhook::{normalize, verify_signature};
     tag = "hooks",
     operation_id = "receive_paddle_billing_webhook",
     summary = "Receive a Paddle billing event",
+    params(("Paddle-Signature" = String, Header)),
     request_body = serde_json::Value,
     responses(
         (status = 200, description = "Event stored or already received."),

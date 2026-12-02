@@ -156,7 +156,10 @@ describe('PlatformBillingComponent', () => {
     const subsSubject = new Subject<{ data: PlatformSubscriptionRow[] }>();
     const getSubscriptions = vi.fn().mockReturnValue(subsSubject);
     const putSubscription = vi.fn();
-    const getIssues = vi.fn().mockReturnValue(of({ data: { items: [], next_cursor: null } }));
+    const issuesSubject = new Subject<{
+      data: { items: never[]; next_cursor: string | null };
+    }>();
+    const getIssues = vi.fn().mockReturnValue(issuesSubject);
     const linkProviderPrice = vi.fn();
     const retryIssue = vi.fn();
     const plansSubject = new Subject<{ data: PlatformPlan[] }>();
@@ -197,6 +200,13 @@ describe('PlatformBillingComponent', () => {
     plansSubject.next({ data: MOCK_PLANS });
     subsSubject.next({ data: MOCK_SUBSCRIPTIONS });
     subsSubject.complete();
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(fixture.nativeElement.textContent).toContain('Loading provider issues…');
+    });
+    expect(fixture.nativeElement.querySelector('app-loading-state')).toBeTruthy();
+    issuesSubject.next({ data: { items: [], next_cursor: null } });
+    issuesSubject.complete();
     await vi.waitFor(() => {
       fixture.detectChanges();
       expect(fixture.nativeElement.querySelector('app-loading-state')).toBeFalsy();

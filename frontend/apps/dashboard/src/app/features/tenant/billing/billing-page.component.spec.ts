@@ -327,6 +327,19 @@ describe('BillingPageComponent', () => {
     expect(element.textContent).toContain('2026');
   });
 
+  it('shows the scheduled pause date when a usage limit has already paused AI during grace', async () => {
+    const pastDueAndUsagePaused: BillingOverview = {
+      ...MOCK_OVERVIEW,
+      subscriptionStatus: 'past_due',
+      aiPaused: true,
+      aiPausedReason: 'token_limit',
+      pauseAt: new Date('2026-07-08T00:00:00Z'),
+    };
+    const element = await renderWithOverview(pastDueAndUsagePaused);
+    expect(element.textContent).toContain('AI replies pause on');
+    expect(element.textContent).toContain('2026');
+  });
+
   it('keeps unlimited metric normal with no banner', async () => {
     const element = await renderWithOverview(UNLIMITED_OVERVIEW);
     const warningCards = element.querySelectorAll('app-dashboard-card.warning');
