@@ -48,7 +48,8 @@ BEGIN
     UPDATE billing_checkouts
        SET status='detached'
      WHERE tenant_id=p_tenant_id
-       AND status IN ('open','completed');
+       AND (status IN ('open','completed')
+            OR (status='expired' AND bound_subscription_id=v_before.paddle_subscription_id));
   END IF;
 
   INSERT INTO tenant_subscriptions

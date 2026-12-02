@@ -23,7 +23,7 @@ use crate::domain::webhook::{normalize, verify_signature};
     responses(
         (status = 200, description = "Event stored or already received."),
         (status = 400, description = "Webhook rejected.", body = kernel::ErrorEnvelope),
-        (status = 413, description = "Request body exceeds the configured 256 KiB limit; Axum's Bytes extractor returns its body-limit rejection response."),
+        (status = 413, description = "Request body exceeds the configured 256 KiB limit.", content_type = "text/plain; charset=utf-8", body = String),
         (status = 500, description = "Webhook storage failed.", body = kernel::ErrorEnvelope),
     ),
 )]

@@ -929,6 +929,35 @@ async fn paddle_webhook_stores_normalized_events_once_and_rejects_bad_signatures
     let mut config = test_config();
     config.outbound_http.paddle.webhook_secret = Some(secret.to_owned());
     let app = router::app_with_test_routes(app_state_with_config(pool.clone(), config));
+
+    let oversized = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/hooks/billing/paddle")
+                .header("content-type", "application/json")
+                .body(Body::from(vec![b'.'; 256 * 1024 + 1]))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(oversized.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    let oversized_content_type = oversized
+        .headers()
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
+    let oversized_body = oversized.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(
+        oversized_content_type.as_deref(),
+        Some("text/plain; charset=utf-8")
+    );
+    assert_eq!(
+        oversized_body.as_ref(),
+        b"Failed to buffer the request body: length limit exceeded"
+    );
+
     let event_id = format!("evt_moh140_{}", Uuid::new_v4().simple());
     let raw = serde_json::to_vec(&json!({
         "event_id": event_id,

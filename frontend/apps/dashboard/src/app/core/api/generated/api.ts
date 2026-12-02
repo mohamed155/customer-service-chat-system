@@ -5368,12 +5368,14 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDetails'];
         };
       };
-      /** @description Request body exceeds the configured 256 KiB limit; Axum's Bytes extractor returns its body-limit rejection response. */
+      /** @description Request body exceeds the configured 256 KiB limit. */
       413: {
         headers: {
           [name: string]: unknown;
         };
-        content?: never;
+        content: {
+          'text/plain; charset=utf-8': string;
+        };
       };
       /** @description Webhook storage failed. */
       500: {

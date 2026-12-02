@@ -8194,7 +8194,14 @@
             "description": "Webhook rejected."
           },
           "413": {
-            "description": "Request body exceeds the configured 256 KiB limit; Axum's Bytes extractor returns its body-limit rejection response."
+            "content": {
+              "text/plain; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Request body exceeds the configured 256 KiB limit."
           },
           "500": {
             "content": {

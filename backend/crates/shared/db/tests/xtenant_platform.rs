@@ -691,6 +691,25 @@ async fn platform_subscription_set_detaches_canceled_provider_and_tracks_manual_
     .execute(&mut *tx)
     .await
     .unwrap();
+    let expired_bound_transaction = format!("txn_expired_bound_{}", Uuid::now_v7().simple());
+    let expired_unbound_transaction = format!("txn_expired_unbound_{}", Uuid::now_v7().simple());
+    for (transaction_id, bound_subscription_id) in [
+        (&expired_bound_transaction, Some(paddle_id.as_str())),
+        (&expired_unbound_transaction, None),
+    ] {
+        sqlx::query(
+            "INSERT INTO billing_checkouts \
+             (tenant_id,plan_id,paddle_transaction_id,bound_subscription_id,status,expires_at) \
+             VALUES ($1,$2,$3,$4,'expired',now()-interval '1 day')",
+        )
+        .bind(tenant)
+        .bind(plan)
+        .bind(transaction_id)
+        .bind(bound_subscription_id)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    }
 
     db::testing::become_runtime(&mut tx).await;
     let outcome: String = sqlx::query_scalar(
@@ -703,6 +722,37 @@ async fn platform_subscription_set_detaches_canceled_provider_and_tracks_manual_
     .await
     .unwrap();
     assert_eq!(outcome, "ok");
+
+    let old_subscription_mapping: Option<Uuid> =
+        sqlx::query_scalar("SELECT xtenant.billing_provider_event_tenant(NULL,$1,$2)")
+            .bind(&paddle_id)
+            .bind(format!("evt_late_old_{}", Uuid::now_v7().simple()))
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+    assert_eq!(
+        old_subscription_mapping, None,
+        "late event must not resolve to the tenant"
+    );
+    let old_subscription_detached: bool =
+        sqlx::query_scalar("SELECT xtenant.billing_provider_event_is_detached(NULL,$1,$2)")
+            .bind(&paddle_id)
+            .bind(format!("evt_late_old_detached_{}", Uuid::now_v7().simple()))
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+    assert!(
+        old_subscription_detached,
+        "late event must be ignored as detached"
+    );
+    let unbound_expired_mapping: Option<Uuid> =
+        sqlx::query_scalar("SELECT xtenant.billing_provider_event_tenant($1,NULL,$2)")
+            .bind(&expired_unbound_transaction)
+            .bind(format!("evt_late_unbound_{}", Uuid::now_v7().simple()))
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+    assert_eq!(unbound_expired_mapping, Some(tenant));
 
     db::testing::become_platform(&mut tx).await;
     let state: (
