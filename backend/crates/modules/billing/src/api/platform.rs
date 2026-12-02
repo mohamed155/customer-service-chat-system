@@ -67,6 +67,7 @@ struct ProviderIssueRow {
         (status=404, description="Plan not found", body=kernel::ErrorEnvelope),
         (status=409, description="Price already linked or plan link is immutable", body=kernel::ErrorEnvelope),
         (status=422, description="Price does not match the plan", body=kernel::ErrorEnvelope),
+        (status=401, description="Unauthenticated", body=kernel::ErrorEnvelope),
         (status=503, description="Paddle not configured or unavailable", body=kernel::ErrorEnvelope),
         (status=500, description="Internal server error", body=kernel::ErrorEnvelope)),
     security(("session_cookie" = []))
@@ -198,6 +199,7 @@ pub async fn link_price(
 #[utoipa::path(
     get, path = "/platform/billing/issues", tag = "billing", operation_id = "list_billing_provider_issues",
     params(IssuesQuery), responses((status=200, description="Unresolved Paddle events", body=ProviderIssueList),
+        (status=401, description="Unauthenticated", body=kernel::ErrorEnvelope),
         (status=403, description="Forbidden", body=kernel::ErrorEnvelope), (status=422, description="Invalid cursor", body=kernel::ErrorEnvelope),
         (status=500, description="Internal server error", body=kernel::ErrorEnvelope)),
     security(("session_cookie" = []))
@@ -247,6 +249,7 @@ pub async fn list_issues(State(pool): State<PgPool>, Query(query): Query<IssuesQ
 #[utoipa::path(
     post, path = "/platform/billing/events/{id}/retry", tag = "billing", operation_id = "retry_billing_provider_event",
     params(("id" = Uuid, Path)), responses((status=202, description="Event returned to the queue"),
+        (status=401, description="Unauthenticated", body=kernel::ErrorEnvelope),
         (status=403, description="Forbidden", body=kernel::ErrorEnvelope), (status=404, description="Issue not found", body=kernel::ErrorEnvelope),
         (status=500, description="Internal server error", body=kernel::ErrorEnvelope)),
     security(("session_cookie" = []))
@@ -263,10 +266,8 @@ pub async fn retry_event(
                 .into_response()
         }
     };
-    let result = sqlx::query("UPDATE billing_provider_events SET state='pending',available_at=now(),claimed_at=NULL,error_code=NULL,updated_at=now() WHERE id=$1 AND state IN ('failed','unmatched','conflict','unknown_price')")
-        .bind(id).execute(&mut *tx).await;
-    let changed = match result {
-        Ok(result) => result.rows_affected(),
+    let changed = match crate::infrastructure::events::retry_provider_event(&mut tx, id).await {
+        Ok(changed) => changed,
         Err(error) => {
             return ApiError::internal_error_from("Database update failed", &error).into_response()
         }

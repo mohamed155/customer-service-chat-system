@@ -45,13 +45,40 @@ pub async fn run_worker(pool: PgPool) {
     }
 }
 
+pub async fn event_queue_health(pool: &PgPool) -> Result<(i64, Option<f64>, i64), sqlx::Error> {
+    event_queue_health_for(pool, None).await
+}
+
+async fn event_queue_health_for(
+    pool: &PgPool,
+    event_id_prefix: Option<&str>,
+) -> Result<(i64, Option<f64>, i64), sqlx::Error> {
+    sqlx::query_as(
+        "SELECT count(*) FILTER (WHERE state IN ('pending','failed') AND available_at<=now() AND error_code IS DISTINCT FROM 'incomplete_transaction_data')::bigint,
+                extract(epoch FROM (now()-min(available_at) FILTER (WHERE state IN ('pending','failed') AND available_at<=now() AND error_code IS DISTINCT FROM 'incomplete_transaction_data')))::double precision,
+                count(*) FILTER (WHERE state IN ('failed','unmatched','conflict','unknown_price'))::bigint
+           FROM billing_provider_events WHERE ($1::text IS NULL OR paddle_event_id LIKE ($1 || '%'))",
+    )
+    .bind(event_id_prefix)
+    .fetch_one(pool)
+    .await
+}
+
+/// Makes a failed or unresolved event immediately retryable and invalidates any worker claim
+/// already in flight for the previous attempt.
+pub async fn retry_provider_event(
+    conn: &mut sqlx::PgConnection,
+    id: Uuid,
+) -> Result<u64, sqlx::Error> {
+    let result = sqlx::query("UPDATE billing_provider_events SET state='pending',available_at=now(),claimed_at=NULL,attempts=attempts+1,error_code=NULL,updated_at=now() WHERE id=$1 AND state IN ('failed','unmatched','conflict','unknown_price')")
+        .bind(id)
+        .execute(conn)
+        .await?;
+    Ok(result.rows_affected())
+}
+
 async fn publish_metrics(pool: &PgPool) {
-    let health: Result<(i64, Option<f64>, i64), sqlx::Error> = sqlx::query_as(
-        "SELECT count(*) FILTER (WHERE state IN ('pending','failed') AND available_at<=now())::bigint,
-                extract(epoch FROM (now()-min(available_at) FILTER (WHERE state IN ('pending','failed') AND available_at<=now())))::double precision,
-                count(*) FILTER (WHERE state IN ('unmatched','conflict','unknown_price'))::bigint
-           FROM billing_provider_events",
-    ).fetch_one(pool).await;
+    let health = event_queue_health(pool).await;
     match health {
         Ok((due, age, issues)) => {
             metrics::gauge!("billing_provider_events_due").set(due as f64);
@@ -160,8 +187,7 @@ async fn deliver_claimed_reminder(
 ) -> Result<(), sqlx::Error> {
     if !tenancy::directory::tenant_exists(pool, reminder.tenant_id).await? {
         let mut work = db::UnitOfWork::begin_for_tenant(pool, reminder.tenant_id).await?;
-        sqlx::query("UPDATE billing_emails SET status='sent',sent_at=now(),claimed_at=NULL,last_error=NULL WHERE id=$1")
-            .bind(reminder.id).execute(work.conn()).await?;
+        complete_reminder_claim(work.conn(), reminder).await?;
         work.commit().await?;
         return Ok(());
     }
@@ -192,8 +218,7 @@ async fn deliver_claimed_reminder(
         _ => false,
     };
     if !valid {
-        sqlx::query("UPDATE billing_emails SET status='sent',sent_at=now(),claimed_at=NULL,last_error=NULL WHERE id=$1")
-            .bind(reminder.id).execute(work.conn()).await?;
+        complete_reminder_claim(work.conn(), reminder).await?;
         work.commit().await?;
         return Ok(());
     }
@@ -245,8 +270,8 @@ async fn deliver_claimed_reminder(
             email::EmailDeliveryStatus::Sent | email::EmailDeliveryStatus::Queued
         ) {
             let mut work = db::UnitOfWork::begin_for_tenant(pool, reminder.tenant_id).await?;
-            sqlx::query("UPDATE billing_emails SET delivered_user_ids=array_append(delivered_user_ids,$2) WHERE id=$1 AND NOT ($2=ANY(delivered_user_ids))")
-                .bind(reminder.id).bind(profile.id).execute(work.conn()).await?;
+            sqlx::query("UPDATE billing_emails SET delivered_user_ids=array_append(delivered_user_ids,$2) WHERE id=$1 AND status='sending' AND attempts=$3 AND NOT ($2=ANY(delivered_user_ids))")
+                .bind(reminder.id).bind(profile.id).bind(reminder.attempts).execute(work.conn()).await?;
             work.commit().await?;
         } else {
             failed = true;
@@ -263,8 +288,7 @@ async fn deliver_claimed_reminder(
         .await?;
     } else {
         let mut work = db::UnitOfWork::begin_for_tenant(pool, reminder.tenant_id).await?;
-        sqlx::query("UPDATE billing_emails SET status='sent',sent_at=now(),claimed_at=NULL,last_error=NULL WHERE id=$1")
-            .bind(reminder.id).execute(work.conn()).await?;
+        complete_reminder_claim(work.conn(), reminder).await?;
         work.commit().await?;
     }
     Ok(())
@@ -281,9 +305,21 @@ async fn release_reminder_claim(
         .saturating_mul(2i64.saturating_pow(attempts.saturating_sub(1).clamp(0, 16) as u32))
         .min(3600);
     let mut work = db::UnitOfWork::begin_for_tenant(pool, tenant_id).await?;
-    sqlx::query("UPDATE billing_emails SET status='pending',claimed_at=NULL,last_error=$2,available_at=now()+make_interval(secs => $3::double precision*(1.0+random())) WHERE id=$1")
-        .bind(id).bind(error_code).bind(delay as f64).execute(work.conn()).await?;
+    sqlx::query("UPDATE billing_emails SET status='pending',claimed_at=NULL,last_error=$2,available_at=now()+make_interval(secs => $3::double precision*(1.0+random())) WHERE id=$1 AND status='sending' AND attempts=$4")
+        .bind(id).bind(error_code).bind(delay as f64).bind(attempts).execute(work.conn()).await?;
     work.commit().await?;
+    Ok(())
+}
+
+async fn complete_reminder_claim(
+    conn: &mut sqlx::PgConnection,
+    reminder: &ClaimedReminder,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE billing_emails SET status='sent',sent_at=now(),claimed_at=NULL,last_error=NULL WHERE id=$1 AND status='sending' AND attempts=$2")
+        .bind(reminder.id)
+        .bind(reminder.attempts)
+        .execute(conn)
+        .await?;
     Ok(())
 }
 
@@ -557,12 +593,37 @@ async fn apply(pool: &PgPool, event: &ProviderEvent) -> Result<&'static str, App
         return Err(ApplyError::MissingMapping);
     };
 
+    apply_for_tenant(pool, event, tenant_id).await
+}
+
+async fn apply_for_tenant(
+    pool: &PgPool,
+    event: &ProviderEvent,
+    tenant_id: Uuid,
+) -> Result<&'static str, ApplyError> {
     let mut work = db::UnitOfWork::begin_for_tenant(pool, tenant_id).await?;
-    if let Some(subscription_id) = event.paddle_subscription_id.as_deref() {
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
-            .bind(subscription_id)
-            .execute(work.conn())
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+        .bind(tenant_id.to_string())
+        .execute(work.conn())
+        .await?;
+    let before: Option<SubscriptionBefore> = sqlx::query_as(
+        "SELECT plan_id,status,source,paddle_subscription_id,paddle_status,provider_occurred_at,provider_event_id,past_due_since
+           FROM tenant_subscriptions WHERE tenant_id=$1 FOR UPDATE",
+    )
+    .bind(tenant_id)
+    .fetch_optional(work.conn())
+    .await?;
+    let current_binding: Option<Uuid> =
+        sqlx::query_scalar("SELECT xtenant.billing_provider_event_tenant($1,$2,$3)")
+            .bind(event.paddle_transaction_id.as_deref())
+            .bind(event.paddle_subscription_id.as_deref())
+            .bind(&event.paddle_event_id)
+            .fetch_one(work.conn())
             .await?;
+    if current_binding != Some(tenant_id) {
+        update_event_state(work.conn(), event, "ignored", None).await?;
+        work.commit().await?;
+        return Ok("ignored");
     }
 
     if event.event_type == "transaction.completed" {
@@ -615,14 +676,6 @@ async fn apply(pool: &PgPool, event: &ProviderEvent) -> Result<&'static str, App
         work.commit().await?;
         return Ok("ignored");
     };
-
-    let before: Option<SubscriptionBefore> = sqlx::query_as(
-        "SELECT plan_id,status,source,paddle_subscription_id,paddle_status,provider_occurred_at,provider_event_id,past_due_since
-           FROM tenant_subscriptions WHERE tenant_id=$1 FOR UPDATE",
-    )
-    .bind(tenant_id)
-    .fetch_optional(work.conn())
-    .await?;
 
     if let Some(before) = before.as_ref() {
         if before.source == "paddle"
@@ -692,8 +745,12 @@ async fn apply(pool: &PgPool, event: &ProviderEvent) -> Result<&'static str, App
         if old_status == Some("past_due") {
             before.as_ref().and_then(|row| row.past_due_since)
         } else {
-            // Keep the seven-day grace anchored to the first accepted past-due transition (FR-011).
-            Some(event.occurred_at)
+            // Grace begins when this worker first applies the transition, not at Paddle's event time.
+            Some(
+                sqlx::query_scalar::<_, DateTime<Utc>>("SELECT now()")
+                    .fetch_one(work.conn())
+                    .await?,
+            )
         }
     } else {
         None
@@ -795,9 +852,9 @@ mod tests {
 
     async fn required_test_pool() -> Option<PgPool> {
         if std::env::var("REQUIRE_DB_TESTS").as_deref() == Ok("1") {
-            // The review harness migrates once before running the suite. Avoid racing
-            // concurrent test binaries that also use the shared disposable database.
-            Some(db::testing::seed_pool())
+            let url = std::env::var("DATABASE_URL")
+                .expect("REQUIRE_DB_TESTS=1 but DATABASE_URL is not set");
+            Some(db::lazy_pool(&url, 4, std::time::Duration::from_secs(5)))
         } else {
             eprintln!("skipping billing event database test: REQUIRE_DB_TESTS is not set");
             None
@@ -824,24 +881,308 @@ mod tests {
         let event_id = format!("evt_metrics_{}", Uuid::new_v4().simple());
         sqlx::query(
             "INSERT INTO billing_provider_events (paddle_event_id,event_type,occurred_at,state,available_at) \
-             VALUES ($1,'customer.updated',now(),'pending',now()-interval '1 second')",
+             VALUES ($1,'customer.updated',now(),'pending',now()-interval '1 second'),
+                    ($2,'transaction.completed',now(),'failed',now()-interval '1 minute')",
         )
         .bind(&event_id)
+        .bind(format!("{event_id}_incomplete"))
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("UPDATE billing_provider_events SET error_code='incomplete_transaction_data' WHERE paddle_event_id=$1")
+            .bind(format!("{event_id}_incomplete"))
         .execute(&pool)
         .await
         .unwrap();
 
-        publish_metrics(&pool).await;
-        let oldest_due_age: f64 = sqlx::query_scalar(
-            "SELECT extract(epoch FROM (now()-min(available_at) FILTER (WHERE state IN ('pending','failed') AND available_at<=now())))::double precision \
-               FROM billing_provider_events",
+        let (due, age, issues) = event_queue_health_for(&pool, Some(&event_id))
+            .await
+            .unwrap();
+        assert_eq!(due, 1, "incomplete transaction rows cannot be claimed");
+        assert_eq!(
+            issues, 1,
+            "incomplete transactions remain visible as issues"
+        );
+        let oldest_due_age = age.expect("a claimable row has an oldest due age");
+        assert!(oldest_due_age.is_finite() && (1.0..10.0).contains(&oldest_due_age));
+        sqlx::query("DELETE FROM billing_provider_events WHERE paddle_event_id LIKE ($1 || '%')")
+            .bind(event_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn detached_binding_after_resolution_is_ignored_without_rebinding() {
+        let Some(pool) = required_test_pool().await else {
+            return;
+        };
+        let seed = db::testing::seed_pool();
+        let tenant_id = db::testing::insert_tenant(
+            &seed,
+            "Detached billing event race",
+            &format!("detached-race-{}", Uuid::new_v4().simple()),
         )
+        .await;
+        let plan_id: Uuid =
+            sqlx::query_scalar("SELECT id FROM billing_plans WHERE is_default ORDER BY id LIMIT 1")
+                .fetch_one(&seed)
+                .await
+                .unwrap();
+        let subscription_id = format!("sub_detach_race_{}", Uuid::new_v4().simple());
+        let checkout_id = format!("txn_detach_race_{}", Uuid::new_v4().simple());
+        let previous_event = format!("evt_seed_{}", Uuid::new_v4().simple());
+        let mut setup = seed.begin().await.unwrap();
+        sqlx::query("INSERT INTO tenant_subscriptions (tenant_id,plan_id,status,source,paddle_subscription_id,paddle_status,provider_occurred_at,provider_event_id) VALUES ($1,$2,'active','paddle',$3,'active',now()-interval '1 day',$4)")
+            .bind(tenant_id).bind(plan_id).bind(&subscription_id).bind(previous_event)
+            .execute(&mut *setup).await.unwrap();
+        sqlx::query("INSERT INTO billing_checkouts (tenant_id,plan_id,paddle_transaction_id,bound_subscription_id,status,expires_at) VALUES ($1,$2,$3,$4,'completed',now()+interval '1 day')")
+            .bind(tenant_id).bind(plan_id).bind(&checkout_id).bind(&subscription_id)
+            .execute(&mut *setup).await.unwrap();
+        setup.commit().await.unwrap();
+
+        let paddle_event_id = format!("evt_detach_race_{}", Uuid::new_v4().simple());
+        let seeded_tenant: Option<Uuid> = sqlx::query_scalar(
+            "SELECT tenant_id FROM billing_checkouts WHERE paddle_transaction_id=$1",
+        )
+        .bind(&checkout_id)
+        .fetch_optional(&seed)
+        .await
+        .unwrap();
+        assert_eq!(seeded_tenant, Some(tenant_id));
+        let seeded_resolution: Option<Uuid> =
+            sqlx::query_scalar("SELECT xtenant.billing_provider_event_tenant($1,$2,$3)")
+                .bind(&checkout_id)
+                .bind(&subscription_id)
+                .bind(&paddle_event_id)
+                .fetch_one(&seed)
+                .await
+                .unwrap();
+        let event_row: Uuid = sqlx::query_scalar("INSERT INTO billing_provider_events (paddle_event_id,event_type,occurred_at,paddle_subscription_id,paddle_transaction_id,subscription_status) VALUES ($1,'subscription.updated',now()+interval '1 second',$2,$3,'active') RETURNING id")
+            .bind(&paddle_event_id).bind(&subscription_id).bind(&checkout_id)
+            .fetch_one(&pool).await.unwrap();
+        let resolved: Option<Uuid> =
+            sqlx::query_scalar("SELECT xtenant.billing_provider_event_tenant($1,$2,$3)")
+                .bind(&checkout_id)
+                .bind(&subscription_id)
+                .bind(&paddle_event_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(seeded_resolution, Some(tenant_id));
+        assert_eq!(
+            resolved, seeded_resolution,
+            "runtime resolver disagrees with the fixture resolver"
+        );
+        let event = claim(&pool, Some(event_row)).await.unwrap().unwrap();
+
+        let mut detach = seed.begin().await.unwrap();
+        sqlx::query("UPDATE tenant_subscriptions SET source='manual',paddle_subscription_id=NULL,paddle_status=NULL,provider_occurred_at=NULL,provider_event_id=NULL WHERE tenant_id=$1")
+            .bind(tenant_id).execute(&mut *detach).await.unwrap();
+        sqlx::query("UPDATE billing_checkouts SET status='detached' WHERE tenant_id=$1 AND paddle_transaction_id=$2")
+            .bind(tenant_id).bind(&checkout_id).execute(&mut *detach).await.unwrap();
+        detach.commit().await.unwrap();
+
+        assert_eq!(
+            apply_for_tenant(&pool, &event, tenant_id).await.unwrap(),
+            "ignored"
+        );
+        let mut verify = seed.begin().await.unwrap();
+        let manual: (String, Option<String>) = sqlx::query_as(
+            "SELECT source,paddle_subscription_id FROM tenant_subscriptions WHERE tenant_id=$1",
+        )
+        .bind(tenant_id)
+        .fetch_one(&mut *verify)
+        .await
+        .unwrap();
+        verify.commit().await.unwrap();
+        let state: String =
+            sqlx::query_scalar("SELECT state FROM billing_provider_events WHERE id=$1")
+                .bind(event_row)
+                .fetch_one(&seed)
+                .await
+                .unwrap();
+        assert_eq!(manual, ("manual".into(), None));
+        assert_eq!(state, "ignored");
+    }
+
+    #[tokio::test]
+    async fn concurrent_first_subscription_events_choose_one_tenant_binding() {
+        let Some(pool) = required_test_pool().await else {
+            return;
+        };
+        let seed = db::testing::seed_pool();
+        let tenant_id = db::testing::insert_tenant(
+            &seed,
+            "Concurrent Paddle subscription events",
+            &format!("concurrent-paddle-{}", Uuid::new_v4().simple()),
+        )
+        .await;
+        let run_id = Uuid::new_v4().simple().to_string();
+        let price_id = format!("pri_concurrent_{run_id}");
+        let plan_id: Uuid = sqlx::query_scalar("INSERT INTO billing_plans (name,monthly_price_cents,token_allowance,conversation_allowance,provider_price_id) VALUES ($1,1200,100,10,$2) RETURNING id")
+            .bind(format!("Concurrent Paddle {run_id}")).bind(&price_id)
+            .fetch_one(&seed).await.unwrap();
+        let subscriptions = [
+            format!("sub_concurrent_a_{run_id}"),
+            format!("sub_concurrent_b_{run_id}"),
+        ];
+        let transactions = [
+            format!("txn_concurrent_a_{run_id}"),
+            format!("txn_concurrent_b_{run_id}"),
+        ];
+        let mut setup = seed.begin().await.unwrap();
+        for index in 0..2 {
+            sqlx::query("INSERT INTO billing_checkouts (tenant_id,plan_id,paddle_transaction_id,bound_subscription_id,status,expires_at) VALUES ($1,$2,$3,$4,'open',now()+interval '1 day')")
+                .bind(tenant_id).bind(plan_id).bind(&transactions[index]).bind(&subscriptions[index])
+                .execute(&mut *setup).await.unwrap();
+        }
+        setup.commit().await.unwrap();
+
+        let mut events = Vec::new();
+        for index in 0..2 {
+            let paddle_event_id = format!("evt_concurrent_{index}_{run_id}");
+            let seeded_tenant: Option<Uuid> = sqlx::query_scalar(
+                "SELECT tenant_id FROM billing_checkouts WHERE paddle_transaction_id=$1",
+            )
+            .bind(&transactions[index])
+            .fetch_optional(&seed)
+            .await
+            .unwrap();
+            assert_eq!(seeded_tenant, Some(tenant_id));
+            let seeded_resolution: Option<Uuid> =
+                sqlx::query_scalar("SELECT xtenant.billing_provider_event_tenant($1,$2,$3)")
+                    .bind(&transactions[index])
+                    .bind(&subscriptions[index])
+                    .bind(&paddle_event_id)
+                    .fetch_one(&seed)
+                    .await
+                    .unwrap();
+            let event_row: Uuid = sqlx::query_scalar("INSERT INTO billing_provider_events (paddle_event_id,event_type,occurred_at,paddle_subscription_id,paddle_transaction_id,price_ids,subscription_status) VALUES ($1,'subscription.activated',now()+($2::int * interval '1 second'),$3,$4,$5,'active') RETURNING id")
+                .bind(&paddle_event_id).bind(index as i32).bind(&subscriptions[index])
+                .bind(&transactions[index]).bind(vec![price_id.clone()])
+                .fetch_one(&pool).await.unwrap();
+            let event = claim(&pool, Some(event_row)).await.unwrap().unwrap();
+            let resolved: Option<Uuid> =
+                sqlx::query_scalar("SELECT xtenant.billing_provider_event_tenant($1,$2,$3)")
+                    .bind(&transactions[index])
+                    .bind(&subscriptions[index])
+                    .bind(&paddle_event_id)
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+            assert_eq!(seeded_resolution, Some(tenant_id));
+            assert_eq!(
+                resolved, seeded_resolution,
+                "runtime resolver disagrees with the fixture resolver"
+            );
+            events.push(event);
+        }
+        let (first, second) = tokio::join!(
+            apply_for_tenant(&pool, &events[0], tenant_id),
+            apply_for_tenant(&pool, &events[1], tenant_id),
+        );
+        let mut outcomes = [first.unwrap(), second.unwrap()];
+        outcomes.sort_unstable();
+        assert_eq!(outcomes, ["applied", "conflict"]);
+        let mut verify = seed.begin().await.unwrap();
+        let subscription_id: String = sqlx::query_scalar(
+            "SELECT paddle_subscription_id FROM tenant_subscriptions WHERE tenant_id=$1",
+        )
+        .bind(tenant_id)
+        .fetch_one(&mut *verify)
+        .await
+        .unwrap();
+        verify.commit().await.unwrap();
+        assert!(subscriptions.contains(&subscription_id));
+    }
+
+    #[tokio::test]
+    async fn stale_reminder_release_cannot_revert_newer_sent_attempt() {
+        let Some(pool) = required_test_pool().await else {
+            return;
+        };
+        let seed = db::testing::seed_pool();
+        let tenant_id = db::testing::insert_tenant(
+            &seed,
+            "Reminder attempt fencing",
+            &format!("reminder-fence-{}", Uuid::new_v4().simple()),
+        )
+        .await;
+        let period_started_at = Utc::now();
+        let mut setup = seed.begin().await.unwrap();
+        let reminder_id: Uuid = sqlx::query_scalar("INSERT INTO billing_emails (tenant_id,kind,period_started_at,available_at,status,attempts,claimed_at) VALUES ($1,'past_due_day_6',$2,now(),'sending',2,now()) RETURNING id")
+            .bind(tenant_id).bind(period_started_at).fetch_one(&mut *setup).await.unwrap();
+        setup.commit().await.unwrap();
+        let seeded_status: Option<(String, i32)> =
+            sqlx::query_as("SELECT status,attempts FROM billing_emails WHERE id=$1")
+                .bind(reminder_id)
+                .fetch_optional(&seed)
+                .await
+                .unwrap();
+        assert_eq!(seeded_status, Some(("sending".into(), 2)));
+        {
+            let mut work = db::UnitOfWork::begin_for_tenant(&pool, tenant_id)
+                .await
+                .unwrap();
+            let newer = ClaimedReminder {
+                id: reminder_id,
+                tenant_id,
+                kind: "past_due_day_6".into(),
+                period_started_at,
+                attempts: 2,
+                delivered_user_ids: Vec::new(),
+            };
+            complete_reminder_claim(work.conn(), &newer).await.unwrap();
+            let runtime_status: Option<String> =
+                sqlx::query_scalar("SELECT status FROM billing_emails WHERE id=$1")
+                    .bind(reminder_id)
+                    .fetch_optional(work.conn())
+                    .await
+                    .unwrap();
+            assert_eq!(runtime_status.as_deref(), Some("sent"));
+            work.commit().await.unwrap();
+        }
+        release_reminder_claim(&pool, reminder_id, tenant_id, 1, "delivery_failed")
+            .await
+            .unwrap();
+        let mut verify = seed.begin().await.unwrap();
+        let status: (String, i32) =
+            sqlx::query_as("SELECT status,attempts FROM billing_emails WHERE id=$1")
+                .bind(reminder_id)
+                .fetch_one(&mut *verify)
+                .await
+                .unwrap();
+        verify.commit().await.unwrap();
+        assert_eq!(status, ("sent".into(), 2));
+    }
+
+    #[tokio::test]
+    async fn retry_invalidates_a_live_event_attempt_and_makes_it_due() {
+        let Some(pool) = required_test_pool().await else {
+            return;
+        };
+        let event_id = format!("evt_retry_fence_{}", Uuid::new_v4().simple());
+        let row_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO billing_provider_events (paddle_event_id,event_type,occurred_at,state,error_code) \
+             VALUES ($1,'subscription.updated',now(),'failed','database_error') RETURNING id",
+        )
+        .bind(event_id)
         .fetch_one(&pool)
         .await
         .unwrap();
-        assert!(oldest_due_age.is_finite() && oldest_due_age >= 1.0);
-        sqlx::query("DELETE FROM billing_provider_events WHERE paddle_event_id=$1")
-            .bind(event_id)
+        let old_attempt = claim(&pool, Some(row_id)).await.unwrap().unwrap();
+        assert_eq!(old_attempt.attempts, 1);
+        let mut tx = pool.begin().await.unwrap();
+        assert_eq!(retry_provider_event(&mut tx, row_id).await.unwrap(), 1);
+        tx.commit().await.unwrap();
+        assert!(!release_failed(&pool, &old_attempt, "database_error")
+            .await
+            .unwrap());
+        let retry = claim(&pool, Some(row_id)).await.unwrap().unwrap();
+        assert_eq!(retry.attempts, 3);
+        sqlx::query("DELETE FROM billing_provider_events WHERE id=$1")
+            .bind(row_id)
             .execute(&pool)
             .await
             .unwrap();
@@ -852,18 +1193,20 @@ mod tests {
         let Some(pool) = required_test_pool().await else {
             return;
         };
+        let seed_pool = db::testing::seed_pool();
         let tenant_id = db::testing::insert_tenant(
-            &pool,
+            &seed_pool,
             "Stale billing event claim",
             &format!("stale-{}", Uuid::new_v4().simple()),
         )
         .await;
         let plan_id: Uuid =
             sqlx::query_scalar("SELECT id FROM billing_plans WHERE is_default ORDER BY id LIMIT 1")
-                .fetch_one(&pool)
+                .fetch_one(&seed_pool)
                 .await
                 .unwrap();
         let transaction_id = format!("txn_stale_{}", Uuid::new_v4().simple());
+        let mut setup = seed_pool.begin().await.unwrap();
         sqlx::query(
             "INSERT INTO billing_checkouts (tenant_id,plan_id,paddle_transaction_id,status,expires_at) \
              VALUES ($1,$2,$3,'open',now()+interval '1 day')",
@@ -871,9 +1214,10 @@ mod tests {
         .bind(tenant_id)
         .bind(plan_id)
         .bind(&transaction_id)
-        .execute(&pool)
+        .execute(&mut *setup)
         .await
         .unwrap();
+        setup.commit().await.unwrap();
         let event_id = format!("evt_stale_{}", Uuid::new_v4().simple());
         let row_id: Uuid = sqlx::query_scalar(
             "INSERT INTO billing_provider_events (paddle_event_id,event_type,occurred_at,paddle_transaction_id,currency_code,total_amount_cents) \

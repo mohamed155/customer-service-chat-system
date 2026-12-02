@@ -155,7 +155,7 @@ struct Envelope<T> {
 struct PriceData {
     id: String,
     unit_price: UnitPrice,
-    billing_cycle: serde_json::Value,
+    billing_cycle: Option<BillingCycle>,
 }
 #[derive(Deserialize)]
 struct UnitPrice {
@@ -183,11 +183,10 @@ impl PaddleProvider for PaddleApi {
             .amount
             .parse()
             .map_err(|_| ProviderError::InvalidResponse)?;
-        let cycle = match envelope.data.billing_cycle {
-            serde_json::Value::Null => return Err(ProviderError::NonRecurringPrice),
-            value => serde_json::from_value::<BillingCycle>(value)
-                .map_err(|_| ProviderError::InvalidResponse)?,
-        };
+        let cycle = envelope
+            .data
+            .billing_cycle
+            .ok_or(ProviderError::NonRecurringPrice)?;
         Ok(PaddlePrice {
             id: envelope.data.id,
             currency_code: envelope.data.unit_price.currency_code,

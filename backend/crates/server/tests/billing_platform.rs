@@ -983,6 +983,56 @@ async fn paddle_webhook_stores_normalized_events_once_and_rejects_bad_signatures
     assert!(stored.1.contains("ignored"));
     assert!(!stored.1.contains("private-customer@example.test"));
     assert!(!stored.1.contains("custom_data"));
+    let ignored_applied_at: Option<chrono::DateTime<chrono::Utc>> = sqlx::query_scalar(
+        "SELECT applied_at FROM billing_provider_events WHERE paddle_event_id=$1",
+    )
+    .bind(&event_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(
+        ignored_applied_at.is_some(),
+        "ignored intake is terminal for retention"
+    );
+
+    let pending_event_id = format!("evt_pending_{}", Uuid::new_v4().simple());
+    let pending_raw = serde_json::to_vec(&json!({
+        "event_id": pending_event_id,
+        "event_type": "subscription.updated",
+        "occurred_at": chrono::Utc::now().to_rfc3339(),
+        "data": {"id": format!("sub_pending_{}", Uuid::new_v4().simple()), "status": "active"}
+    }))
+    .unwrap();
+    let pending_signature = paddle_signature(
+        secret.as_bytes(),
+        chrono::Utc::now().timestamp(),
+        &pending_raw,
+    );
+    let pending_response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/hooks/billing/paddle")
+                .header("content-type", "application/json")
+                .header("paddle-signature", pending_signature)
+                .body(Body::from(pending_raw))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(pending_response.status(), StatusCode::OK);
+    let pending_applied_at: Option<chrono::DateTime<chrono::Utc>> = sqlx::query_scalar(
+        "SELECT applied_at FROM billing_provider_events WHERE paddle_event_id=$1",
+    )
+    .bind(&pending_event_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(
+        pending_applied_at.is_none(),
+        "pending intake remains eligible for processing"
+    );
 
     let invalid = app
         .oneshot(
@@ -1554,6 +1604,12 @@ async fn paddle_platform_endpoints_verify_prices_and_enforce_permissions() {
         .find(|(_, _, state, _, _)| state == "failed")
         .map(|(id, _, _, _, _)| *id)
         .unwrap();
+    let attempts_before_retry: i32 =
+        sqlx::query_scalar("SELECT attempts FROM billing_provider_events WHERE id=$1")
+            .bind(issue_uuid)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     let forbidden_issues = app()
         .oneshot(platform_request(
             "/api/v1/platform/billing/issues",
@@ -1584,6 +1640,13 @@ async fn paddle_platform_endpoints_verify_prices_and_enforce_permissions() {
         .await
         .unwrap();
     assert_eq!(retry.status(), StatusCode::ACCEPTED);
+    let attempts_after_retry: i32 =
+        sqlx::query_scalar("SELECT attempts FROM billing_provider_events WHERE id=$1")
+            .bind(issue_uuid)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(attempts_after_retry, attempts_before_retry + 1);
     let forbidden_retry = app()
         .oneshot(platform_request(
             &format!("/api/v1/platform/billing/events/{issue_uuid}/retry"),
@@ -1671,6 +1734,16 @@ async fn repeated_past_due_keeps_grace_and_canceled_notice_is_transition_only() 
             "past_due",
             baseline + chrono::Duration::days(2),
         ),
+        (
+            "recovered",
+            "active",
+            baseline + chrono::Duration::days(2) + chrono::Duration::minutes(1),
+        ),
+        (
+            "past_due_3",
+            "past_due",
+            baseline + chrono::Duration::days(2) + chrono::Duration::minutes(2),
+        ),
         ("paused_1", "paused", baseline + chrono::Duration::days(3)),
         (
             "canceled_1",
@@ -1692,6 +1765,7 @@ async fn repeated_past_due_keeps_grace_and_canceled_notice_is_transition_only() 
         .fetch_one(&pool).await.unwrap();
         event_rows.push(row_id);
     }
+    let applied_at = chrono::Utc::now();
     assert_eq!(
         process_until_terminal(&pool, event_rows[0]).await,
         "applied"
@@ -1706,7 +1780,30 @@ async fn repeated_past_due_keeps_grace_and_canceled_notice_is_transition_only() 
             .await
             .unwrap();
     tenant_work.commit().await.unwrap();
-    assert_eq!(first_since, baseline + chrono::Duration::minutes(1));
+    assert!(
+        first_since >= applied_at - chrono::Duration::seconds(1)
+            && first_since <= chrono::Utc::now() + chrono::Duration::seconds(1),
+        "late past_due starts a full grace period when first applied"
+    );
+    assert!(first_since > baseline + chrono::Duration::days(3));
+    let gate = billing::enforcement::check(&pool, tenant).await.unwrap();
+    assert!(gate.allowed, "a late event must not pause AI immediately");
+    let context = tenancy::TenantContext {
+        tenant_id: tenant,
+        tenant_status: "active".into(),
+        principal_kind: identity::PrincipalKind::Tenant,
+        tenant_role: Some(authz::TenantRole::Owner),
+        permissions: authz::PermissionSet::default(),
+        request_id: "late-past-due-overview".into(),
+    };
+    let overview_response =
+        billing::routes::get_billing_overview(axum::extract::State(pool.clone()), context).await;
+    let overview_bytes = BodyExt::collect(overview_response.into_body())
+        .await
+        .unwrap()
+        .to_bytes();
+    let overview: Value = serde_json::from_slice(&overview_bytes).unwrap();
+    assert_eq!(overview["ai_paused"], false);
     assert_eq!(
         process_until_terminal(&pool, event_rows[1]).await,
         "applied"
@@ -1722,6 +1819,27 @@ async fn repeated_past_due_keeps_grace_and_canceled_notice_is_transition_only() 
             .unwrap();
     tenant_work.commit().await.unwrap();
     assert_eq!(second_since, first_since);
+    assert_eq!(
+        process_until_terminal(&pool, event_rows[2]).await,
+        "applied",
+        "recovery clears the previous grace period"
+    );
+    assert_eq!(
+        process_until_terminal(&pool, event_rows[3]).await,
+        "applied",
+        "a later delinquency begins a new grace period"
+    );
+    let mut tenant_work = db::UnitOfWork::begin_for_tenant(&pool, tenant)
+        .await
+        .unwrap();
+    let next_period: chrono::DateTime<chrono::Utc> =
+        sqlx::query_scalar("SELECT past_due_since FROM tenant_subscriptions WHERE tenant_id=$1")
+            .bind(tenant)
+            .fetch_one(tenant_work.conn())
+            .await
+            .unwrap();
+    tenant_work.commit().await.unwrap();
+    assert!(next_period > first_since);
     let mut tenant_work = db::UnitOfWork::begin_for_tenant(&pool, tenant)
         .await
         .unwrap();
@@ -1729,9 +1847,9 @@ async fn repeated_past_due_keeps_grace_and_canceled_notice_is_transition_only() 
         "SELECT count(*) FROM billing_emails WHERE tenant_id=$1 AND kind IN ('past_due_started','past_due_day_3','past_due_day_6','paused')",
     ).bind(tenant).fetch_one(tenant_work.conn()).await.unwrap();
     tenant_work.commit().await.unwrap();
-    assert_eq!(reminder_count, 4);
+    assert_eq!(reminder_count, 8);
     assert_eq!(
-        process_until_terminal(&pool, event_rows[2]).await,
+        process_until_terminal(&pool, event_rows[4]).await,
         "applied"
     );
     let notices_after_pause: i64 = sqlx::query_scalar(
@@ -1746,11 +1864,11 @@ async fn repeated_past_due_keeps_grace_and_canceled_notice_is_transition_only() 
         "paused is not a cancellation notice"
     );
     assert_eq!(
-        process_until_terminal(&pool, event_rows[3]).await,
+        process_until_terminal(&pool, event_rows[5]).await,
         "applied"
     );
     assert_eq!(
-        process_until_terminal(&pool, event_rows[4]).await,
+        process_until_terminal(&pool, event_rows[6]).await,
         "applied"
     );
     let mut tenant_work = db::UnitOfWork::begin_for_tenant(&pool, tenant)
@@ -2373,7 +2491,7 @@ async fn billing_reminder_retries_only_undelivered_recipients_and_stops_after_re
     // Keep both owners deliverable so the recovery guard is exercised with a
     // reminder that would otherwise send to them.
     let recovery_started = started + chrono::Duration::days(2);
-    let control_kind = "past_due_day_3";
+    let control_kind = "past_due_day_6";
     let mut tenant_work = db::UnitOfWork::begin_for_tenant(&pool, tenant)
         .await
         .unwrap();
@@ -2418,8 +2536,9 @@ async fn billing_reminder_retries_only_undelivered_recipients_and_stops_after_re
     let mut tenant_work = db::UnitOfWork::begin_for_tenant(&pool, tenant)
         .await
         .unwrap();
+    let recovered_period = recovery_started + chrono::Duration::minutes(1);
     sqlx::query("INSERT INTO billing_emails (tenant_id,kind,period_started_at,available_at) VALUES ($1,'past_due_day_6',$2,now())")
-        .bind(tenant).bind(recovery_started).execute(tenant_work.conn()).await.unwrap();
+        .bind(tenant).bind(recovered_period).execute(tenant_work.conn()).await.unwrap();
     tenant_work.commit().await.unwrap();
     assert!(
         billing::infrastructure::events::deliver_one_reminder_for_tenant(

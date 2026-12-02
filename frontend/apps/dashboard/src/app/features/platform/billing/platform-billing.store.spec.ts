@@ -254,6 +254,31 @@ describe('PlatformBillingStore', () => {
       expect(store.nextIssueCursor()).toBeNull();
     });
 
+    it('clears the cursor while refreshing so load-more cannot request a skipped page', async () => {
+      const refresh = new Subject<{
+        data: { items: (typeof MOCK_ISSUE)[]; next_cursor: string | null };
+      }>();
+      const { getIssues } = setupApiMocks();
+      getIssues
+        .mockReturnValueOnce(of({ data: { items: [MOCK_ISSUE], next_cursor: 'cursor-old' } }))
+        .mockReturnValueOnce(refresh);
+      const store = TestBed.inject(PlatformBillingStore);
+      await vi.waitFor(() => expect(store.nextIssueCursor()).toBe('cursor-old'));
+
+      store.loadIssues();
+      expect(store.issuesLoading()).toBe(true);
+      expect(store.nextIssueCursor()).toBeNull();
+      store.loadMoreIssues();
+      expect(getIssues).toHaveBeenCalledTimes(2);
+
+      refresh.next({
+        data: { items: [{ ...MOCK_ISSUE, id: 'fresh' }], next_cursor: 'cursor-new' },
+      });
+      refresh.complete();
+      await vi.waitFor(() => expect(store.nextIssueCursor()).toBe('cursor-new'));
+      expect(store.issues().map((issue) => issue.id)).toEqual(['fresh']);
+    });
+
     it('loads provider issues on initialization', async () => {
       const { getIssues } = setupApiMocks();
       const store = TestBed.inject(PlatformBillingStore);

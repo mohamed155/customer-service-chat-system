@@ -23,6 +23,7 @@ use crate::domain::webhook::{normalize, verify_signature};
     responses(
         (status = 200, description = "Event stored or already received."),
         (status = 400, description = "Webhook rejected.", body = kernel::ErrorEnvelope),
+        (status = 413, description = "Request body exceeds the configured 256 KiB limit; Axum's Bytes extractor returns its body-limit rejection response."),
         (status = 500, description = "Webhook storage failed.", body = kernel::ErrorEnvelope),
     ),
 )]
@@ -64,8 +65,8 @@ pub async fn receive(
         "INSERT INTO billing_provider_events
          (paddle_event_id, event_type, occurred_at, paddle_subscription_id, paddle_transaction_id,
           paddle_customer_id, price_ids, subscription_status, currency_code, total_amount_cents,
-          tax_amount_cents, period_starts_at, period_ends_at, state)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
+          tax_amount_cents, period_starts_at, period_ends_at, state, applied_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,CASE WHEN $14='ignored' THEN now() ELSE NULL END)
          ON CONFLICT (paddle_event_id) DO NOTHING",
     )
     .bind(&event.event_id)

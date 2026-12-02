@@ -21,8 +21,8 @@ groups:
         annotations:
           summary: "Paddle billing events need review"
           description: >
-            The platform billing issue list contains unmatched, conflicting, or unknown-price
-            events. Review the provider event and price mapping before retrying it.
+            The platform billing issue list contains failed, unmatched, conflicting, or
+            unknown-price events. Review the provider event and price mapping before retrying it.
           runbook_url: "https://github.com/mohamed155/customer-service-chat-system/blob/master/docs/runbooks/paddle-billing.md"
   - name: ai_usage_pricing
     rules:

@@ -5368,6 +5368,13 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDetails'];
         };
       };
+      /** @description Request body exceeds the configured 256 KiB limit; Axum's Bytes extractor returns its body-limit rejection response. */
+      413: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
       /** @description Webhook storage failed. */
       500: {
         headers: {
@@ -6417,6 +6424,16 @@ export interface operations {
         };
         content?: never;
       };
+      /** @description Unauthenticated */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorEnvelope'];
+          'application/problem+json': components['schemas']['ProblemDetails'];
+        };
+      };
       /** @description Forbidden */
       403: {
         headers: {
@@ -6468,6 +6485,16 @@ export interface operations {
         };
         content: {
           'application/json': components['schemas']['ProviderIssueList'];
+        };
+      };
+      /** @description Unauthenticated */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorEnvelope'];
+          'application/problem+json': components['schemas']['ProblemDetails'];
         };
       };
       /** @description Forbidden */
@@ -6672,6 +6699,16 @@ export interface operations {
         };
         content: {
           'application/json': components['schemas']['PlanDto'];
+        };
+      };
+      /** @description Unauthenticated */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorEnvelope'];
+          'application/problem+json': components['schemas']['ProblemDetails'];
         };
       };
       /** @description Forbidden */

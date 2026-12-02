@@ -189,12 +189,17 @@ fn provider_identifier(value: Option<&str>, max: usize) -> Result<String, Webhoo
 fn amount(value: Option<&serde_json::Value>) -> Result<Option<i64>, WebhookError> {
     match value {
         None => Ok(None),
-        Some(serde_json::Value::String(value)) => value
-            .parse::<i64>()
-            .map(Some)
-            .map_err(|_| WebhookError::Invalid),
+        Some(serde_json::Value::String(value)) => {
+            let amount = value.parse::<i64>().map_err(|_| WebhookError::Invalid)?;
+            (amount >= 0)
+                .then_some(Some(amount))
+                .ok_or(WebhookError::Invalid)
+        }
         Some(serde_json::Value::Number(value)) => {
-            value.as_i64().map(Some).ok_or(WebhookError::Invalid)
+            let amount = value.as_i64().ok_or(WebhookError::Invalid)?;
+            (amount >= 0)
+                .then_some(Some(amount))
+                .ok_or(WebhookError::Invalid)
         }
         Some(_) => Err(WebhookError::Invalid),
     }
@@ -279,6 +284,21 @@ mod tests {
         let event = normalize(credited).unwrap();
         assert_eq!(event.total_amount_cents, Some(0));
         assert_eq!(event.tax_amount_cents, Some(0));
+    }
+
+    #[test]
+    fn rejects_negative_amounts_but_accepts_zero_and_positive_values() {
+        for value in [serde_json::json!("-1"), serde_json::json!(-1)] {
+            assert!(amount(Some(&value)).is_err());
+        }
+        for value in [
+            serde_json::json!("0"),
+            serde_json::json!(0),
+            serde_json::json!("12"),
+            serde_json::json!(12),
+        ] {
+            assert!(amount(Some(&value)).unwrap().is_some());
+        }
     }
 
     #[test]

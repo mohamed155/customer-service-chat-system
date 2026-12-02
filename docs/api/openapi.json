@@ -8193,6 +8193,9 @@
             },
             "description": "Webhook rejected."
           },
+          "413": {
+            "description": "Request body exceeds the configured 256 KiB limit; Axum's Bytes extractor returns its body-limit rejection response."
+          },
           "500": {
             "content": {
               "application/json": {
@@ -9791,6 +9794,22 @@
           "202": {
             "description": "Event returned to the queue"
           },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                },
+                "x-deprecated": true
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Unauthenticated"
+          },
           "403": {
             "content": {
               "application/json": {
@@ -9889,6 +9908,22 @@
               }
             },
             "description": "Unresolved Paddle events"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                },
+                "x-deprecated": true
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Unauthenticated"
           },
           "403": {
             "content": {
@@ -10109,6 +10144,22 @@
               }
             },
             "description": "Price linked"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                },
+                "x-deprecated": true
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Unauthenticated"
           },
           "403": {
             "content": {

@@ -186,7 +186,7 @@ export const PlatformBillingStore = signalStore(
       pipe(
         tap(() => {
           issuesGeneration += 1;
-          patchState(store, { issuesError: null, issuesLoading: true });
+          patchState(store, { issuesError: null, issuesLoading: true, nextIssueCursor: null });
         }),
         switchMap(() =>
           api.getIssues().pipe(
