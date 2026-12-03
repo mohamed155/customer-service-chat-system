@@ -4,6 +4,7 @@ ALTER TABLE tenant_subscriptions
   ADD COLUMN pending_plan_requested_at timestamptz,
   ADD COLUMN pending_plan_effective_at timestamptz,
   ADD COLUMN pending_plan_confirmed_at timestamptz,
+  ADD COLUMN pending_plan_undo_requested_at timestamptz,
   ADD COLUMN cancel_scheduled_at timestamptz,
   ADD COLUMN cancel_requested_at timestamptz,
   ADD COLUMN cancel_requested_effective_at timestamptz,
@@ -62,7 +63,8 @@ BEGIN
            pending_plan_id=NULL,
            pending_plan_requested_at=NULL,
            pending_plan_effective_at=NULL,
-           pending_plan_confirmed_at=NULL
+           pending_plan_confirmed_at=NULL,
+           pending_plan_undo_requested_at=NULL
      WHERE tenant_id=v_row.tenant_id AND id=v_row.id;
 
     INSERT INTO audit_logs(actor_user_id,action,resource_type,resource_id,tenant_id,details)

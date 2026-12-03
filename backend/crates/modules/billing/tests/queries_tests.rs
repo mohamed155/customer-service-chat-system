@@ -92,7 +92,7 @@ async fn tenant_lifecycle_hides_expired_unconfirmed_but_keeps_confirmed_downgrad
         "INSERT INTO tenant_subscriptions \
          (tenant_id,plan_id,status,pending_plan_id,pending_plan_requested_at, \
           pending_plan_effective_at,pending_plan_confirmed_at) \
-         VALUES ($1,$2,'active',$3,now()-interval '26 hours',now()-interval '25 hours',NULL), \
+         VALUES ($1,$2,'active',$3,now()-interval '6 minutes',now()-interval '5 minutes',NULL), \
                 ($4,$2,'active',$3,now()-interval '2 hours',now()-interval '1 hour',now()-interval '30 minutes')",
     )
     .bind(tenant_id)

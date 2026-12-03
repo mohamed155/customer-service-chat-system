@@ -113,14 +113,17 @@ Audit actions: `billing_plan.created`, `billing_plan.status_changed`,
 
 Checkout actions are limited to 10 Paddle calls per tenant per 60 seconds. Expired open checkouts
 are marked `expired` on the next checkout request for that tenant. A reused transaction that Paddle
-reports missing or canceled is retired and replaced immediately; a completed transaction returns
-`409` and stays for the webhook to reconcile. Open intents without a Paddle transaction are
+reports missing or canceled is retired and replaced immediately; a paid or completed transaction
+returns `409` and stays for the webhook to reconcile. Replacement rechecks for a live Paddle
+subscription under the tenant advisory lock before retiring the old checkout. Open intents without a Paddle transaction are
 abandoned after two minutes; provider failures and invalid checkout links expire their intents
 immediately so the tenant can retry. Pending downgrade confirmations are applied by
 the billing event worker's periodic database sweep at the recorded effective date; unconfirmed
 intents are dropped 24 hours after their effective date. Expired unconfirmed intents stay available
-for late webhook matching, but are hidden from pending-change views and do not prevent a new plan
-change. Provider-issued checkout and payment-method links are returned only when their origin matches
+for late webhook matching, but are hidden from the overview and plans pending-change views and do not
+prevent a new plan change. Pending downgrade undo uses a separate two-minute reservation marker; a
+failed provider call clears only that marker, preserving the downgrade intent and its confirmation.
+Provider-issued checkout and payment-method links are returned only when their origin matches
 the configured checkout origin. Invoice PDF links use Paddle's separate PDF host and are not covered
 by that checkout-origin check.
 

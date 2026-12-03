@@ -47,7 +47,6 @@ type TenantPaddleSubscriptionRow = (
     Option<DateTime<Utc>>,
     Option<DateTime<Utc>>,
     Option<DateTime<Utc>>,
-    Option<DateTime<Utc>>,
 );
 
 async fn limit_paddle_action(limiter: &dyn RateLimiter, tenant_id: Uuid) -> Result<(), Response> {
@@ -177,6 +176,7 @@ async fn expire_checkout_intent(
 
 enum RetireCheckoutError {
     LostReservation,
+    LiveSubscription,
     Database(sqlx::Error),
 }
 
@@ -195,6 +195,20 @@ async fn retire_checkout_and_create_intent(
     expires_at: DateTime<Utc>,
 ) -> Result<Uuid, RetireCheckoutError> {
     let mut work = db::UnitOfWork::begin_for_tenant(pool, tenant_id).await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+        .bind(tenant_id.to_string())
+        .execute(work.conn())
+        .await?;
+    let live: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM tenant_subscriptions WHERE tenant_id=$1 AND source='paddle' AND paddle_status IS DISTINCT FROM 'canceled')",
+    )
+    .bind(tenant_id)
+    .fetch_one(work.conn())
+    .await?;
+    if live {
+        work.commit().await?;
+        return Err(RetireCheckoutError::LiveSubscription);
+    }
     let retired = sqlx::query("UPDATE billing_checkouts SET status='expired' WHERE tenant_id=$1 AND id=$2 AND status='open'")
         .bind(tenant_id).bind(old_checkout_id).execute(work.conn()).await?;
     if retired.rows_affected() != 1 {
@@ -229,6 +243,9 @@ async fn retire_checkout_and_create_intent(
 
 fn replacement_checkout_error(error: RetireCheckoutError) -> Response {
     match error {
+        RetireCheckoutError::LiveSubscription => {
+            ApiError::conflict("A live Paddle subscription already exists").into_response()
+        }
         RetireCheckoutError::LostReservation => {
             ApiError::conflict("A checkout for this plan is already being created").into_response()
         }
@@ -1244,10 +1261,35 @@ pub async fn change_plan(
     {
         return ApiError::internal_error_from("Plan change request failed", &error).into_response();
     }
+    let locked_next_billed_at: Option<DateTime<Utc>> = match sqlx::query_scalar(
+        "SELECT next_billed_at FROM tenant_subscriptions WHERE tenant_id=$1 AND id=$2 FOR UPDATE",
+    )
+    .bind(ctx.tenant_id)
+    .bind(context.subscription_id)
+    .fetch_optional(work.conn())
+    .await
+    {
+        Ok(Some(next_billed_at)) => next_billed_at,
+        Ok(None) => {
+            return ApiError::conflict("The subscription changed; reload billing and try again")
+                .into_response()
+        }
+        Err(error) => {
+            return ApiError::internal_error_from("Plan change request failed", &error)
+                .into_response()
+        }
+    };
+    if matches!(preview.change_kind, model::PlanChangeKind::Downgrade)
+        && locked_next_billed_at != Some(effective_at)
+    {
+        return ApiError::conflict("The subscription changed; reload billing and try again")
+            .into_response();
+    }
     let saved: Result<Option<DateTime<Utc>>, sqlx::Error> = sqlx::query_scalar(
         "UPDATE tenant_subscriptions SET pending_plan_id=$3,pending_plan_requested_at=clock_timestamp(),
-         pending_plan_effective_at=$4,pending_plan_confirmed_at=NULL
+         pending_plan_effective_at=$4,pending_plan_confirmed_at=NULL,pending_plan_undo_requested_at=NULL
          WHERE tenant_id=$1 AND id=$2 AND plan_id=$5
+           AND ($6::boolean=false OR next_billed_at IS NOT DISTINCT FROM $4)
            AND (pending_plan_id IS NULL OR (pending_plan_effective_at <= clock_timestamp()
                 AND pending_plan_requested_at < clock_timestamp()-interval '2 minutes'))
            AND paddle_status IN ('active','trialing')
@@ -1259,6 +1301,7 @@ pub async fn change_plan(
     .bind(request.plan_id)
     .bind(effective_at)
     .bind(context.plan_id)
+    .bind(matches!(preview.change_kind, model::PlanChangeKind::Downgrade))
     .fetch_optional(work.conn())
     .await;
     let intent_token = match saved {
@@ -1372,34 +1415,18 @@ async fn clear_pending_plan(
     }
 }
 
-struct PendingPlanUndoRestore {
-    undo_token: DateTime<Utc>,
-    pending_plan_id: Uuid,
-    requested_at: Option<DateTime<Utc>>,
-    effective_at: DateTime<Utc>,
-    confirmed_at: Option<DateTime<Utc>>,
-}
-
-async fn restore_pending_plan_after_undo(
+async fn clear_pending_plan_undo_marker(
     pool: &PgPool,
     tenant_id: Uuid,
     subscription_id: Uuid,
-    restore: PendingPlanUndoRestore,
+    token: DateTime<Utc>,
 ) {
-    let PendingPlanUndoRestore {
-        undo_token,
-        pending_plan_id,
-        requested_at,
-        effective_at,
-        confirmed_at,
-    } = restore;
     if let Ok(mut work) = db::UnitOfWork::begin_for_tenant(pool, tenant_id).await {
-        if let Err(error) = sqlx::query("UPDATE tenant_subscriptions SET pending_plan_id=$4,pending_plan_requested_at=$5,pending_plan_effective_at=$6,pending_plan_confirmed_at=$7 WHERE tenant_id=$1 AND id=$2 AND pending_plan_requested_at=$3")
-            .bind(tenant_id).bind(subscription_id).bind(undo_token).bind(pending_plan_id)
-            .bind(requested_at).bind(effective_at).bind(confirmed_at).execute(work.conn()).await {
-            tracing::warn!(error=%error, "failed to restore pending plan after rejected undo");
+        if let Err(error) = sqlx::query("UPDATE tenant_subscriptions SET pending_plan_undo_requested_at=NULL WHERE tenant_id=$1 AND id=$2 AND pending_plan_undo_requested_at=$3")
+            .bind(tenant_id).bind(subscription_id).bind(token).execute(work.conn()).await {
+            tracing::warn!(error=%error, "failed to clear pending plan undo reservation");
         } else if let Err(error) = work.commit().await {
-            tracing::warn!(error=%error, "failed to commit pending plan restoration after rejected undo");
+            tracing::warn!(error=%error, "failed to commit pending plan undo cleanup");
         }
     }
 }
@@ -1415,7 +1442,6 @@ struct PaddleSubscriptionContext {
     pending_plan_id: Option<Uuid>,
     pending_requested_at: Option<DateTime<Utc>>,
     pending_effective_at: Option<DateTime<Utc>>,
-    pending_confirmed_at: Option<DateTime<Utc>>,
     cancel_scheduled_at: Option<DateTime<Utc>>,
     cancel_requested_at: Option<DateTime<Utc>>,
 }
@@ -1515,7 +1541,7 @@ async fn paddle_subscription_context(
         })?;
     let row: Option<TenantPaddleSubscriptionRow> = sqlx::query_as(
         "SELECT s.id,s.paddle_subscription_id,s.paddle_status,s.plan_id,p.provider_price_id, \
-                s.next_billed_at,s.pending_plan_id,s.pending_plan_requested_at,s.pending_plan_effective_at,s.pending_plan_confirmed_at,s.cancel_scheduled_at,s.cancel_requested_at \
+                s.next_billed_at,s.pending_plan_id,s.pending_plan_requested_at,s.pending_plan_effective_at,s.cancel_scheduled_at,s.cancel_requested_at \
          FROM tenant_subscriptions s JOIN billing_plans p ON p.id=s.plan_id \
          WHERE s.tenant_id=$1 AND s.source='paddle' AND s.paddle_subscription_id IS NOT NULL",
     )
@@ -1533,7 +1559,6 @@ async fn paddle_subscription_context(
         pending_plan_id,
         pending_requested_at,
         pending_effective_at,
-        pending_confirmed_at,
         cancel_scheduled_at,
         cancel_requested_at,
     )) = row
@@ -1555,7 +1580,6 @@ async fn paddle_subscription_context(
         pending_plan_id,
         pending_requested_at,
         pending_effective_at,
-        pending_confirmed_at,
         cancel_scheduled_at,
         cancel_requested_at,
     })
@@ -1621,12 +1645,10 @@ pub async fn undo_pending_change(
         }
     };
     let undo_token: DateTime<Utc> = match sqlx::query_scalar(
-        "UPDATE tenant_subscriptions SET pending_plan_id=$3,pending_plan_requested_at=clock_timestamp(),pending_plan_effective_at=$4,pending_plan_confirmed_at=NULL WHERE tenant_id=$1 AND id=$2 AND pending_plan_id=$5 AND pending_plan_id IS DISTINCT FROM plan_id AND pending_plan_requested_at=$6 RETURNING pending_plan_requested_at",
+        "UPDATE tenant_subscriptions SET pending_plan_undo_requested_at=clock_timestamp() WHERE tenant_id=$1 AND id=$2 AND pending_plan_id=$3 AND pending_plan_requested_at=$4 AND pending_plan_id IS DISTINCT FROM plan_id AND pending_plan_effective_at > clock_timestamp() AND (pending_plan_undo_requested_at IS NULL OR pending_plan_undo_requested_at < clock_timestamp()-interval '2 minutes') RETURNING pending_plan_undo_requested_at",
     )
     .bind(ctx.tenant_id)
     .bind(context.id)
-    .bind(context.plan_id)
-    .bind(effective_at)
     .bind(pending_plan_id)
     .bind(context.pending_requested_at)
     .fetch_optional(work.conn())
@@ -1663,7 +1685,7 @@ pub async fn undo_pending_change(
                         .into_response()
                 }
             };
-            if let Err(error) = sqlx::query("UPDATE tenant_subscriptions SET pending_plan_id=NULL,pending_plan_requested_at=NULL,pending_plan_effective_at=NULL,pending_plan_confirmed_at=NULL WHERE tenant_id=$1 AND id=$2 AND pending_plan_requested_at=$3").bind(ctx.tenant_id).bind(context.id).bind(undo_token).execute(work.conn()).await {
+            if let Err(error) = sqlx::query("UPDATE tenant_subscriptions SET pending_plan_id=NULL,pending_plan_requested_at=NULL,pending_plan_effective_at=NULL,pending_plan_confirmed_at=NULL,pending_plan_undo_requested_at=NULL WHERE tenant_id=$1 AND id=$2 AND pending_plan_undo_requested_at=$3").bind(ctx.tenant_id).bind(context.id).bind(undo_token).execute(work.conn()).await {
                 return ApiError::internal_error_from("Plan change undo failed", &error).into_response();
             }
             if let Err(error) = record_action(
@@ -1694,19 +1716,7 @@ pub async fn undo_pending_change(
                 .into_response()
         }
         Ok(_) => {
-            restore_pending_plan_after_undo(
-                &pool,
-                ctx.tenant_id,
-                context.id,
-                PendingPlanUndoRestore {
-                    undo_token,
-                    pending_plan_id,
-                    requested_at: context.pending_requested_at,
-                    effective_at,
-                    confirmed_at: context.pending_confirmed_at,
-                },
-            )
-            .await;
+            clear_pending_plan_undo_marker(&pool, ctx.tenant_id, context.id, undo_token).await;
             ApiError::service_unavailable(
                 "Paddle did not confirm the restored subscription plan",
                 Duration::from_secs(30),
@@ -1714,17 +1724,7 @@ pub async fn undo_pending_change(
             .into_response()
         }
         Err(error) => {
-            if matches!(error, ProviderError::HttpStatus(400..=499)) {
-                let mut work = match db::UnitOfWork::begin_for_tenant(&pool, ctx.tenant_id).await {
-                    Ok(work) => work,
-                    Err(_) => return provider_unavailable(error),
-                };
-                if let Err(db_error) = sqlx::query("UPDATE tenant_subscriptions SET pending_plan_id=$3,pending_plan_requested_at=$4,pending_plan_effective_at=$5,pending_plan_confirmed_at=$6 WHERE tenant_id=$1 AND id=$2 AND pending_plan_requested_at=$7").bind(ctx.tenant_id).bind(context.id).bind(pending_plan_id).bind(context.pending_requested_at).bind(effective_at).bind(context.pending_confirmed_at).bind(undo_token).execute(work.conn()).await {
-                    tracing::warn!(error=%db_error, "failed to restore pending plan after provider rejection");
-                } else if let Err(db_error) = work.commit().await {
-                    tracing::warn!(error=%db_error, "failed to commit pending plan restoration");
-                }
-            }
+            clear_pending_plan_undo_marker(&pool, ctx.tenant_id, context.id, undo_token).await;
             provider_unavailable(error)
         }
     }

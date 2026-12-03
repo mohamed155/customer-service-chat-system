@@ -27,6 +27,18 @@ the work is merged.
 - [x] T030 Checkout and open-checkout reuse, with origin check and rate limits
 - [x] T031 Upgrade preview and change, pending downgrade and undo, pending-plan switch
 - [x] T032 Cancel, undo and payment-method link
+
+### MOH-140 PR #166 review follow-ups
+
+- [x] F1 Keep pending downgrade intent separate from the undo reservation; clear only the reservation
+      after failed Paddle outcomes, and clear both on confirmed undo.
+- [x] F2 Recheck live Paddle subscription state under the tenant advisory lock before replacing a
+      canceled or missing checkout.
+- [x] F3 Lock and revalidate the subscription renewal date when reserving a plan change.
+- [x] F5 Synchronize provider race tests with received-request signals and database lock barriers.
+- [x] F6 Document paid/completed checkout conflicts and immediate duplicate-subscription cancellation.
+- [x] F7 Hide overdue unconfirmed intents from overview and plans while retaining confirmed intents.
+- [x] F8 Keep billing README, runbook and spec tasks aligned with lifecycle behavior.
 - [x] T033 Invoice list and download link
 - [ ] T034 Tenant billing UI with every state, permission handling and mock API
 - [ ] T035 Checkout origin: page, proxy block, policy, deployment docs and tests

@@ -461,6 +461,8 @@ struct SubscriptionBefore {
     pending_plan_requested_at: Option<DateTime<Utc>>,
     pending_plan_effective_at: Option<DateTime<Utc>>,
     pending_plan_confirmed_at: Option<DateTime<Utc>>,
+    #[sqlx(rename = "pending_plan_undo_requested_at")]
+    _pending_plan_undo_requested_at: Option<DateTime<Utc>>,
     cancel_requested_at: Option<DateTime<Utc>>,
     cancel_undo_requested_at: Option<DateTime<Utc>>,
 }
@@ -650,7 +652,7 @@ async fn apply_for_tenant(
         .await?;
     let before: Option<SubscriptionBefore> = sqlx::query_as(
         "SELECT plan_id,status,source,paddle_subscription_id,paddle_status,provider_occurred_at,provider_event_id,past_due_since,
-                pending_plan_id,pending_plan_requested_at,pending_plan_effective_at,pending_plan_confirmed_at,
+                pending_plan_id,pending_plan_requested_at,pending_plan_effective_at,pending_plan_confirmed_at,pending_plan_undo_requested_at,
                 cancel_requested_at,cancel_undo_requested_at
            FROM tenant_subscriptions WHERE tenant_id=$1 FOR UPDATE",
     )
@@ -1007,6 +1009,13 @@ fn is_supported_event_type(event_type: &str) -> bool {
 mod tests {
     use super::*;
     use chrono::SubsecRound;
+
+    type PendingUndoEventState = (
+        Uuid,
+        Option<Uuid>,
+        Option<DateTime<Utc>>,
+        Option<DateTime<Utc>>,
+    );
 
     async fn required_test_pool() -> Option<PgPool> {
         if std::env::var("REQUIRE_DB_TESTS").as_deref() == Ok("1") {
@@ -1419,9 +1428,10 @@ mod tests {
         sqlx::query(
             "INSERT INTO tenant_subscriptions \
              (tenant_id,plan_id,status,source,paddle_subscription_id,paddle_status,provider_occurred_at, \
-              provider_event_id,pending_plan_id,pending_plan_requested_at,pending_plan_effective_at) \
+              provider_event_id,pending_plan_id,pending_plan_requested_at,pending_plan_effective_at, \
+              pending_plan_undo_requested_at) \
              VALUES ($1,$2,'active','paddle',$3,'active',now()-interval '1 day',$4,$5, \
-                     now()-interval '10 minutes',now()+interval '1 hour')",
+                     now()-interval '10 minutes',now()+interval '1 hour',now())",
         )
         .bind(tenant_id)
         .bind(current_plan)
@@ -1454,14 +1464,20 @@ mod tests {
                 .unwrap(),
             "applied"
         );
-        let after_current: (Uuid, Option<Uuid>) = sqlx::query_as(
-            "SELECT plan_id,pending_plan_id FROM tenant_subscriptions WHERE tenant_id=$1",
+        let after_current: PendingUndoEventState = sqlx::query_as(
+            "SELECT plan_id,pending_plan_id,pending_plan_effective_at,pending_plan_undo_requested_at FROM tenant_subscriptions WHERE tenant_id=$1",
         )
         .bind(tenant_id)
         .fetch_one(&seed)
         .await
         .unwrap();
-        assert_eq!(after_current, (current_plan, Some(pending_plan)));
+        assert_eq!(after_current.0, current_plan);
+        assert_eq!(after_current.1, Some(pending_plan));
+        assert!(after_current.2.is_some_and(|at| at > Utc::now()));
+        assert!(
+            after_current.3.is_some(),
+            "event processing leaves the in-flight undo marker alone"
+        );
 
         let pending_event_id = format!("evt_pending_confirm_{suffix}");
         let pending_event_row: Uuid = sqlx::query_scalar(
@@ -1509,6 +1525,17 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(applied, (pending_plan, None));
+        let undo_marker: Option<DateTime<Utc>> = sqlx::query_scalar(
+            "SELECT pending_plan_undo_requested_at FROM tenant_subscriptions WHERE tenant_id=$1",
+        )
+        .bind(tenant_id)
+        .fetch_one(&seed)
+        .await
+        .unwrap();
+        assert!(
+            undo_marker.is_none(),
+            "sweep clears a stale undo marker with the intent"
+        );
     }
 
     #[tokio::test]

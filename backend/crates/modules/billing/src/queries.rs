@@ -29,6 +29,7 @@ type TenantLifecycleRow = (
     Option<DateTime<Utc>>,
     Option<DateTime<Utc>>,
     bool,
+    Option<DateTime<Utc>>,
 );
 
 pub async fn tenant_lifecycle(pool: &PgPool, tenant_id: Uuid) -> sqlx::Result<TenantLifecycle> {
@@ -36,7 +37,8 @@ pub async fn tenant_lifecycle(pool: &PgPool, tenant_id: Uuid) -> sqlx::Result<Te
     let row: sqlx::Result<Option<TenantLifecycleRow>> = sqlx::query_as(
         "SELECT s.next_billed_at,s.cancel_scheduled_at,s.pending_plan_id,p.name, \
                 s.pending_plan_effective_at,s.pending_plan_confirmed_at, \
-                EXISTS(SELECT 1 FROM billing_plans purchasable WHERE purchasable.status='active' AND purchasable.provider_price_id IS NOT NULL) \
+                EXISTS(SELECT 1 FROM billing_plans purchasable WHERE purchasable.status='active' AND purchasable.provider_price_id IS NOT NULL), \
+                s.pending_plan_undo_requested_at \
          FROM tenant_subscriptions s LEFT JOIN billing_plans p ON p.id=s.pending_plan_id \
          WHERE s.tenant_id=$1",
     )
@@ -51,17 +53,16 @@ pub async fn tenant_lifecycle(pool: &PgPool, tenant_id: Uuid) -> sqlx::Result<Te
             )
             .fetch_one(work.conn())
             .await?;
-            (None, None, None, None, None, None, purchasable)
+            (None, None, None, None, None, None, purchasable, None)
         }
         Err(error) => return Err(error),
     };
     work.commit().await?;
+    let _undo_reservation = row.7; // Exposed in the row shape but intentionally ignored by lifecycle reads.
     let now = Utc::now();
     let pending_change = match (row.2, row.3, row.4) {
         (Some(plan_id), Some(plan_name), Some(effective_at))
-            if effective_at > now
-                || row.5.is_some()
-                || effective_at >= now - chrono::Duration::hours(24) =>
+            if effective_at > now || row.5.is_some() =>
         {
             Some(model::PendingPlanDto {
                 plan_id,
