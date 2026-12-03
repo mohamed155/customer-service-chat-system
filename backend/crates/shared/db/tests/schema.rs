@@ -155,6 +155,8 @@ async fn run_migrations_succeeds() {
         (111, "validate billing workers"),
         (112, "paddle billing safety indexes"),
         (113, "validate paddle status"),
+        (114, "paddle tenant lifecycle"),
+        (115, "validate paddle tenant lifecycle"),
     ];
     assert_eq!(
         rows.len(),
@@ -210,6 +212,39 @@ async fn paddle_retention_index_and_status_invariant_are_installed() {
     .unwrap();
     assert!(checkout_status_check.contains("expired"));
     assert!(checkout_status_check.contains("detached"));
+
+    for constraint in [
+        "tenant_subscriptions_cancel_request_state_check",
+        "billing_provider_events_scheduled_change_check",
+    ] {
+        let validated: bool =
+            sqlx::query_scalar("SELECT convalidated FROM pg_constraint WHERE conname=$1")
+                .bind(constraint)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert!(
+            validated,
+            "{constraint} must be validated by migration 0115"
+        );
+    }
+    for (table, column) in [
+        ("tenant_subscriptions", "cancel_requested_at"),
+        ("tenant_subscriptions", "cancel_requested_effective_at"),
+        ("billing_provider_events", "scheduled_change_known"),
+        ("billing_provider_events", "scheduled_cancel_at"),
+    ] {
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM information_schema.columns \
+             WHERE table_schema='public' AND table_name=$1 AND column_name=$2)",
+        )
+        .bind(table)
+        .bind(column)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(exists, "{table}.{column} must be installed");
+    }
 }
 
 #[tokio::test]

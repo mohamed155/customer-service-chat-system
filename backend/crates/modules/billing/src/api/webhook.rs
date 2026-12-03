@@ -65,8 +65,9 @@ pub async fn receive(
         "INSERT INTO billing_provider_events
          (paddle_event_id, event_type, occurred_at, paddle_subscription_id, paddle_transaction_id,
           paddle_customer_id, price_ids, subscription_status, currency_code, total_amount_cents,
-          tax_amount_cents, period_starts_at, period_ends_at, state, applied_at)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,CASE WHEN $14='ignored' THEN now() ELSE NULL END)
+          tax_amount_cents, period_starts_at, period_ends_at, scheduled_change_known,
+          scheduled_cancel_at, state, applied_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,CASE WHEN $16='ignored' THEN now() ELSE NULL END)
          ON CONFLICT (paddle_event_id) DO NOTHING",
     )
     .bind(&event.event_id)
@@ -82,6 +83,8 @@ pub async fn receive(
     .bind(event.tax_amount_cents)
     .bind(event.period_starts_at)
     .bind(event.period_ends_at)
+    .bind(event.scheduled_cancel_at.is_some())
+    .bind(event.scheduled_cancel_at.flatten())
     .bind(state)
     .execute(&pool)
     .await;

@@ -223,6 +223,54 @@ async fn canceled_subscription_pauses_regardless_of_usage() {
 
 #[tokio::test]
 #[serial]
+async fn scheduled_cancellation_pauses_ai_at_its_effective_time() {
+    let Some(pool) = get_pool().await else { return };
+    setup(&pool).await;
+    let tenant_id = seed_tenant(&pool).await;
+    let plan_id = create_plan(&pool, "Cancel at renewal", Some(10_000), Some(100)).await;
+    subscribe(&pool, tenant_id, plan_id, "active").await;
+    sqlx::query(
+        "UPDATE tenant_subscriptions SET cancel_scheduled_at=now()-interval '1 second' WHERE tenant_id=$1",
+    )
+    .bind(tenant_id)
+    .execute(&db::testing::seed_pool())
+    .await
+    .unwrap();
+
+    let decision = billing::enforcement::check(&pool, tenant_id).await.unwrap();
+    assert!(!decision.allowed);
+    assert_eq!(
+        decision.reason,
+        Some(billing::enforcement::PauseReason::SubscriptionStatus)
+    );
+}
+
+#[tokio::test]
+#[serial]
+async fn unconfirmed_cancellation_intent_does_not_pause_ai() {
+    let Some(pool) = get_pool().await else { return };
+    setup(&pool).await;
+    let tenant_id = seed_tenant(&pool).await;
+    let plan_id = create_plan(&pool, "Unconfirmed cancel", Some(10_000), Some(100)).await;
+    subscribe(&pool, tenant_id, plan_id, "active").await;
+    sqlx::query(
+        "UPDATE tenant_subscriptions \
+         SET cancel_requested_at=now()-interval '2 minutes', \
+             cancel_requested_effective_at=now()-interval '1 minute',cancel_scheduled_at=NULL \
+         WHERE tenant_id=$1",
+    )
+    .bind(tenant_id)
+    .execute(&db::testing::seed_pool())
+    .await
+    .unwrap();
+
+    let decision = billing::enforcement::check(&pool, tenant_id).await.unwrap();
+    assert!(decision.allowed);
+    assert_eq!(decision.reason, None);
+}
+
+#[tokio::test]
+#[serial]
 async fn no_subscription_falls_back_to_free_plan() {
     let Some(pool) = get_pool().await else { return };
     setup(&pool).await;

@@ -24,10 +24,10 @@ the work is merged.
 
 ## Phase 3: Purchase, changes and invoices (US3, US4)
 
-- [ ] T030 Checkout and open-checkout reuse, with origin check and rate limits
-- [ ] T031 Upgrade preview and change, pending downgrade and undo, pending-plan switch
-- [ ] T032 Cancel, undo and payment-method link
-- [ ] T033 Invoice list and download link
+- [x] T030 Checkout and open-checkout reuse, with origin check and rate limits
+- [x] T031 Upgrade preview and change, pending downgrade and undo, pending-plan switch
+- [x] T032 Cancel, undo and payment-method link
+- [x] T033 Invoice list and download link
 - [ ] T034 Tenant billing UI with every state, permission handling and mock API
 - [ ] T035 Checkout origin: page, proxy block, policy, deployment docs and tests
 - [ ] T036 End-to-end tests
