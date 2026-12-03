@@ -41,7 +41,7 @@ Owns the platform plan catalog, tenant subscriptions, Paddle checkout bindings, 
 | Item | Purpose |
 | -- | -- |
 | `billing::enforcement::check` | Apply the tenant billing gate before an AI reply. |
-| `billing::application::PaddleProvider` | Read prices/subscriptions; create checkouts, preview/change subscriptions and issue billing links. |
+| `billing::application::PaddleProvider` | Read prices/subscriptions; create checkouts; preview and change subscriptions; cancel immediately or schedule/undo a scheduled cancellation; and issue payment-method and invoice links. |
 | `billing::infrastructure::events` | Process provider events and deliver billing reminders. |
 
 ## Layers
@@ -94,7 +94,8 @@ whether they have a subscription binding, so late events are ignored.
 
 | Permission | Allows | Default roles |
 | -- | -- | -- |
-| `billing.view` | Read tenant billing overview. | Owner, Admin, Manager, Agent, Viewer |
+| `billing.view` | Read tenant billing overview, plans and invoices. | Owner, Admin |
+| `billing.manage` | Manage tenant checkouts, plan changes, cancellations, payment methods and invoice downloads. | Owner |
 | `platform.billing.view` | Read platform plans, subscriptions and provider issues. | Super Admin, Finance |
 | `platform.billing.manage` | Manage plans, assignments, price links and issue retries. | Super Admin, Finance |
 
@@ -111,18 +112,32 @@ Audit actions: `billing_plan.created`, `billing_plan.status_changed`,
 `billing_invoice.download_link_issued`.
 
 Checkout actions are limited to 10 Paddle calls per tenant per 60 seconds. Expired open checkouts
-are marked `expired` on the next checkout request for that tenant. Open intents without a Paddle
-transaction are abandoned after two minutes; provider failures and invalid checkout links expire
-their intents immediately so the tenant can retry. Pending downgrade confirmations are applied by
+are marked `expired` on the next checkout request for that tenant. A reused transaction that Paddle
+reports missing or canceled is retired and replaced immediately; a completed transaction returns
+`409` and stays for the webhook to reconcile. Open intents without a Paddle transaction are
+abandoned after two minutes; provider failures and invalid checkout links expire their intents
+immediately so the tenant can retry. Pending downgrade confirmations are applied by
 the billing event worker's periodic database sweep at the recorded effective date; unconfirmed
-intents are dropped then. Provider-issued links are returned only when their origin matches the
-configured checkout origin.
+intents are dropped 24 hours after their effective date. Expired unconfirmed intents stay available
+for late webhook matching, but are hidden from pending-change views and do not prevent a new plan
+change. Provider-issued checkout and payment-method links are returned only when their origin matches
+the configured checkout origin. Invoice PDF links use Paddle's separate PDF host and are not covered
+by that checkout-origin check.
+
+An already-paid checkout that creates a second live subscription is recorded as a `conflict` provider
+event; the original tenant subscription and plan remain in place. The event appears in Platform →
+Billing → Provider issues and increments `billing_provider_event_issues`. Verify the second payment
+in Paddle and refund it there; do not change the tenant's plan to reconcile the duplicate payment.
 
 Cancellation requests are stored separately from Paddle-confirmed `cancel_scheduled_at`. Only a
 successful Paddle cancellation response or a newer webhook reporting a scheduled cancellation sets
 the pause date. A webhook with an explicit `scheduled_change: null` clears it; a webhook that omits
 the field leaves the last confirmed state unchanged. Failed cancel/undo calls clear only their
 request marker, leaving entitlements aligned with the last confirmed Paddle state.
+Plan changes and cancellation/undo calls remain in flight until the provider response settles;
+completion and cleanup writes are conditional on the request token. Payment-method update links are
+available only for automatically collected subscriptions whose raw Paddle status is `active` or
+`past_due`.
 
 ## Configuration
 

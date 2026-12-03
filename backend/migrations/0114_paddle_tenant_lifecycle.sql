@@ -30,7 +30,7 @@ ALTER TABLE billing_provider_events
 
 CREATE INDEX tenant_subscriptions_pending_plan_due_idx
   ON tenant_subscriptions (pending_plan_effective_at, tenant_id)
-  WHERE pending_plan_id IS NOT NULL AND pending_plan_confirmed_at IS NOT NULL;
+  WHERE pending_plan_id IS NOT NULL;
 
 SET LOCAL ROLE app_platform;
 CREATE FUNCTION xtenant.billing_pending_plan_sweep()
@@ -47,7 +47,10 @@ BEGIN
     SELECT tenant_id,id,plan_id,pending_plan_id,pending_plan_confirmed_at,pending_plan_effective_at
       FROM tenant_subscriptions
      WHERE pending_plan_id IS NOT NULL
-       AND pending_plan_effective_at <= clock_timestamp()
+       AND ((pending_plan_confirmed_at IS NOT NULL
+             AND pending_plan_effective_at <= clock_timestamp())
+         OR (pending_plan_confirmed_at IS NULL
+             AND pending_plan_effective_at < clock_timestamp() - interval '24 hours'))
      ORDER BY pending_plan_effective_at,tenant_id
      LIMIT 100
      FOR UPDATE SKIP LOCKED

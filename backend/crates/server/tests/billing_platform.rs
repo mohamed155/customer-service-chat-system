@@ -253,6 +253,78 @@ async fn tenant_admin_cannot_manage_billing_and_unconfigured_plans_are_unavailab
 
 #[tokio::test]
 #[serial(billing_platform)]
+async fn tenant_plan_list_marks_pending_as_false_without_an_intent_and_only_on_the_pending_plan() {
+    let Some(pool) = get_pool().await else { return };
+    db::testing::migrate().await;
+    let owner = seed_user(&pool, None).await;
+    let tenant = seed_tenant(&pool, "C1 Plan List Pending Flags").await;
+    sqlx::query("INSERT INTO tenant_memberships(tenant_id,user_id,role,status) VALUES ($1,$2,'owner','active')")
+        .bind(tenant).bind(owner).execute(&db::testing::seed_pool()).await.unwrap();
+    let finance = seed_user(&pool, Some("finance")).await;
+    let pending_plan = create_plan_via_api(&pool, finance, "C1 pending listed plan").await;
+    let pending_price = format!("pri_pending_list_{}", Uuid::new_v4().simple());
+    sqlx::query("UPDATE billing_plans SET provider_price_id=$2 WHERE id=$1")
+        .bind(pending_plan)
+        .bind(&pending_price)
+        .execute(&db::testing::seed_pool())
+        .await
+        .unwrap();
+    let mut config = test_config();
+    config.outbound_http.paddle.api_key = Some("test-api-key".into());
+    config.outbound_http.paddle.checkout_base_url = Some("https://billing.example.test".into());
+    config.outbound_http.paddle.api_base_url = "https://api.example.test".into();
+    let app = || router::app_with_test_routes(app_state_with_config(pool.clone(), config.clone()));
+
+    let no_pending = app()
+        .oneshot(tenant_request(
+            "/api/v1/tenant/billing/plans",
+            Method::GET,
+            owner,
+            tenant,
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(no_pending.status(), StatusCode::OK);
+    let no_pending: Value = body_json(no_pending).await;
+    assert!(no_pending["plans"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|plan| plan["pending"] == false));
+
+    let current_plan: Uuid =
+        sqlx::query_scalar("SELECT id FROM billing_plans WHERE is_default=true")
+            .fetch_one(&db::testing::seed_pool())
+            .await
+            .unwrap();
+    sqlx::query("INSERT INTO tenant_subscriptions(tenant_id,plan_id,status,source,paddle_subscription_id,paddle_status,pending_plan_id,pending_plan_requested_at,pending_plan_effective_at) VALUES ($1,$2,'active','paddle',$3,'active',$4,now(),now()+interval '1 day')")
+        .bind(tenant).bind(current_plan).bind(format!("sub_plan_list_{}", Uuid::new_v4().simple())).bind(pending_plan)
+        .execute(&db::testing::seed_pool()).await.unwrap();
+    let with_pending = app()
+        .oneshot(tenant_request(
+            "/api/v1/tenant/billing/plans",
+            Method::GET,
+            owner,
+            tenant,
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(with_pending.status(), StatusCode::OK);
+    let with_pending: Value = body_json(with_pending).await;
+    let pending_rows: Vec<_> = with_pending["plans"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|plan| plan["pending"] == true)
+        .collect();
+    assert_eq!(pending_rows.len(), 1);
+    assert_eq!(pending_rows[0]["id"], pending_plan.to_string());
+}
+
+#[tokio::test]
+#[serial(billing_platform)]
 async fn paused_paddle_subscription_blocks_a_second_tenant_checkout() {
     let Some(pool) = get_pool().await else { return };
     db::testing::migrate().await;
@@ -319,10 +391,338 @@ async fn paused_paddle_subscription_blocks_a_second_tenant_checkout() {
 
 #[tokio::test]
 #[serial(billing_platform)]
+async fn reused_checkout_404_is_retired_and_replaced_in_the_same_request() {
+    let Some(pool) = get_pool().await else { return };
+    db::testing::migrate().await;
+    let paddle = MockServer::start().await;
+    let actor = seed_user(&pool, None).await;
+    let tenant = seed_tenant(&pool, "C1 Missing Paddle Transaction Retry").await;
+    sqlx::query("INSERT INTO tenant_memberships(tenant_id,user_id,role,status) VALUES ($1,$2,'owner','active')")
+        .bind(tenant).bind(actor).execute(&db::testing::seed_pool()).await.unwrap();
+    let plan_id = create_plan_via_api(
+        &pool,
+        seed_user(&pool, Some("finance")).await,
+        "C1 missing transaction plan",
+    )
+    .await;
+    let price_id = format!("pri_missing_{}", Uuid::new_v4().simple());
+    sqlx::query("UPDATE billing_plans SET provider_price_id=$2 WHERE id=$1")
+        .bind(plan_id)
+        .bind(&price_id)
+        .execute(&db::testing::seed_pool())
+        .await
+        .unwrap();
+    let old_transaction = format!("txn_missing_{}", Uuid::new_v4().simple());
+    let old_checkout: Uuid = sqlx::query_scalar("INSERT INTO billing_checkouts(tenant_id,plan_id,paddle_transaction_id,status,expires_at) VALUES ($1,$2,$3,'open',now()+interval '1 day') RETURNING id")
+        .bind(tenant).bind(plan_id).bind(&old_transaction).fetch_one(&db::testing::seed_pool()).await.unwrap();
+    Mock::given(method("GET"))
+        .and(path(format!("/transactions/{old_transaction}")))
+        .respond_with(ResponseTemplate::new(404))
+        .expect(1)
+        .mount(&paddle)
+        .await;
+    let new_transaction = format!("txn_recovered_{}", Uuid::new_v4().simple());
+    Mock::given(method("POST")).and(path("/transactions"))
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({
+            "data":{"id":new_transaction,"checkout":{"url":"https://billing.example.test/recovered"}}
+        }))).expect(1).mount(&paddle).await;
+    let mut config = test_config();
+    config.outbound_http.paddle.api_key = Some("test-api-key".into());
+    config.outbound_http.paddle.api_base_url = paddle.uri();
+    config.outbound_http.paddle.checkout_base_url = Some("https://billing.example.test".into());
+    let response = router::app_with_test_routes(app_state_with_config(pool.clone(), config))
+        .oneshot(tenant_request(
+            "/api/v1/tenant/billing/checkout",
+            Method::POST,
+            actor,
+            tenant,
+            Some(json!({"plan_id":plan_id})),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let (old_status, new_status): (String, String) = sqlx::query_as(
+        "SELECT old.status,new.status FROM billing_checkouts old CROSS JOIN billing_checkouts new WHERE old.id=$1 AND new.paddle_transaction_id=$2",
+    ).bind(old_checkout).bind(&new_transaction).fetch_one(&db::testing::seed_pool()).await.unwrap();
+    assert_eq!(old_status, "expired");
+    assert_eq!(new_status, "open");
+
+    sqlx::query("UPDATE billing_checkouts SET status='expired' WHERE paddle_transaction_id=$1")
+        .bind(&new_transaction)
+        .execute(&db::testing::seed_pool())
+        .await
+        .unwrap();
+    let paid_transaction = format!("txn_completed_{}", Uuid::new_v4().simple());
+    let paid_checkout: Uuid = sqlx::query_scalar("INSERT INTO billing_checkouts(tenant_id,plan_id,paddle_transaction_id,status,expires_at) VALUES ($1,$2,$3,'open',now()+interval '1 day') RETURNING id")
+        .bind(tenant).bind(plan_id).bind(&paid_transaction).fetch_one(&db::testing::seed_pool()).await.unwrap();
+    Mock::given(method("GET"))
+        .and(path(format!("/transactions/{paid_transaction}")))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"data":{"id":paid_transaction,"status":"completed"}})),
+        )
+        .expect(1)
+        .mount(&paddle)
+        .await;
+    let mut completed_config = test_config();
+    completed_config.outbound_http.paddle.api_key = Some("test-api-key".into());
+    completed_config.outbound_http.paddle.api_base_url = paddle.uri();
+    completed_config.outbound_http.paddle.checkout_base_url =
+        Some("https://billing.example.test".into());
+    let already_paid =
+        router::app_with_test_routes(app_state_with_config(pool.clone(), completed_config))
+            .oneshot(tenant_request(
+                "/api/v1/tenant/billing/checkout",
+                Method::POST,
+                actor,
+                tenant,
+                Some(json!({"plan_id":plan_id})),
+            ))
+            .await
+            .unwrap();
+    assert_eq!(already_paid.status(), StatusCode::CONFLICT);
+    let still_open: String = sqlx::query_scalar("SELECT status FROM billing_checkouts WHERE id=$1")
+        .bind(paid_checkout)
+        .fetch_one(&db::testing::seed_pool())
+        .await
+        .unwrap();
+    assert_eq!(still_open, "open");
+}
+
+#[tokio::test]
+#[serial(billing_platform)]
+async fn paused_subscription_cannot_request_a_payment_method_update_link() {
+    let Some(pool) = get_pool().await else { return };
+    db::testing::migrate().await;
+    let paddle = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(wiremock::matchers::path_regex(
+            "/subscriptions/.*/update-payment-method-transaction",
+        ))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(0)
+        .mount(&paddle)
+        .await;
+    let actor = seed_user(&pool, None).await;
+    let tenant = seed_tenant(&pool, "C1 Paused Payment Method").await;
+    sqlx::query("INSERT INTO tenant_memberships(tenant_id,user_id,role,status) VALUES ($1,$2,'owner','active')")
+        .bind(tenant).bind(actor).execute(&db::testing::seed_pool()).await.unwrap();
+    let plan_id = create_plan_via_api(
+        &pool,
+        seed_user(&pool, Some("finance")).await,
+        "C1 paused payment method plan",
+    )
+    .await;
+    let price_id = format!("pri_paused_payment_method_{}", Uuid::new_v4().simple());
+    sqlx::query("UPDATE billing_plans SET provider_price_id=$2 WHERE id=$1")
+        .bind(plan_id)
+        .bind(price_id)
+        .execute(&db::testing::seed_pool())
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO tenant_subscriptions(tenant_id,plan_id,status,source,paddle_subscription_id,paddle_status) VALUES ($1,$2,'canceled','paddle',$3,'paused')")
+        .bind(tenant).bind(plan_id).bind(format!("sub_paused_pm_{}", Uuid::new_v4().simple())).execute(&db::testing::seed_pool()).await.unwrap();
+    let mut config = test_config();
+    config.outbound_http.paddle.api_key = Some("test-api-key".into());
+    config.outbound_http.paddle.api_base_url = paddle.uri();
+    config.outbound_http.paddle.checkout_base_url = Some("https://billing.example.test".into());
+    let response = router::app_with_test_routes(app_state_with_config(pool, config))
+        .oneshot(tenant_request(
+            "/api/v1/tenant/billing/subscription/payment-method",
+            Method::POST,
+            actor,
+            tenant,
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+#[serial(billing_platform)]
+async fn immediate_plan_change_intent_blocks_a_second_change_until_provider_settles() {
+    let Some(pool) = get_pool().await else { return };
+    db::testing::migrate().await;
+    let paddle = MockServer::start().await;
+    let actor = seed_user(&pool, None).await;
+    let tenant = seed_tenant(&pool, "C1 Immediate Plan Change Reservation").await;
+    sqlx::query("INSERT INTO tenant_memberships(tenant_id,user_id,role,status) VALUES ($1,$2,'owner','active')")
+        .bind(tenant).bind(actor).execute(&db::testing::seed_pool()).await.unwrap();
+    let current_plan = free_plan_id(&pool).await;
+    let target_plan = create_plan_via_api(
+        &pool,
+        seed_user(&pool, Some("finance")).await,
+        "C1 immediate change target",
+    )
+    .await;
+    let target_price = format!("pri_change_{}", Uuid::new_v4().simple());
+    sqlx::query(
+        "UPDATE billing_plans SET provider_price_id=$2,monthly_price_cents=2400 WHERE id=$1",
+    )
+    .bind(target_plan)
+    .bind(&target_price)
+    .execute(&db::testing::seed_pool())
+    .await
+    .unwrap();
+    let subscription_id = format!("sub_change_{}", Uuid::new_v4().simple());
+    sqlx::query("INSERT INTO tenant_subscriptions(tenant_id,plan_id,status,source,paddle_subscription_id,paddle_status,next_billed_at) VALUES ($1,$2,'active','paddle',$3,'active',now()+interval '20 days')")
+        .bind(tenant).bind(current_plan).bind(&subscription_id).execute(&db::testing::seed_pool()).await.unwrap();
+    Mock::given(method("PATCH"))
+        .and(path(format!("/subscriptions/{subscription_id}/preview")))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"data":{"immediate_transaction":null}})),
+        )
+        .expect(1)
+        .mount(&paddle)
+        .await;
+    Mock::given(method("PATCH"))
+        .and(path(format!("/subscriptions/{subscription_id}")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data":{"id":subscription_id,"status":"active","items":[{"price":{"id":target_price}}]}
+        })))
+        .expect(1)
+        .mount(&paddle)
+        .await;
+    let mut config = test_config();
+    config.outbound_http.paddle.api_key = Some("test-api-key".into());
+    config.outbound_http.paddle.api_base_url = paddle.uri();
+    config.outbound_http.paddle.checkout_base_url = Some("https://billing.example.test".into());
+    let app = || router::app_with_test_routes(app_state_with_config(pool.clone(), config.clone()));
+    let request = || {
+        tenant_request(
+            "/api/v1/tenant/billing/subscription/change",
+            Method::POST,
+            actor,
+            tenant,
+            Some(json!({"plan_id":target_plan})),
+        )
+    };
+    let first = app().oneshot(request()).await.unwrap();
+    assert_eq!(first.status(), StatusCode::ACCEPTED);
+    let second = app().oneshot(request()).await.unwrap();
+    assert_eq!(second.status(), StatusCode::CONFLICT);
+    let pending: (Option<Uuid>, Option<chrono::DateTime<chrono::Utc>>) = sqlx::query_as(
+        "SELECT pending_plan_id,pending_plan_requested_at FROM tenant_subscriptions WHERE tenant_id=$1",
+    ).bind(tenant).fetch_one(&db::testing::seed_pool()).await.unwrap();
+    assert_eq!(pending.0, Some(target_plan));
+    assert!(pending.1.is_some());
+}
+
+#[tokio::test]
+#[serial(billing_platform)]
+async fn rejected_old_plan_change_cannot_clear_a_replacement_intent() {
+    let Some(pool) = get_pool().await else { return };
+    db::testing::migrate().await;
+    let paddle = MockServer::start().await;
+    let actor = seed_user(&pool, None).await;
+    let tenant = seed_tenant(&pool, "C1 Replaced Plan Change Intent").await;
+    sqlx::query("INSERT INTO tenant_memberships(tenant_id,user_id,role,status) VALUES ($1,$2,'owner','active')")
+        .bind(tenant).bind(actor).execute(&db::testing::seed_pool()).await.unwrap();
+    let current_plan = free_plan_id(&pool).await;
+    let plan_a = create_plan_via_api(
+        &pool,
+        seed_user(&pool, Some("finance")).await,
+        "C1 delayed plan A",
+    )
+    .await;
+    let plan_b = create_plan_via_api(
+        &pool,
+        seed_user(&pool, Some("finance")).await,
+        "C1 replacement plan B",
+    )
+    .await;
+    let price_a = format!("pri_a_{}", Uuid::new_v4().simple());
+    let price_b = format!("pri_b_{}", Uuid::new_v4().simple());
+    for (plan, price, cents) in [(plan_a, &price_a, 2400), (plan_b, &price_b, 3500)] {
+        sqlx::query(
+            "UPDATE billing_plans SET provider_price_id=$2,monthly_price_cents=$3 WHERE id=$1",
+        )
+        .bind(plan)
+        .bind(price)
+        .bind(cents)
+        .execute(&db::testing::seed_pool())
+        .await
+        .unwrap();
+    }
+    let subscription_id = format!("sub_change_race_{}", Uuid::new_v4().simple());
+    sqlx::query("INSERT INTO tenant_subscriptions(tenant_id,plan_id,status,source,paddle_subscription_id,paddle_status,next_billed_at) VALUES ($1,$2,'active','paddle',$3,'active',now()+interval '20 days')")
+        .bind(tenant).bind(current_plan).bind(&subscription_id).execute(&db::testing::seed_pool()).await.unwrap();
+    Mock::given(method("PATCH"))
+        .and(path(format!("/subscriptions/{subscription_id}/preview")))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"data":{"immediate_transaction":null}})),
+        )
+        .expect(2)
+        .mount(&paddle)
+        .await;
+    Mock::given(method("PATCH")).and(path(format!("/subscriptions/{subscription_id}")))
+        .and(wiremock::matchers::body_json(json!({"items":[{"price_id":price_a,"quantity":1}],"proration_billing_mode":"prorated_immediately","on_payment_failure":"prevent_change"})))
+        .respond_with(ResponseTemplate::new(400).set_delay(std::time::Duration::from_millis(500)))
+        .expect(1).mount(&paddle).await;
+    Mock::given(method("PATCH")).and(path(format!("/subscriptions/{subscription_id}")))
+        .and(wiremock::matchers::body_json(json!({"items":[{"price_id":price_b,"quantity":1}],"proration_billing_mode":"prorated_immediately","on_payment_failure":"prevent_change"})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data":{"id":subscription_id,"status":"active","items":[{"price":{"id":price_b}}]}})))
+        .expect(1).mount(&paddle).await;
+    let mut config = test_config();
+    config.outbound_http.paddle.api_key = Some("test-api-key".into());
+    config.outbound_http.paddle.api_base_url = paddle.uri();
+    config.outbound_http.paddle.checkout_base_url = Some("https://billing.example.test".into());
+    let app = || router::app_with_test_routes(app_state_with_config(pool.clone(), config.clone()));
+    let req = |plan| {
+        tenant_request(
+            "/api/v1/tenant/billing/subscription/change",
+            Method::POST,
+            actor,
+            tenant,
+            Some(json!({"plan_id":plan})),
+        )
+    };
+    let pending_a = tokio::spawn(app().oneshot(req(plan_a)));
+    let mut reservation_seen = false;
+    for _ in 0..100 {
+        let stored: Option<Uuid> = sqlx::query_scalar(
+            "SELECT pending_plan_id FROM tenant_subscriptions WHERE tenant_id=$1",
+        )
+        .bind(tenant)
+        .fetch_one(&db::testing::seed_pool())
+        .await
+        .unwrap();
+        if stored == Some(plan_a) {
+            reservation_seen = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    assert!(
+        reservation_seen,
+        "first provider request should reserve plan A before calling Paddle"
+    );
+    sqlx::query("UPDATE tenant_subscriptions SET pending_plan_requested_at=now()-interval '3 minutes',pending_plan_effective_at=now()-interval '1 minute' WHERE tenant_id=$1 AND pending_plan_id=$2")
+        .bind(tenant).bind(plan_a).execute(&db::testing::seed_pool()).await.unwrap();
+    let response_b = app().oneshot(req(plan_b)).await.unwrap();
+    assert_eq!(response_b.status(), StatusCode::ACCEPTED);
+    let response_a = pending_a.await.unwrap().unwrap();
+    assert_eq!(response_a.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let (stored_plan, stored_token): (Option<Uuid>, Option<chrono::DateTime<chrono::Utc>>) = sqlx::query_as(
+        "SELECT pending_plan_id,pending_plan_requested_at FROM tenant_subscriptions WHERE tenant_id=$1",
+    ).bind(tenant).fetch_one(&db::testing::seed_pool()).await.unwrap();
+    assert_eq!(stored_plan, Some(plan_b));
+    assert!(
+        stored_token.is_some_and(|token| token > chrono::Utc::now() - chrono::Duration::minutes(1))
+    );
+}
+
+#[tokio::test]
+#[serial(billing_platform)]
 async fn checkout_failures_and_abandoned_intents_can_be_retried() {
     let Some(pool) = get_pool().await else { return };
     db::testing::migrate().await;
     let paddle = MockServer::start().await;
+    let transaction_ids = ["retry-1", "bad-origin", "retry-2", "after-crash"]
+        .map(|suffix| format!("txn_{suffix}_{}", Uuid::new_v4().simple()));
     let actor = seed_user(&pool, None).await;
     let tenant = seed_tenant(&pool, "C1 Checkout Intent Retry").await;
     sqlx::query(
@@ -381,7 +781,7 @@ async fn checkout_failures_and_abandoned_intents_can_be_retried() {
     Mock::given(method("POST"))
         .and(path("/transactions"))
         .respond_with(ResponseTemplate::new(201).set_body_json(json!({
-            "data":{"id":"txn_retry_1","checkout":{"url":"https://billing.example.test/pay"}}
+            "data":{"id":transaction_ids[0].clone(),"checkout":{"url":"https://billing.example.test/pay"}}
         })))
         .expect(1)
         .mount(&paddle)
@@ -398,7 +798,7 @@ async fn checkout_failures_and_abandoned_intents_can_be_retried() {
     Mock::given(method("POST"))
         .and(path("/transactions"))
         .respond_with(ResponseTemplate::new(201).set_body_json(json!({
-            "data":{"id":"txn_retry_bad_origin","checkout":{"url":"https://evil.example.test/pay"}}
+            "data":{"id":transaction_ids[1].clone(),"checkout":{"url":"https://evil.example.test/pay"}}
         })))
         .expect(1)
         .mount(&paddle)
@@ -418,7 +818,7 @@ async fn checkout_failures_and_abandoned_intents_can_be_retried() {
     Mock::given(method("POST"))
         .and(path("/transactions"))
         .respond_with(ResponseTemplate::new(201).set_body_json(json!({
-            "data":{"id":"txn_retry_2","checkout":{"url":"https://billing.example.test/pay"}}
+            "data":{"id":transaction_ids[2].clone(),"checkout":{"url":"https://billing.example.test/pay"}}
         })))
         .expect(1)
         .mount(&paddle)
@@ -444,7 +844,7 @@ async fn checkout_failures_and_abandoned_intents_can_be_retried() {
     Mock::given(method("POST"))
         .and(path("/transactions"))
         .respond_with(ResponseTemplate::new(201).set_body_json(json!({
-            "data":{"id":"txn_after_crash","checkout":{"url":"https://billing.example.test/pay"}}
+            "data":{"id":transaction_ids[3].clone(),"checkout":{"url":"https://billing.example.test/pay"}}
         })))
         .expect(1)
         .mount(&paddle)
@@ -546,6 +946,25 @@ async fn cancellation_only_arms_pause_after_paddle_confirms_and_clears_failed_in
     };
     let app = || router::app_with_test_routes(app_state_with_config(pool.clone(), config.clone()));
 
+    sqlx::query("UPDATE tenant_subscriptions SET cancel_requested_at=now(),cancel_requested_effective_at=now()+interval '20 days' WHERE tenant_id=$1")
+        .bind(tenant).execute(&db::testing::seed_pool()).await.unwrap();
+    let in_flight: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(
+        "SELECT cancel_requested_at FROM tenant_subscriptions WHERE tenant_id=$1",
+    )
+    .bind(tenant)
+    .fetch_one(&db::testing::seed_pool())
+    .await
+    .unwrap();
+    let duplicate_cancel = app().oneshot(request()).await.unwrap();
+    assert_eq!(duplicate_cancel.status(), StatusCode::CONFLICT);
+    sqlx::query("UPDATE tenant_subscriptions SET cancel_requested_at=clock_timestamp(),cancel_requested_effective_at=now()+interval '30 days' WHERE tenant_id=$1")
+        .bind(tenant).execute(&db::testing::seed_pool()).await.unwrap();
+    let stale_completion = sqlx::query("UPDATE tenant_subscriptions SET cancel_scheduled_at=now()+interval '20 days',cancel_requested_at=NULL,cancel_requested_effective_at=NULL WHERE tenant_id=$1 AND cancel_requested_at=$2")
+        .bind(tenant).bind(in_flight).execute(&db::testing::seed_pool()).await.unwrap();
+    assert_eq!(stale_completion.rows_affected(), 0);
+    sqlx::query("UPDATE tenant_subscriptions SET cancel_requested_at=NULL,cancel_requested_effective_at=NULL WHERE tenant_id=$1")
+        .bind(tenant).execute(&db::testing::seed_pool()).await.unwrap();
+
     Mock::given(method("POST"))
         .and(path(format!("/subscriptions/{subscription_id}/cancel")))
         .respond_with(ResponseTemplate::new(503))
@@ -583,6 +1002,22 @@ async fn cancellation_only_arms_pause_after_paddle_confirms_and_clears_failed_in
         effective_at
     );
     assert_eq!(confirmed.1, None);
+
+    sqlx::query("UPDATE tenant_subscriptions SET cancel_requested_at=now(),cancel_requested_effective_at=now()+interval '1 day' WHERE tenant_id=$1")
+        .bind(tenant).execute(&db::testing::seed_pool()).await.unwrap();
+    let undo_during_cancel = app()
+        .oneshot(tenant_request(
+            "/api/v1/tenant/billing/subscription/cancel",
+            Method::DELETE,
+            actor,
+            tenant,
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(undo_during_cancel.status(), StatusCode::CONFLICT);
+    sqlx::query("UPDATE tenant_subscriptions SET cancel_requested_at=NULL,cancel_requested_effective_at=NULL WHERE tenant_id=$1")
+        .bind(tenant).execute(&db::testing::seed_pool()).await.unwrap();
 
     paddle.reset().await;
     Mock::given(method("PATCH"))
@@ -627,7 +1062,7 @@ async fn newer_subscription_webhooks_reconcile_confirmed_cancellation_schedule()
     let tenant = seed_tenant(&pool, "C1 Cancellation Webhook Reconciliation").await;
     let plan_id = free_plan_id(&pool).await;
     let subscription_id = format!("sub_cancel_webhook_{}", Uuid::new_v4().simple());
-    let base = chrono::Utc::now() - chrono::Duration::minutes(1);
+    let base = (chrono::Utc::now() - chrono::Duration::minutes(1)).round_subsecs(6);
     let initial_cancel = base + chrono::Duration::days(5);
     let mut work = db::UnitOfWork::begin_for_tenant(&pool, tenant)
         .await
@@ -639,7 +1074,7 @@ async fn newer_subscription_webhooks_reconcile_confirmed_cancellation_schedule()
     .bind(tenant)
     .bind(plan_id)
     .bind(&subscription_id)
-    .bind(base)
+    .bind(base - chrono::Duration::seconds(30))
     .bind(initial_cancel)
     .bind(base)
     .bind(base + chrono::Duration::days(5))
@@ -647,6 +1082,32 @@ async fn newer_subscription_webhooks_reconcile_confirmed_cancellation_schedule()
     .await
     .unwrap();
     work.commit().await.unwrap();
+
+    let stale_request_event = insert_cancellation_event(
+        &pool,
+        &subscription_id,
+        format!("evt_cancel_before_request_{}", Uuid::new_v4().simple()),
+        base - chrono::Duration::seconds(1),
+        "active",
+        true,
+        None,
+    )
+    .await;
+    assert_eq!(
+        process_until_terminal(&pool, stale_request_event).await,
+        "applied"
+    );
+    let retained_request: CancellationState = sqlx::query_as(
+        "SELECT cancel_scheduled_at,cancel_requested_at,cancel_requested_effective_at FROM tenant_subscriptions WHERE tenant_id=$1",
+    ).bind(tenant).fetch_one(&db::testing::seed_pool()).await.unwrap();
+    assert_eq!(
+        retained_request,
+        (
+            Some(initial_cancel),
+            Some(base),
+            Some(base + chrono::Duration::days(5))
+        )
+    );
 
     let absent = insert_cancellation_event(
         &pool,
@@ -752,7 +1213,7 @@ async fn newer_subscription_webhooks_reconcile_confirmed_cancellation_schedule()
 
 #[tokio::test]
 #[serial(billing_platform)]
-async fn delete_pending_change_undoes_an_unconfirmed_downgrade() {
+async fn pending_change_undo_restores_confirmed_intent_after_rejection_or_unconfirmed_response() {
     let Some(pool) = get_pool().await else { return };
     db::testing::migrate().await;
     let paddle = MockServer::start().await;
@@ -794,7 +1255,7 @@ async fn delete_pending_change_undoes_an_unconfirmed_downgrade() {
     let subscription_id = format!("sub_pending_undo_{}", Uuid::new_v4().simple());
     sqlx::query(
         "INSERT INTO tenant_subscriptions(tenant_id,plan_id,status,source,paddle_subscription_id,paddle_status,pending_plan_id,pending_plan_requested_at,pending_plan_effective_at,pending_plan_confirmed_at) \
-         VALUES ($1,$2,'active','paddle',$3,'active',$4,now()-interval '1 minute',now()+interval '10 days',NULL)",
+         VALUES ($1,$2,'active','paddle',$3,'active',$4,now()-interval '1 minute',now()+interval '10 days',now()-interval '30 seconds')",
     )
     .bind(tenant)
     .bind(current_plan)
@@ -813,36 +1274,49 @@ async fn delete_pending_change_undoes_an_unconfirmed_downgrade() {
             "items":[{"price_id":current_price.clone(),"quantity":1}],
             "proration_billing_mode":"do_not_bill"
         })))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "data":{"id":subscription_id,"status":"active","items":[{"price":{"id":current_price}}]}
-        })))
+        .respond_with(ResponseTemplate::new(400))
         .expect(1)
         .mount(&paddle)
         .await;
 
-    let response = router::app_with_test_routes(app_state_with_config(pool.clone(), config))
-        .oneshot(tenant_request(
+    let app = || router::app_with_test_routes(app_state_with_config(pool.clone(), config.clone()));
+    let request = || {
+        tenant_request(
             "/api/v1/tenant/billing/subscription/pending-change",
             Method::DELETE,
             actor,
             tenant,
             None,
-        ))
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    let pending: Option<Uuid> =
-        sqlx::query_scalar("SELECT pending_plan_id FROM tenant_subscriptions WHERE tenant_id=$1")
-            .bind(tenant)
-            .fetch_one(&db::testing::seed_pool())
-            .await
-            .unwrap();
-    assert_eq!(pending, None);
+        )
+    };
+    let original_intent: (Option<Uuid>, Option<chrono::DateTime<chrono::Utc>>, Option<chrono::DateTime<chrono::Utc>>) = sqlx::query_as(
+        "SELECT pending_plan_id,pending_plan_requested_at,pending_plan_confirmed_at FROM tenant_subscriptions WHERE tenant_id=$1",
+    ).bind(tenant).fetch_one(&db::testing::seed_pool()).await.unwrap();
+    let response = app().oneshot(request()).await.unwrap();
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let after_rejection: (Option<Uuid>, Option<chrono::DateTime<chrono::Utc>>, Option<chrono::DateTime<chrono::Utc>>) = sqlx::query_as(
+        "SELECT pending_plan_id,pending_plan_requested_at,pending_plan_confirmed_at FROM tenant_subscriptions WHERE tenant_id=$1",
+    ).bind(tenant).fetch_one(&db::testing::seed_pool()).await.unwrap();
+    assert_eq!(after_rejection, original_intent);
+
+    paddle.reset().await;
+    Mock::given(method("PATCH"))
+        .and(path(format!("/subscriptions/{subscription_id}")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data":{"id":subscription_id,"status":"active","items":[{"price":{"id":"pri_not_restored"}}]}
+        })))
+        .expect(1).mount(&paddle).await;
+    let response = app().oneshot(request()).await.unwrap();
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let after_missing_price: (Option<Uuid>, Option<chrono::DateTime<chrono::Utc>>, Option<chrono::DateTime<chrono::Utc>>) = sqlx::query_as(
+        "SELECT pending_plan_id,pending_plan_requested_at,pending_plan_confirmed_at FROM tenant_subscriptions WHERE tenant_id=$1",
+    ).bind(tenant).fetch_one(&db::testing::seed_pool()).await.unwrap();
+    assert_eq!(after_missing_price, original_intent);
 }
 
 #[tokio::test]
 #[serial(billing_platform)]
-async fn pending_plan_sweep_applies_confirmed_changes_and_drops_unconfirmed_ones() {
+async fn pending_plan_sweep_applies_confirmed_changes_and_drops_only_old_unconfirmed_ones() {
     let Some(pool) = get_pool().await else { return };
     db::testing::migrate().await;
     let original_plan = free_plan_id(&pool).await;
@@ -853,21 +1327,25 @@ async fn pending_plan_sweep_applies_confirmed_changes_and_drops_unconfirmed_ones
     )
     .await;
     let confirmed_tenant = seed_tenant(&pool, "C1 Confirmed downgrade").await;
-    let unconfirmed_tenant = seed_tenant(&pool, "C1 Unconfirmed downgrade").await;
-    for (tenant, confirmed_at) in [
+    let old_unconfirmed_tenant = seed_tenant(&pool, "C1 Old unconfirmed downgrade").await;
+    let recent_unconfirmed_tenant = seed_tenant(&pool, "C1 Recent unconfirmed downgrade").await;
+    for (tenant, confirmed_at, effective_ago, requested_ago) in [
         (
             confirmed_tenant,
             Some(chrono::Utc::now() - chrono::Duration::minutes(2)),
+            "1 minute",
+            "1 day",
         ),
-        (unconfirmed_tenant, None),
+        (old_unconfirmed_tenant, None, "25 hours", "26 hours"),
+        (recent_unconfirmed_tenant, None, "1 hour", "2 hours"),
     ] {
-        sqlx::query(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             "INSERT INTO tenant_subscriptions \
              (tenant_id,plan_id,status,source,paddle_subscription_id,paddle_status, \
               pending_plan_id,pending_plan_requested_at, \
               pending_plan_effective_at,pending_plan_confirmed_at) \
-             VALUES ($1,$2,'active','paddle',$3,'active',$4,now()-interval '1 hour',now()-interval '1 minute',$5)",
-        )
+             VALUES ($1,$2,'active','paddle',$3,'active',$4,now()-interval '{requested_ago}',now()-interval '{effective_ago}',$5)"
+        )))
         .bind(tenant)
         .bind(original_plan)
         .bind(format!("sub_pending_{}", tenant.simple()))
@@ -878,27 +1356,42 @@ async fn pending_plan_sweep_applies_confirmed_changes_and_drops_unconfirmed_ones
         .unwrap();
     }
 
-    assert_eq!(
-        billing::infrastructure::events::sweep_pending_plan_changes(&pool)
-            .await
-            .unwrap(),
-        2
-    );
+    billing::infrastructure::events::sweep_pending_plan_changes(&pool)
+        .await
+        .unwrap();
     let confirmed_plan: Uuid =
         sqlx::query_scalar("SELECT plan_id FROM tenant_subscriptions WHERE tenant_id=$1")
             .bind(confirmed_tenant)
             .fetch_one(&db::testing::seed_pool())
             .await
             .unwrap();
-    let unconfirmed: (Uuid, Option<Uuid>) = sqlx::query_as(
+    let old_unconfirmed: (Uuid, Option<Uuid>) = sqlx::query_as(
         "SELECT plan_id,pending_plan_id FROM tenant_subscriptions WHERE tenant_id=$1",
     )
-    .bind(unconfirmed_tenant)
+    .bind(old_unconfirmed_tenant)
+    .fetch_one(&db::testing::seed_pool())
+    .await
+    .unwrap();
+    let recent_unconfirmed: (Uuid, Option<Uuid>) = sqlx::query_as(
+        "SELECT plan_id,pending_plan_id FROM tenant_subscriptions WHERE tenant_id=$1",
+    )
+    .bind(recent_unconfirmed_tenant)
     .fetch_one(&db::testing::seed_pool())
     .await
     .unwrap();
     assert_eq!(confirmed_plan, target_plan);
-    assert_eq!(unconfirmed, (original_plan, None));
+    assert_eq!(old_unconfirmed, (original_plan, None));
+    assert_eq!(recent_unconfirmed, (original_plan, Some(target_plan)));
+    let unconfirmed_audits: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit_logs \
+         WHERE action='billing_plan.pending_change_unconfirmed' \
+           AND resource_type='billing_subscription' AND tenant_id=$1",
+    )
+    .bind(old_unconfirmed_tenant)
+    .fetch_one(&db::testing::seed_pool())
+    .await
+    .unwrap();
+    assert_eq!(unconfirmed_audits, 1);
 }
 
 async fn free_plan_id(pool: &sqlx::PgPool) -> Uuid {
@@ -1961,6 +2454,13 @@ async fn paused_paddle_subscription_stays_provider_managed_and_resumes_on_active
             .unwrap();
     tenant_work.commit().await.unwrap();
     assert_eq!(checkout_state, "conflict");
+    let plan_after_conflict: Uuid =
+        sqlx::query_scalar("SELECT plan_id FROM tenant_subscriptions WHERE tenant_id=$1")
+            .bind(tenant)
+            .fetch_one(&db::testing::seed_pool())
+            .await
+            .unwrap();
+    assert_eq!(plan_after_conflict, plan);
 
     let active_event_id = format!("evt_active_{}", Uuid::new_v4().simple());
     let active_at = paused_at + chrono::Duration::seconds(1);
@@ -2918,7 +3418,7 @@ async fn checkout_and_binding_resolve_events_and_failed_payment_cannot_overwrite
 
 #[tokio::test]
 #[serial(billing_platform)]
-async fn unknown_price_applies_status_and_retry_after_link_switches_plan() {
+async fn unknown_past_due_price_retry_keeps_the_original_plan() {
     let Some(pool) = get_pool().await else { return };
     db::testing::migrate().await;
     let tenant = seed_tenant(&pool, "Unknown Paddle Price").await;
@@ -2979,7 +3479,10 @@ async fn unknown_price_applies_status_and_retry_after_link_switches_plan() {
             .await
             .unwrap();
     tenant_work.commit().await.unwrap();
-    assert_eq!(after_retry, paid_plan);
+    assert_eq!(
+        after_retry, plan,
+        "a past-due event must not grant the mapped plan when its unknown price is retried"
+    );
 }
 
 #[tokio::test]
@@ -2998,12 +3501,15 @@ async fn failed_immediate_change_keeps_old_plan_even_if_past_due_event_lists_tar
     .fetch_one(&pool)
     .await
     .unwrap();
-    let target_price: String =
-        sqlx::query_scalar("SELECT provider_price_id FROM billing_plans WHERE id=$1")
-            .bind(target_plan)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+    let reported_price = format!("pri_old_snapshot_{}", Uuid::new_v4().simple());
+    sqlx::query(
+        "INSERT INTO billing_plans(name,monthly_price_cents,provider_price_id) VALUES ($1,1200,$2)",
+    )
+    .bind(format!("Old snapshot plan {}", Uuid::new_v4().simple()))
+    .bind(&reported_price)
+    .execute(&pool)
+    .await
+    .unwrap();
     let sub_id = format!("sub_failed_change_{}", Uuid::new_v4().simple());
     let request_at = chrono::Utc::now() - chrono::Duration::minutes(2);
     let mut work = db::UnitOfWork::begin_for_tenant(&pool, tenant)
@@ -3032,9 +3538,9 @@ async fn failed_immediate_change_keeps_old_plan_even_if_past_due_event_lists_tar
          VALUES ($1,'subscription.updated',$2,$3,'past_due',ARRAY[$4]) RETURNING id",
     )
     .bind(&event_id)
-    .bind(request_at + chrono::Duration::minutes(1))
+    .bind(request_at - chrono::Duration::minutes(1))
     .bind(&sub_id)
-    .bind(target_price)
+    .bind(reported_price)
     .fetch_one(&pool)
     .await
     .unwrap();
@@ -3051,7 +3557,7 @@ async fn failed_immediate_change_keeps_old_plan_even_if_past_due_event_lists_tar
     .await
     .unwrap();
     work.commit().await.unwrap();
-    assert_eq!(after, (original_plan, "past_due".into(), None));
+    assert_eq!(after, (original_plan, "past_due".into(), Some(target_plan)));
 }
 
 struct RetryPaddle {

@@ -13,7 +13,9 @@ claims with backoff, and reclaims claims older than five minutes.
 The same worker applies confirmed scheduled plan changes at their stored effective date. If a
 pending downgrade remains after that date, check the subscription's `pending_plan_confirmed_at` and
 the `billing_pending_plan_sweep` worker log. Confirmed changes should switch plans; unconfirmed
-changes are deliberately cleared while the old plan remains active.
+changes are deliberately cleared 24 hours after their effective date while the old plan remains
+active. This grace period lets a late Paddle webhook match the still-stored intent; the expired
+intent is hidden from pending-change views and does not block a replacement plan change.
 
 Paddle's raw subscription status is retained separately from the local access status. `paused`
 stops AI replies and maps to local `canceled`, while the provider subscription remains live and
@@ -44,8 +46,13 @@ that limit; `503` indicates missing Paddle API/checkout-origin configuration, pr
 an open circuit breaker, or an invalid URL returned by Paddle. Check the configured origin against
 the returned URL without copying the signed URL into logs or audit records.
 
+Plan changes remain in flight until their provider call settles. A due intent can be replaced only
+after two minutes without a newer request; failed or stale provider responses cannot clear or confirm
+a replacement intent. Unconfirmed downgrades are dropped 24 hours after their effective time.
+
 Plan-change `409` responses include a reason when Paddle is past due or renewal is within 30 minutes.
-The payment-method update action remains available for active, past-due, and paused subscriptions.
+The payment-method update action is available only for automatically collected subscriptions in
+`active` or `past_due` status.
 Immediate changes take effect locally only after Paddle reports the selected price; downgrade
 confirmation is retained until the recorded renewal time. Pending downgrade undo sends a second
 `do_not_bill` price change back to the current plan.
@@ -61,6 +68,11 @@ subscription maps the event to a tenant. `conflict` means that tenant already ha
 Paddle subscription. `unknown_price` means no plan links the event's Paddle price ID. Verify the
 tenant's server-side checkout/subscription binding or link the correct monthly USD price, then retry
 only after the reason is corrected. The retry action is audited with its actor and event identifier.
+
+For `conflict` caused by a second completed checkout, the original subscription and plan remain
+authoritative. Confirm the duplicate charge in Paddle and refund the second payment from Paddle's
+transaction view. Leave the tenant subscription unchanged; retrying the conflict event cannot apply a
+second live subscription.
 
 Do not edit provider event rows by hand and do not replay unverified request bodies. Paddle's event
 history is the source for a new signed delivery.

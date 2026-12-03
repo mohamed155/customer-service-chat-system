@@ -74,6 +74,41 @@ async fn tenant_with_explicit_subscription_resolves_correctly() {
     assert_eq!(effective.source, "manual");
 }
 
+#[tokio::test]
+#[serial]
+async fn tenant_lifecycle_hides_an_unconfirmed_plan_change_after_its_effective_time() {
+    let Some(pool) = get_pool().await else { return };
+    setup(&pool).await;
+    let tenant_id = seed_tenant(&pool).await;
+    let current_plan: Uuid = sqlx::query_scalar(
+        "SELECT id FROM billing_plans WHERE is_default=true ORDER BY id LIMIT 1",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let pending_plan = create_plan(&pool, "Overdue pending plan", Some(100), Some(10)).await;
+    sqlx::query(
+        "INSERT INTO tenant_subscriptions \
+         (tenant_id,plan_id,status,pending_plan_id,pending_plan_requested_at, \
+          pending_plan_effective_at,pending_plan_confirmed_at) \
+         VALUES ($1,$2,'active',$3,now()-interval '10 minutes',now()-interval '5 minutes',NULL)",
+    )
+    .bind(tenant_id)
+    .bind(current_plan)
+    .bind(pending_plan)
+    .execute(&db::testing::seed_pool())
+    .await
+    .unwrap();
+
+    let lifecycle = billing::queries::tenant_lifecycle(&pool, tenant_id)
+        .await
+        .unwrap();
+    assert!(
+        lifecycle.pending_change.is_none(),
+        "an expired intent retained for webhook matching is no longer pending in the overview"
+    );
+}
+
 // ── token_usage tests ────────────────────────────────────────────
 
 #[tokio::test]

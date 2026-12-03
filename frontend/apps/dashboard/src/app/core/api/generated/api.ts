@@ -9195,8 +9195,17 @@ export interface operations {
       };
     };
     responses: {
-      /** @description Checkout URL. */
+      /** @description Reused checkout URL. */
       200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['CheckoutResponse'];
+        };
+      };
+      /** @description Created checkout URL. */
+      201: {
         headers: {
           [name: string]: unknown;
         };
@@ -9882,7 +9891,7 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Checkout-origin payment method link. */
+      /** @description Payment-method link for an active or past-due automatically collected subscription. */
       200: {
         headers: {
           [name: string]: unknown;

@@ -57,12 +57,14 @@ pub async fn tenant_lifecycle(pool: &PgPool, tenant_id: Uuid) -> sqlx::Result<Te
     };
     work.commit().await?;
     let pending_change = match (row.2, row.3, row.4) {
-        (Some(plan_id), Some(plan_name), Some(effective_at)) => Some(model::PendingPlanDto {
-            plan_id,
-            plan_name,
-            effective_at,
-            confirmed: row.5.is_some(),
-        }),
+        (Some(plan_id), Some(plan_name), Some(effective_at)) if effective_at > Utc::now() => {
+            Some(model::PendingPlanDto {
+                plan_id,
+                plan_name,
+                effective_at,
+                confirmed: row.5.is_some(),
+            })
+        }
         _ => None,
     };
     Ok(TenantLifecycle {

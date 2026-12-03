@@ -24,7 +24,8 @@ pub struct PaddleSubscription {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PaddleCheckout {
     pub transaction_id: String,
-    pub url: String,
+    pub url: Option<String>,
+    pub status: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -13982,7 +13982,17 @@
                 }
               }
             },
-            "description": "Checkout URL."
+            "description": "Reused checkout URL."
+          },
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CheckoutResponse"
+                }
+              }
+            },
+            "description": "Created checkout URL."
           },
           "401": {
             "content": {
@@ -15040,7 +15050,7 @@
                 }
               }
             },
-            "description": "Checkout-origin payment method link."
+            "description": "Payment-method link for an active or past-due automatically collected subscription."
           },
           "401": {
             "content": {

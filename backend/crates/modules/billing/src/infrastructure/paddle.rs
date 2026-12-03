@@ -185,6 +185,7 @@ struct ScheduledChange {
 #[derive(Deserialize)]
 struct TransactionData {
     id: String,
+    status: Option<String>,
     checkout: Option<CheckoutData>,
 }
 #[derive(Deserialize)]
@@ -205,7 +206,7 @@ struct PreviewDetails {
 }
 #[derive(Deserialize)]
 struct PreviewTotals {
-    total: String,
+    balance: String,
     currency_code: String,
 }
 #[derive(Deserialize)]
@@ -244,22 +245,7 @@ impl PaddleProvider for PaddleApi {
         let envelope: Envelope<SubscriptionData> = self
             .get(&format!("/subscriptions/{subscription_id}"))
             .await?;
-        Ok(PaddleSubscription {
-            id: envelope.data.id,
-            status: envelope.data.status,
-            price_ids: envelope
-                .data
-                .items
-                .into_iter()
-                .map(|item| item.price.id)
-                .collect(),
-            next_billed_at: envelope.data.next_billed_at,
-            scheduled_cancel_at: envelope.data.scheduled_change.and_then(|change| {
-                (change.action == "cancel")
-                    .then_some(change.effective_at)
-                    .flatten()
-            }),
-        })
+        Ok(subscription_from_data(envelope.data))
     }
 
     async fn create_checkout(&self, price_id: &str) -> Result<PaddleCheckout, ProviderError> {
@@ -278,21 +264,18 @@ impl PaddleProvider for PaddleApi {
             .ok_or(ProviderError::InvalidResponse)?;
         Ok(PaddleCheckout {
             transaction_id: envelope.data.id,
-            url,
+            url: Some(url),
+            status: envelope.data.status,
         })
     }
 
     async fn checkout(&self, transaction_id: &str) -> Result<PaddleCheckout, ProviderError> {
         let envelope: Envelope<TransactionData> =
             self.get(&format!("/transactions/{transaction_id}")).await?;
-        let url = envelope
-            .data
-            .checkout
-            .and_then(|checkout| checkout.url)
-            .ok_or(ProviderError::InvalidResponse)?;
         Ok(PaddleCheckout {
             transaction_id: envelope.data.id,
-            url,
+            url: envelope.data.checkout.and_then(|checkout| checkout.url),
+            status: envelope.data.status,
         })
     }
 
@@ -303,7 +286,7 @@ impl PaddleProvider for PaddleApi {
         mode: ProrationMode,
     ) -> Result<PaddlePreview, ProviderError> {
         let envelope: Envelope<PreviewData> = self
-            .post(
+            .patch(
                 &format!("/subscriptions/{subscription_id}/preview"),
                 serde_json::json!({
                     "items": [{ "price_id": price_id, "quantity": 1 }],
@@ -318,7 +301,7 @@ impl PaddleProvider for PaddleApi {
             });
         };
         let total = transaction.details.totals;
-        let amount_due_now_cents = parse_major_amount_cents(&total.total)?;
+        let amount_due_now_cents = parse_minor_amount(&total.balance)?;
         Ok(PaddlePreview {
             amount_due_now_cents,
             currency_code: total.currency_code,
@@ -421,34 +404,13 @@ fn subscription_from_data(data: SubscriptionData) -> PaddleSubscription {
     }
 }
 
-fn parse_major_amount_cents(amount: &str) -> Result<i64, ProviderError> {
-    let (whole, fraction) = amount.split_once('.').unwrap_or((amount, ""));
-    if whole.is_empty()
-        || fraction.len() > 2
-        || !whole.bytes().all(|byte| byte.is_ascii_digit())
-        || !fraction.bytes().all(|byte| byte.is_ascii_digit())
-    {
+fn parse_minor_amount(amount: &str) -> Result<i64, ProviderError> {
+    if amount.is_empty() || !amount.bytes().all(|byte| byte.is_ascii_digit()) {
         return Err(ProviderError::InvalidResponse);
     }
-    let whole = whole
+    amount
         .parse::<i64>()
-        .map_err(|_| ProviderError::InvalidResponse)?;
-    let fraction = match fraction.len() {
-        0 => 0,
-        1 => {
-            fraction
-                .parse::<i64>()
-                .map_err(|_| ProviderError::InvalidResponse)?
-                * 10
-        }
-        _ => fraction
-            .parse::<i64>()
-            .map_err(|_| ProviderError::InvalidResponse)?,
-    };
-    whole
-        .checked_mul(100)
-        .and_then(|value| value.checked_add(fraction))
-        .ok_or(ProviderError::InvalidResponse)
+        .map_err(|_| ProviderError::InvalidResponse)
 }
 
 #[cfg(test)]
@@ -573,10 +535,10 @@ mod tests {
         let server = MockServer::start().await;
         Mock::given(method("GET"))
             .and(path("/subscriptions/sub_test"))
-            .respond_with(
-                ResponseTemplate::new(200)
-                    .set_body_json(serde_json::json!({"data":{"id":"sub_test","status":"active"}})),
-            )
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "data":{"id":"sub_test","status":"active","items":[{"price":{"id":"pri_current"}}],
+                    "scheduled_change":{"action":"cancel","effective_at":"2027-01-01T00:00:00Z"}}
+            })))
             .expect(1)
             .mount(&server)
             .await;
@@ -599,25 +561,35 @@ mod tests {
             PaddleSubscription {
                 id: "sub_test".into(),
                 status: "active".into(),
-                price_ids: Vec::new(),
+                price_ids: vec!["pri_current".into()],
                 next_billed_at: None,
-                scheduled_cancel_at: None,
+                scheduled_cancel_at: Some(
+                    chrono::DateTime::parse_from_rfc3339("2027-01-01T00:00:00Z")
+                        .unwrap()
+                        .to_utc()
+                ),
             }
         );
         api.cancel_immediately("sub_test").await.unwrap();
     }
 
     #[test]
-    fn parses_provider_major_amounts_without_rounding() {
-        assert_eq!(parse_major_amount_cents("12"), Ok(1200));
-        assert_eq!(parse_major_amount_cents("12.3"), Ok(1230));
-        assert_eq!(parse_major_amount_cents("12.34"), Ok(1234));
+    fn parses_provider_minor_amounts_without_scaling() {
+        assert_eq!(parse_minor_amount("925"), Ok(925));
         assert!(matches!(
-            parse_major_amount_cents("12.345"),
+            parse_minor_amount("12.34"),
             Err(ProviderError::InvalidResponse)
         ));
         assert!(matches!(
-            parse_major_amount_cents("1e2"),
+            parse_minor_amount("1e2"),
+            Err(ProviderError::InvalidResponse)
+        ));
+        assert!(matches!(
+            parse_minor_amount("-1"),
+            Err(ProviderError::InvalidResponse)
+        ));
+        assert!(matches!(
+            parse_minor_amount("9223372036854775808"),
             Err(ProviderError::InvalidResponse)
         ));
     }
@@ -653,14 +625,14 @@ mod tests {
     #[tokio::test]
     async fn previews_change_with_requested_proration_mode_and_returns_due_now() {
         let server = MockServer::start().await;
-        Mock::given(method("POST"))
+        Mock::given(method("PATCH"))
             .and(path("/subscriptions/sub_test/preview"))
             .and(wiremock::matchers::body_json(serde_json::json!({
                 "items": [{ "price_id": "pri_target", "quantity": 1 }],
                 "proration_billing_mode": "prorated_immediately"
             })))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "data":{"immediate_transaction":{"details":{"totals":{"total":"9.25","currency_code":"USD"}}}}
+                "data":{"immediate_transaction":{"details":{"totals":{"balance":"925","total":"1000","currency_code":"USD"}}}}
             })))
             .expect(1)
             .mount(&server)
