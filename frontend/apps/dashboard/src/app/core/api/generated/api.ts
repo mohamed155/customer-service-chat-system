@@ -9243,7 +9243,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDetails'];
         };
       };
-      /** @description Plan is unavailable or tenant has a live Paddle subscription */
+      /** @description Plan unavailable, checkout already paid, a live Paddle subscription exists, or another request is creating a checkout */
       409: {
         headers: {
           [name: string]: unknown;

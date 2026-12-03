@@ -42,15 +42,16 @@ AS $$
 DECLARE
   v_row record;
   v_count integer := 0;
+  v_cutoff timestamptz := clock_timestamp();
 BEGIN
   FOR v_row IN
     SELECT tenant_id,id,plan_id,pending_plan_id,pending_plan_confirmed_at,pending_plan_effective_at
       FROM tenant_subscriptions
      WHERE pending_plan_id IS NOT NULL
        AND ((pending_plan_confirmed_at IS NOT NULL
-             AND pending_plan_effective_at <= clock_timestamp())
+             AND pending_plan_effective_at <= v_cutoff)
          OR (pending_plan_confirmed_at IS NULL
-             AND pending_plan_effective_at < clock_timestamp() - interval '24 hours'))
+             AND pending_plan_effective_at <= v_cutoff - interval '24 hours'))
      ORDER BY pending_plan_effective_at,tenant_id
      LIMIT 100
      FOR UPDATE SKIP LOCKED

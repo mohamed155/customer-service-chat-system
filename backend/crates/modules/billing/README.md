@@ -127,7 +127,9 @@ by that checkout-origin check.
 An already-paid checkout that creates a second live subscription is recorded as a `conflict` provider
 event; the original tenant subscription and plan remain in place. The event appears in Platform →
 Billing → Provider issues and increments `billing_provider_event_issues`. Verify the second payment
-in Paddle and refund it there; do not change the tenant's plan to reconcile the duplicate payment.
+and its subscription ID in Paddle; cancel that duplicate subscription there if it is still live, then
+refund its payment. Do not change the original tenant subscription or local plan to reconcile the
+duplicate payment.
 
 Cancellation requests are stored separately from Paddle-confirmed `cancel_scheduled_at`. Only a
 successful Paddle cancellation response or a newer webhook reporting a scheduled cancellation sets

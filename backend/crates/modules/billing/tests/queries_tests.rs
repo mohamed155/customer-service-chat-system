@@ -76,10 +76,11 @@ async fn tenant_with_explicit_subscription_resolves_correctly() {
 
 #[tokio::test]
 #[serial]
-async fn tenant_lifecycle_hides_an_unconfirmed_plan_change_after_its_effective_time() {
+async fn tenant_lifecycle_hides_expired_unconfirmed_but_keeps_confirmed_downgrades_until_sweep() {
     let Some(pool) = get_pool().await else { return };
     setup(&pool).await;
     let tenant_id = seed_tenant(&pool).await;
+    let confirmed_tenant_id = seed_tenant(&pool).await;
     let current_plan: Uuid = sqlx::query_scalar(
         "SELECT id FROM billing_plans WHERE is_default=true ORDER BY id LIMIT 1",
     )
@@ -91,11 +92,13 @@ async fn tenant_lifecycle_hides_an_unconfirmed_plan_change_after_its_effective_t
         "INSERT INTO tenant_subscriptions \
          (tenant_id,plan_id,status,pending_plan_id,pending_plan_requested_at, \
           pending_plan_effective_at,pending_plan_confirmed_at) \
-         VALUES ($1,$2,'active',$3,now()-interval '10 minutes',now()-interval '5 minutes',NULL)",
+         VALUES ($1,$2,'active',$3,now()-interval '26 hours',now()-interval '25 hours',NULL), \
+                ($4,$2,'active',$3,now()-interval '2 hours',now()-interval '1 hour',now()-interval '30 minutes')",
     )
     .bind(tenant_id)
     .bind(current_plan)
     .bind(pending_plan)
+    .bind(confirmed_tenant_id)
     .execute(&db::testing::seed_pool())
     .await
     .unwrap();
@@ -107,6 +110,15 @@ async fn tenant_lifecycle_hides_an_unconfirmed_plan_change_after_its_effective_t
         lifecycle.pending_change.is_none(),
         "an expired intent retained for webhook matching is no longer pending in the overview"
     );
+
+    let confirmed_lifecycle = billing::queries::tenant_lifecycle(&pool, confirmed_tenant_id)
+        .await
+        .unwrap();
+    let confirmed_change = confirmed_lifecycle
+        .pending_change
+        .expect("confirmed downgrade remains visible until the sweep applies it");
+    assert_eq!(confirmed_change.plan_id, pending_plan);
+    assert!(confirmed_change.confirmed);
 }
 
 // ── token_usage tests ────────────────────────────────────────────

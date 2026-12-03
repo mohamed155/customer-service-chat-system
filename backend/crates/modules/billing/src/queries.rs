@@ -56,8 +56,13 @@ pub async fn tenant_lifecycle(pool: &PgPool, tenant_id: Uuid) -> sqlx::Result<Te
         Err(error) => return Err(error),
     };
     work.commit().await?;
+    let now = Utc::now();
     let pending_change = match (row.2, row.3, row.4) {
-        (Some(plan_id), Some(plan_name), Some(effective_at)) if effective_at > Utc::now() => {
+        (Some(plan_id), Some(plan_name), Some(effective_at))
+            if effective_at > now
+                || row.5.is_some()
+                || effective_at >= now - chrono::Duration::hours(24) =>
+        {
             Some(model::PendingPlanDto {
                 plan_id,
                 plan_name,

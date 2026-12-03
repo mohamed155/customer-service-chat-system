@@ -69,10 +69,11 @@ Paddle subscription. `unknown_price` means no plan links the event's Paddle pric
 tenant's server-side checkout/subscription binding or link the correct monthly USD price, then retry
 only after the reason is corrected. The retry action is audited with its actor and event identifier.
 
-For `conflict` caused by a second completed checkout, the original subscription and plan remain
-authoritative. Confirm the duplicate charge in Paddle and refund the second payment from Paddle's
-transaction view. Leave the tenant subscription unchanged; retrying the conflict event cannot apply a
-second live subscription.
+For `conflict` caused by a second completed checkout, verify the duplicate transaction's subscription
+ID in Paddle. If that duplicate subscription is still live, cancel that subscription in Paddle first;
+a refund alone does not stop its renewals. Then refund the duplicate payment from its Paddle
+transaction view. Leave the original subscription and local plan unchanged; retrying the conflict
+event cannot apply a second live subscription.
 
 Do not edit provider event rows by hand and do not replay unverified request bodies. Paddle's event
 history is the source for a new signed delivery.
