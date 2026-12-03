@@ -426,10 +426,11 @@ fn spawn_workers(
         state.db.clone(),
         state.escalations.clone(),
     ));
+    let paddle_provider = router::configured_paddle_provider(state);
     let billing_provider_events_worker = tokio::spawn(billing::infrastructure::events::run_worker(
         state.db.clone(),
+        paddle_provider.clone(),
     ));
-    let paddle_provider = router::configured_paddle_provider(state);
     let deleted_tenant_cancellation_worker = paddle_provider.map(|provider| {
         tokio::spawn(
             billing::infrastructure::events::run_deleted_tenant_cancellation_worker(

@@ -105,7 +105,7 @@ Audit actions: `billing_plan.created`, `billing_plan.status_changed`,
 `billing_transaction.completed`, `billing_provider_event.retried`,
 `billing_checkout.requested`, `billing_checkout.opened`, `billing_checkout.intent_expired`,
 `billing_plan.change_requested`,
-`billing_plan.change_undo_requested`, `billing_plan.change_undone`,
+`billing_plan.change_undo_requested`, `billing_plan.change_undone`, `billing_plan.change_undo_reconciled`,
 `billing_plan.pending_change_applied`, `billing_plan.pending_change_unconfirmed`,
 `billing_subscription.cancel_requested`, `billing_subscription.cancel_undo_requested`,
 `billing_subscription.cancel_undone`, `billing_payment_method.link_issued`,
@@ -117,12 +117,20 @@ reports missing or canceled is retired and replaced immediately; a paid or compl
 returns `409` and stays for the webhook to reconcile. Replacement rechecks for a live Paddle
 subscription under the tenant advisory lock before retiring the old checkout. Open intents without a Paddle transaction are
 abandoned after two minutes; provider failures and invalid checkout links expire their intents
-immediately so the tenant can retry. Pending downgrade confirmations are applied by
-the billing event worker's periodic database sweep at the recorded effective date; unconfirmed
-intents are dropped 24 hours after their effective date. Expired unconfirmed intents stay available
-for late webhook matching, but are hidden from the overview and plans pending-change views and do not
-prevent a new plan change. Pending downgrade undo uses a separate two-minute reservation marker; a
-failed provider call clears only that marker, preserving the downgrade intent and its confirmation.
+immediately so the tenant can retry. The billing event worker applies confirmed downgrades at
+their effective date. Until then, and while a confirmed due downgrade awaits application, the
+tenant cannot reserve a replacement change. An immediate intent can be hidden from the overview
+and plans after its effective time and still return `409` during its two-minute request reservation.
+The sweep keeps unconfirmed intents for late webhook matching for up to 24 hours after their
+effective date. An eligible replacement may reserve the row before that sweep deadline.
+
+Pending downgrade undo reserves its own token outside the 30-minute renewal window. The sweep
+keeps the downgrade on hold until undo is confirmed or the provider outcome is reconciled.
+A definitive rejection of a first undo releases the reservation and preserves the downgrade.
+A fresh webhook or a worker read of the current Paddle price resolves an ambiguous response.
+The worker starts checking two minutes after the request and retries inconclusive reads after
+one minute. The tenant can retry a recorded ambiguous request while the downgrade is eligible
+for undo. Successful undo records a timestamp fence against older price snapshots.
 Provider-issued checkout and payment-method links are returned only when their origin matches
 the configured checkout origin. Invoice PDF links use Paddle's separate PDF host and are not covered
 by that checkout-origin check.

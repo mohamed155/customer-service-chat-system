@@ -14,8 +14,9 @@ The same worker applies confirmed scheduled plan changes at their stored effecti
 pending downgrade remains after that date, check the subscription's `pending_plan_confirmed_at` and
 the `billing_pending_plan_sweep` worker log. Confirmed changes should switch plans; unconfirmed
 changes are deliberately cleared 24 hours after their effective date while the old plan remains
-active. This grace period lets a late Paddle webhook match the still-stored intent; the expired
-intent is hidden from pending-change views and does not block a replacement plan change.
+active. This grace period lets a late Paddle webhook match the still-stored intent. An effective
+immediate intent can disappear from pending-change views and still return `409` until its two-minute
+request reservation expires.
 
 Paddle's raw subscription status is retained separately from the local access status. `paused`
 stops AI replies and maps to local `canceled`, while the provider subscription remains live and
@@ -46,11 +47,31 @@ that limit; `503` indicates missing Paddle API/checkout-origin configuration, pr
 an open circuit breaker, or an invalid URL returned by Paddle. Check the configured origin against
 the returned URL without copying the signed URL into logs or audit records.
 
-Plan changes remain in flight until their provider call settles. A due intent can be replaced only
-after two minutes without a newer request; failed or stale provider responses cannot clear or confirm
-a replacement intent. Unconfirmed downgrades are dropped 24 hours after their effective time.
+### Plan change state
+
+1. A change reserves a target, a request token, and an effective date. A due unconfirmed intent can
+   be replaced once the request is two minutes old. A confirmed downgrade keeps its reservation
+   until applied or undone.
+2. Undo takes a separate token while preserving the downgrade and its confirmation. The sweep
+   leaves reserved downgrades alone. Webhooks can confirm the target but cannot apply it while the
+   undo is in flight. A definitive rejection of a first undo releases the token. An ambiguous
+   response keeps the token and allows another undo before the effective date and outside the
+   renewal window.
+3. A successful undo clears the intent and records a timestamp fence for older price snapshots.
+   A fresh webhook can resolve a recorded ambiguous outcome. The current price clears the intent
+   and sets the fence, while the target price releases the undo reservation. If no webhook resolves
+   the state, the worker starts checking Paddle two minutes after the undo request, including when
+   the API process stopped before recording its outcome. It retries unavailable or inconclusive
+   reads after one minute. The worker needs the Paddle API credentials described in
+   [Configuration](../configuration.md#optional-no-default). Check the worker log if reads keep failing.
+   The sweep waits for the undo outcome before applying the downgrade.
+4. With no undo reservation, the sweep applies a confirmed downgrade at its effective date or
+   drops an unconfirmed intent 24 hours after that date. If the sweep applies the downgrade first,
+   the undo can no longer reserve it. If the undo reserves first, only its token can finalize the
+   request. Webhook and worker reconciliation also invalidate that token.
 
 Plan-change `409` responses include a reason when Paddle is past due or renewal is within 30 minutes.
+Undo returns the same renewal conflict before attempting a price change in that window.
 The payment-method update action is available only for automatically collected subscriptions in
 `active` or `past_due` status.
 Immediate changes take effect locally only after Paddle reports the selected price; downgrade

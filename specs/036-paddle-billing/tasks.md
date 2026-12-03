@@ -30,8 +30,8 @@ the work is merged.
 
 ### MOH-140 PR #166 review follow-ups
 
-- [x] F1 Keep pending downgrade intent separate from the undo reservation; clear only the reservation
-      after failed Paddle outcomes, and clear both on confirmed undo.
+- [x] F1 Keep pending downgrade intent separate from the undo reservation and clear both on
+      confirmed undo. G2 defines how to resolve ambiguous provider outcomes.
 - [x] F2 Recheck live Paddle subscription state under the tenant advisory lock before replacing a
       canceled or missing checkout.
 - [x] F3 Lock and revalidate the subscription renewal date when reserving a plan change.
@@ -39,6 +39,14 @@ the work is merged.
 - [x] F6 Document paid/completed checkout conflicts and immediate duplicate-subscription cancellation.
 - [x] F7 Hide overdue unconfirmed intents from overview and plans while retaining confirmed intents.
 - [x] F8 Keep billing README, runbook and spec tasks aligned with lifecycle behavior.
+- [x] G1 Exclude reserved undos from the sweep and check ownership when undo completes.
+- [x] G2 Keep ambiguous undos reserved and resolve them by retry, webhook, or a worker price read.
+- [x] G3 Fence older price snapshots after a completed undo.
+- [x] G4 Enforce the renewal window under the subscription lock before undoing a downgrade.
+- [x] G5 Keep confirmed due downgrades reserved until applied.
+- [x] G6 Document visibility, replacement eligibility, and the separate sweep deadline.
+- [x] G7 Arm the renewal boundary only after the Paddle preview request is held.
+- [x] G8 Verify the definitive HTTP rejection and test that old cleanup cannot clear a newer intent.
 - [x] T033 Invoice list and download link
 - [ ] T034 Tenant billing UI with every state, permission handling and mock API
 - [ ] T035 Checkout origin: page, proxy block, policy, deployment docs and tests

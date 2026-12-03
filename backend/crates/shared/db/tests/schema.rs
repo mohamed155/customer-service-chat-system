@@ -230,6 +230,9 @@ async fn paddle_retention_index_and_status_invariant_are_installed() {
     }
     for (table, column) in [
         ("tenant_subscriptions", "pending_plan_undo_requested_at"),
+        ("tenant_subscriptions", "pending_plan_undo_uncertain_at"),
+        ("tenant_subscriptions", "pending_plan_undo_recheck_at"),
+        ("tenant_subscriptions", "pending_plan_undone_at"),
         ("tenant_subscriptions", "cancel_requested_at"),
         ("tenant_subscriptions", "cancel_requested_effective_at"),
         ("billing_provider_events", "scheduled_change_known"),

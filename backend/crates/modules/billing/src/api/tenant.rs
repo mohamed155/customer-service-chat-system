@@ -34,6 +34,8 @@ type ChangeSubscriptionRow = (
     Option<Uuid>,
     Option<DateTime<Utc>>,
     Option<DateTime<Utc>>,
+    Option<DateTime<Utc>>,
+    Option<DateTime<Utc>>,
 );
 type TenantPaddleSubscriptionRow = (
     Uuid,
@@ -43,7 +45,6 @@ type TenantPaddleSubscriptionRow = (
     Option<String>,
     Option<DateTime<Utc>>,
     Option<Uuid>,
-    Option<DateTime<Utc>>,
     Option<DateTime<Utc>>,
     Option<DateTime<Utc>>,
     Option<DateTime<Utc>>,
@@ -978,6 +979,8 @@ struct ChangeContext {
     pending_plan_id: Option<Uuid>,
     pending_requested_at: Option<DateTime<Utc>>,
     pending_effective_at: Option<DateTime<Utc>>,
+    pending_confirmed_at: Option<DateTime<Utc>>,
+    pending_undo_requested_at: Option<DateTime<Utc>>,
 }
 
 async fn change_context(
@@ -992,7 +995,8 @@ async fn change_context(
         })?;
     let current: Option<ChangeSubscriptionRow> = sqlx::query_as(
         "SELECT s.id,s.paddle_subscription_id,s.paddle_status,s.plan_id,p.monthly_price_cents, \
-                s.next_billed_at,s.pending_plan_id,s.pending_plan_requested_at,s.pending_plan_effective_at \
+                s.next_billed_at,s.pending_plan_id,s.pending_plan_requested_at,s.pending_plan_effective_at, \
+                s.pending_plan_confirmed_at,s.pending_plan_undo_requested_at \
          FROM tenant_subscriptions s JOIN billing_plans p ON p.id=s.plan_id \
          WHERE s.tenant_id=$1 AND s.source='paddle' AND s.paddle_subscription_id IS NOT NULL \
          FOR UPDATE OF s",
@@ -1013,6 +1017,8 @@ async fn change_context(
         pending_plan_id,
         pending_requested_at,
         pending_effective_at,
+        pending_confirmed_at,
+        pending_undo_requested_at,
     )) = current
     else {
         return Err(
@@ -1049,6 +1055,8 @@ async fn change_context(
             pending_plan_id,
             pending_requested_at,
             pending_effective_at,
+            pending_confirmed_at,
+            pending_undo_requested_at,
         },
         target,
     ))
@@ -1075,21 +1083,14 @@ fn validate_change_window(context: &ChangeContext, now: DateTime<Utc>) -> Result
         .next_billed_at
         .is_some_and(|next| next <= now + ChronoDuration::minutes(30))
     {
-        return Err(ApiError::conflict(
-            "Plan changes are unavailable within 30 minutes of renewal",
-        )
-        .with_details(vec![kernel::ErrorDetail {
-            field: "payment_method".into(),
-            code: "update_payment_method".into(),
-            message: "Use /tenant/billing/subscription/payment-method to update the payment method"
-                .into(),
-        }])
-        .into_response());
+        return Err(renewal_window_conflict());
     }
     if context.pending_plan_id.is_some()
-        && !(context
-            .pending_effective_at
-            .is_some_and(|effective_at| effective_at <= now)
+        && !(context.pending_confirmed_at.is_none()
+            && context.pending_undo_requested_at.is_none()
+            && context
+                .pending_effective_at
+                .is_some_and(|effective_at| effective_at <= now)
             && context
                 .pending_requested_at
                 .is_some_and(|requested_at| requested_at < now - ChronoDuration::minutes(2)))
@@ -1097,6 +1098,17 @@ fn validate_change_window(context: &ChangeContext, now: DateTime<Utc>) -> Result
         return Err(ApiError::conflict("A plan downgrade is already pending").into_response());
     }
     Ok(())
+}
+
+fn renewal_window_conflict() -> Response {
+    ApiError::conflict("Plan changes are unavailable within 30 minutes of renewal")
+        .with_details(vec![kernel::ErrorDetail {
+            field: "payment_method".into(),
+            code: "update_payment_method".into(),
+            message: "Use /tenant/billing/subscription/payment-method to update the payment method"
+                .into(),
+        }])
+        .into_response()
 }
 
 async fn preview_change(
@@ -1287,10 +1299,12 @@ pub async fn change_plan(
     }
     let saved: Result<Option<DateTime<Utc>>, sqlx::Error> = sqlx::query_scalar(
         "UPDATE tenant_subscriptions SET pending_plan_id=$3,pending_plan_requested_at=clock_timestamp(),
-         pending_plan_effective_at=$4,pending_plan_confirmed_at=NULL,pending_plan_undo_requested_at=NULL
+         pending_plan_effective_at=$4,pending_plan_confirmed_at=NULL
          WHERE tenant_id=$1 AND id=$2 AND plan_id=$5
            AND ($6::boolean=false OR next_billed_at IS NOT DISTINCT FROM $4)
-           AND (pending_plan_id IS NULL OR (pending_plan_effective_at <= clock_timestamp()
+           AND pending_plan_undo_requested_at IS NULL
+           AND (pending_plan_id IS NULL OR (pending_plan_confirmed_at IS NULL
+                AND pending_plan_effective_at <= clock_timestamp()
                 AND pending_plan_requested_at < clock_timestamp()-interval '2 minutes'))
            AND paddle_status IN ('active','trialing')
            AND (next_billed_at IS NULL OR next_billed_at > clock_timestamp()+interval '30 minutes')
@@ -1407,7 +1421,7 @@ async fn clear_pending_plan(
     token: DateTime<Utc>,
 ) {
     if let Ok(mut work) = db::UnitOfWork::begin_for_tenant(pool, tenant_id).await {
-        if let Err(error) = sqlx::query("UPDATE tenant_subscriptions SET pending_plan_id=NULL,pending_plan_requested_at=NULL,pending_plan_effective_at=NULL,pending_plan_confirmed_at=NULL WHERE tenant_id=$1 AND id=$2 AND pending_plan_requested_at=$3").bind(tenant_id).bind(subscription_id).bind(token).execute(work.conn()).await {
+        if let Err(error) = sqlx::query("UPDATE tenant_subscriptions SET pending_plan_id=NULL,pending_plan_requested_at=NULL,pending_plan_effective_at=NULL,pending_plan_confirmed_at=NULL WHERE tenant_id=$1 AND id=$2 AND pending_plan_requested_at=$3 AND pending_plan_undo_requested_at IS NULL").bind(tenant_id).bind(subscription_id).bind(token).execute(work.conn()).await {
             tracing::warn!(error=%error, "failed to clear rejected plan change intent");
         } else if let Err(error) = work.commit().await {
             tracing::warn!(error=%error, "failed to commit rejected plan change cleanup");
@@ -1415,18 +1429,31 @@ async fn clear_pending_plan(
     }
 }
 
-async fn clear_pending_plan_undo_marker(
+async fn record_plan_undo_failure(
     pool: &PgPool,
     tenant_id: Uuid,
     subscription_id: Uuid,
     token: DateTime<Utc>,
+    uncertain: bool,
 ) {
     if let Ok(mut work) = db::UnitOfWork::begin_for_tenant(pool, tenant_id).await {
-        if let Err(error) = sqlx::query("UPDATE tenant_subscriptions SET pending_plan_undo_requested_at=NULL WHERE tenant_id=$1 AND id=$2 AND pending_plan_undo_requested_at=$3")
-            .bind(tenant_id).bind(subscription_id).bind(token).execute(work.conn()).await {
-            tracing::warn!(error=%error, "failed to clear pending plan undo reservation");
+        if let Err(error) = sqlx::query(
+            "UPDATE tenant_subscriptions SET
+               pending_plan_undo_requested_at=CASE WHEN $4 THEN pending_plan_undo_requested_at END,
+               pending_plan_undo_recheck_at=CASE WHEN $4 THEN pending_plan_undo_recheck_at END,
+               pending_plan_undo_uncertain_at=CASE WHEN $4 THEN clock_timestamp() END
+             WHERE tenant_id=$1 AND id=$2 AND pending_plan_undo_requested_at=$3",
+        )
+        .bind(tenant_id)
+        .bind(subscription_id)
+        .bind(token)
+        .bind(uncertain)
+        .execute(work.conn())
+        .await
+        {
+            tracing::warn!(tenant_id=%tenant_id, error=%error, "failed to record plan undo outcome");
         } else if let Err(error) = work.commit().await {
-            tracing::warn!(error=%error, "failed to commit pending plan undo cleanup");
+            tracing::warn!(tenant_id=%tenant_id, error=%error, "failed to commit plan undo outcome");
         }
     }
 }
@@ -1441,7 +1468,6 @@ struct PaddleSubscriptionContext {
     next_billed_at: Option<DateTime<Utc>>,
     pending_plan_id: Option<Uuid>,
     pending_requested_at: Option<DateTime<Utc>>,
-    pending_effective_at: Option<DateTime<Utc>>,
     cancel_scheduled_at: Option<DateTime<Utc>>,
     cancel_requested_at: Option<DateTime<Utc>>,
 }
@@ -1541,7 +1567,7 @@ async fn paddle_subscription_context(
         })?;
     let row: Option<TenantPaddleSubscriptionRow> = sqlx::query_as(
         "SELECT s.id,s.paddle_subscription_id,s.paddle_status,s.plan_id,p.provider_price_id, \
-                s.next_billed_at,s.pending_plan_id,s.pending_plan_requested_at,s.pending_plan_effective_at,s.cancel_scheduled_at,s.cancel_requested_at \
+                s.next_billed_at,s.pending_plan_id,s.pending_plan_requested_at,s.cancel_scheduled_at,s.cancel_requested_at \
          FROM tenant_subscriptions s JOIN billing_plans p ON p.id=s.plan_id \
          WHERE s.tenant_id=$1 AND s.source='paddle' AND s.paddle_subscription_id IS NOT NULL",
     )
@@ -1558,7 +1584,6 @@ async fn paddle_subscription_context(
         next_billed_at,
         pending_plan_id,
         pending_requested_at,
-        pending_effective_at,
         cancel_scheduled_at,
         cancel_requested_at,
     )) = row
@@ -1579,10 +1604,108 @@ async fn paddle_subscription_context(
         next_billed_at,
         pending_plan_id,
         pending_requested_at,
-        pending_effective_at,
         cancel_scheduled_at,
         cancel_requested_at,
     })
+}
+
+#[derive(sqlx::FromRow)]
+struct LockedPendingPlanUndo {
+    next_billed_at: Option<DateTime<Utc>>,
+    pending_plan_effective_at: DateTime<Utc>,
+    pending_plan_undo_requested_at: Option<DateTime<Utc>>,
+    pending_plan_undo_uncertain_at: Option<DateTime<Utc>>,
+}
+
+async fn reserve_plan_undo(
+    pool: &PgPool,
+    tenant_id: Uuid,
+    actor_id: Uuid,
+    context: &PaddleSubscriptionContext,
+) -> Result<(DateTime<Utc>, DateTime<Utc>, bool), Response> {
+    let Some(pending_plan_id) = context.pending_plan_id else {
+        return Err(ApiError::conflict("There is no pending plan change to undo").into_response());
+    };
+    let failed =
+        |error| ApiError::internal_error_from("Plan change undo failed", &error).into_response();
+    let mut work = db::UnitOfWork::begin_for_tenant(pool, tenant_id)
+        .await
+        .map_err(failed)?;
+    let locked: Option<LockedPendingPlanUndo> = sqlx::query_as(
+        "SELECT next_billed_at,pending_plan_effective_at,pending_plan_undo_requested_at,
+                pending_plan_undo_uncertain_at
+         FROM tenant_subscriptions WHERE tenant_id=$1 AND id=$2 AND pending_plan_id=$3
+           AND pending_plan_requested_at=$4 AND paddle_subscription_id=$5 AND plan_id=$6
+           AND paddle_status IN ('active','trialing') AND pending_plan_id IS DISTINCT FROM plan_id
+         FOR UPDATE",
+    )
+    .bind(tenant_id)
+    .bind(context.id)
+    .bind(pending_plan_id)
+    .bind(context.pending_requested_at)
+    .bind(&context.provider_id)
+    .bind(context.plan_id)
+    .fetch_optional(work.conn())
+    .await
+    .map_err(failed)?;
+    let Some(locked) = locked else {
+        return Err(
+            ApiError::conflict("The pending plan change is no longer available").into_response(),
+        );
+    };
+    let now: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
+        .fetch_one(work.conn())
+        .await
+        .map_err(failed)?;
+    let effective_at = locked.pending_plan_effective_at;
+    if effective_at <= now {
+        return Err(
+            ApiError::conflict("The pending plan change is already effective").into_response(),
+        );
+    }
+    if locked
+        .next_billed_at
+        .is_some_and(|next| next <= now + ChronoDuration::minutes(30))
+    {
+        return Err(renewal_window_conflict());
+    }
+    if locked.pending_plan_undo_uncertain_at.is_none()
+        && locked
+            .pending_plan_undo_requested_at
+            .is_some_and(|at| at > now - ChronoDuration::minutes(2))
+    {
+        return Err(ApiError::conflict("An undo is already in progress").into_response());
+    }
+    let undo_token: Option<DateTime<Utc>> = sqlx::query_scalar(
+        "UPDATE tenant_subscriptions
+         SET pending_plan_undo_requested_at=$3,pending_plan_undo_uncertain_at=NULL,
+             pending_plan_undo_recheck_at=$3::timestamptz+interval '2 minutes'
+         WHERE tenant_id=$1 AND id=$2
+           AND (next_billed_at IS NULL OR next_billed_at > clock_timestamp()+interval '30 minutes')
+         RETURNING pending_plan_undo_requested_at",
+    )
+    .bind(tenant_id)
+    .bind(context.id)
+    .bind(now)
+    .fetch_optional(work.conn())
+    .await
+    .map_err(failed)?;
+    let Some(undo_token) = undo_token else {
+        return Err(renewal_window_conflict());
+    };
+    record_action(
+        work.conn(), actor_id, tenant_id, "billing_plan.change_undo_requested",
+        "billing_subscription", &context.id.to_string(),
+        serde_json::json!({"reverted_plan_id":context.plan_id,"pending_plan_id":pending_plan_id,"effective_at":effective_at}),
+    )
+    .await
+    .map_err(|error| ApiError::internal_error_from("Plan change audit failed", &error).into_response())?;
+    work.commit().await.map_err(failed)?;
+    Ok((
+        undo_token,
+        effective_at,
+        locked.pending_plan_undo_requested_at.is_some(),
+    ))
 }
 
 #[utoipa::path(
@@ -1627,56 +1750,26 @@ pub async fn undo_pending_change(
         )
         .into_response();
     }
-    let (Some(pending_plan_id), Some(effective_at)) =
-        (context.pending_plan_id, context.pending_effective_at)
-    else {
-        return ApiError::conflict("There is no pending plan change to undo").into_response();
-    };
-    if pending_plan_id == context.plan_id {
-        return ApiError::conflict("An undo is already in progress").into_response();
-    }
-    if effective_at <= Utc::now() {
-        return ApiError::conflict("The pending plan change is already effective").into_response();
-    }
-    let mut work = match db::UnitOfWork::begin_for_tenant(&pool, ctx.tenant_id).await {
-        Ok(work) => work,
-        Err(error) => {
-            return ApiError::internal_error_from("Plan change undo failed", &error).into_response()
-        }
-    };
-    let undo_token: DateTime<Utc> = match sqlx::query_scalar(
-        "UPDATE tenant_subscriptions SET pending_plan_undo_requested_at=clock_timestamp() WHERE tenant_id=$1 AND id=$2 AND pending_plan_id=$3 AND pending_plan_requested_at=$4 AND pending_plan_id IS DISTINCT FROM plan_id AND pending_plan_effective_at > clock_timestamp() AND (pending_plan_undo_requested_at IS NULL OR pending_plan_undo_requested_at < clock_timestamp()-interval '2 minutes') RETURNING pending_plan_undo_requested_at",
-    )
-    .bind(ctx.tenant_id)
-    .bind(context.id)
-    .bind(pending_plan_id)
-    .bind(context.pending_requested_at)
-    .fetch_optional(work.conn())
-    .await
-    {
-        Ok(Some(token)) => token,
-        Ok(None) => return ApiError::conflict("An undo is already in progress").into_response(),
-        Err(error) => return ApiError::internal_error_from("Plan change undo failed", &error).into_response(),
-    };
-    if let Err(error) = record_action(work.conn(), principal.user_id, ctx.tenant_id, "billing_plan.change_undo_requested", "billing_subscription", &context.id.to_string(), serde_json::json!({"reverted_plan_id":context.plan_id,"pending_plan_id":pending_plan_id,"effective_at":effective_at})).await {
-        return ApiError::internal_error_from("Plan change audit failed", &error).into_response();
-    }
-    if let Err(error) = work.commit().await {
-        return ApiError::internal_error_from("Plan change undo failed", &error).into_response();
-    }
-    match provider
-        .change_subscription(
+    let (undo_token, effective_at, retrying_uncertain_undo) =
+        match reserve_plan_undo(&pool, ctx.tenant_id, principal.user_id, &context).await {
+            Ok(reservation) => reservation,
+            Err(response) => return response,
+        };
+    // Keep the provider call shorter than the two-minute recovery delay.
+    let changed = tokio::time::timeout(
+        Duration::from_secs(60),
+        provider.change_subscription(
             &context.provider_id,
             &context.price_id,
             ProrationMode::DoNotBill,
-        )
-        .await
-    {
+        ),
+    )
+    .await
+    .unwrap_or(Err(ProviderError::Request));
+    match changed {
         Ok(changed)
-            if changed
-                .price_ids
-                .iter()
-                .any(|price| price == &context.price_id) =>
+            if changed.id == context.provider_id
+                && changed.price_ids.as_slice() == std::slice::from_ref(&context.price_id) =>
         {
             let mut work = match db::UnitOfWork::begin_for_tenant(&pool, ctx.tenant_id).await {
                 Ok(work) => work,
@@ -1685,8 +1778,26 @@ pub async fn undo_pending_change(
                         .into_response()
                 }
             };
-            if let Err(error) = sqlx::query("UPDATE tenant_subscriptions SET pending_plan_id=NULL,pending_plan_requested_at=NULL,pending_plan_effective_at=NULL,pending_plan_confirmed_at=NULL,pending_plan_undo_requested_at=NULL WHERE tenant_id=$1 AND id=$2 AND pending_plan_undo_requested_at=$3").bind(ctx.tenant_id).bind(context.id).bind(undo_token).execute(work.conn()).await {
-                return ApiError::internal_error_from("Plan change undo failed", &error).into_response();
+            let completed = sqlx::query(
+                "UPDATE tenant_subscriptions SET
+                   pending_plan_id=NULL,pending_plan_requested_at=NULL,pending_plan_effective_at=NULL,
+                   pending_plan_confirmed_at=NULL,pending_plan_undo_requested_at=NULL,
+                   pending_plan_undo_uncertain_at=NULL,pending_plan_undo_recheck_at=NULL,
+                   pending_plan_undone_at=GREATEST(pending_plan_undone_at,clock_timestamp())
+                 WHERE tenant_id=$1 AND id=$2 AND pending_plan_undo_requested_at=$3",
+            ).bind(ctx.tenant_id).bind(context.id).bind(undo_token).execute(work.conn()).await;
+            match completed {
+                Ok(result) if result.rows_affected() == 0 => {
+                    return ApiError::conflict(
+                        "The pending plan change was reconciled; reload billing",
+                    )
+                    .into_response();
+                }
+                Err(error) => {
+                    return ApiError::internal_error_from("Plan change undo failed", &error)
+                        .into_response()
+                }
+                Ok(_) => {}
             }
             if let Err(error) = record_action(
                 work.conn(),
@@ -1716,7 +1827,7 @@ pub async fn undo_pending_change(
                 .into_response()
         }
         Ok(_) => {
-            clear_pending_plan_undo_marker(&pool, ctx.tenant_id, context.id, undo_token).await;
+            record_plan_undo_failure(&pool, ctx.tenant_id, context.id, undo_token, true).await;
             ApiError::service_unavailable(
                 "Paddle did not confirm the restored subscription plan",
                 Duration::from_secs(30),
@@ -1724,7 +1835,9 @@ pub async fn undo_pending_change(
             .into_response()
         }
         Err(error) => {
-            clear_pending_plan_undo_marker(&pool, ctx.tenant_id, context.id, undo_token).await;
+            let uncertain =
+                retrying_uncertain_undo || !matches!(error, ProviderError::HttpStatus(400..=499));
+            record_plan_undo_failure(&pool, ctx.tenant_id, context.id, undo_token, uncertain).await;
             provider_unavailable(error)
         }
     }
