@@ -138,6 +138,37 @@ pub async fn insert_tenant(pool: &PgPool, name: &str, slug: &str) -> uuid::Uuid 
         .expect("inserting the fixture tenant failed")
 }
 
+/// Inserts a user and active tenant membership for a test fixture, returning the user ID.
+/// This keeps tests in other modules from naming identity or tenancy tables in their SQL.
+pub async fn insert_tenant_member(
+    pool: &PgPool,
+    tenant_id: uuid::Uuid,
+    email: &str,
+    display_name: &str,
+    role: &str,
+) -> uuid::Uuid {
+    let mut tx = pool.begin().await.expect("beginning member fixture failed");
+    let user_id =
+        sqlx::query_scalar("INSERT INTO users (email, display_name) VALUES ($1, $2) RETURNING id")
+            .bind(email)
+            .bind(display_name)
+            .fetch_one(&mut *tx)
+            .await
+            .expect("inserting member fixture user failed");
+    sqlx::query(
+        "INSERT INTO tenant_memberships (tenant_id, user_id, role, status) \
+         VALUES ($1, $2, $3, 'active')",
+    )
+    .bind(tenant_id)
+    .bind(user_id)
+    .bind(role)
+    .execute(&mut *tx)
+    .await
+    .expect("inserting member fixture membership failed");
+    tx.commit().await.expect("committing member fixture failed");
+    user_id
+}
+
 /// A pool for test **fixtures and assertions** on tables under forced Row-Level Security.
 ///
 /// `app_runtime`, the role the code under test runs as, sees only the tenant the transaction set,

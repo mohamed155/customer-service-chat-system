@@ -155,7 +155,16 @@ struct Envelope<T> {
 struct PriceData {
     id: String,
     unit_price: UnitPrice,
+    #[serde(deserialize_with = "deserialize_required_nullable")]
     billing_cycle: Option<BillingCycle>,
+}
+
+fn deserialize_required_nullable<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer)
 }
 #[derive(Deserialize)]
 struct UnitPrice {
@@ -283,6 +292,15 @@ mod tests {
             )
             .mount(&server)
             .await;
+        Mock::given(method("GET"))
+            .and(path("/prices/pri_missing_cycle"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({"data":{
+                    "id":"pri_missing_cycle","unit_price":{"amount":"1299","currency_code":"USD"}
+                }})),
+            )
+            .mount(&server)
+            .await;
         let api = client(server.uri());
         assert!(matches!(
             api.get_price("pri_one_time").await,
@@ -290,6 +308,10 @@ mod tests {
         ));
         assert!(matches!(
             api.get_price("pri_malformed_cycle").await,
+            Err(ProviderError::InvalidResponse)
+        ));
+        assert!(matches!(
+            api.get_price("pri_missing_cycle").await,
             Err(ProviderError::InvalidResponse)
         ));
     }

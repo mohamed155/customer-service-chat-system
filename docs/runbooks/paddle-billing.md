@@ -14,6 +14,11 @@ Paddle's raw subscription status is retained separately from the local access st
 stops AI replies and maps to local `canceled`, while the provider subscription remains live and
 cannot be replaced manually until Paddle reports `canceled`. A later `active` event resumes access.
 
+An `expired` checkout has timed out locally. A manual plan assignment after a Paddle subscription
+detaches all tenant checkouts in `open`, `completed`, or `expired` state, whether bound or unbound.
+Late webhook events for detached checkouts are recorded as ignored and cannot replace the manual
+plan.
+
 ## Review an issue
 
 Open **Platform → Billing → Provider issues**. `unmatched` means no checkout transaction or bound

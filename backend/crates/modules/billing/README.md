@@ -61,7 +61,9 @@ Migrations: `0059_billing_foundation.sql`, `0107_paddle_billing_foundation.sql`,
 
 Tenant-owned rows use the tenant Unit of Work and RLS. Tenant mapping for provider events is only
 through server-created checkout transaction and subscription bindings via audited `xtenant`
-functions.
+functions. An `expired` checkout has timed out locally. A manual assignment after a Paddle
+subscription detaches all tenant checkouts in `open`, `completed`, or `expired` state regardless of
+whether they have a subscription binding, so late events are ignored.
 
 ## Events
 

@@ -1051,17 +1051,18 @@ async fn paddle_webhook_stores_normalized_events_once_and_rejects_bad_signatures
         .await
         .unwrap();
     assert_eq!(pending_response.status(), StatusCode::OK);
-    let pending_applied_at: Option<chrono::DateTime<chrono::Utc>> = sqlx::query_scalar(
-        "SELECT applied_at FROM billing_provider_events WHERE paddle_event_id=$1",
+    let pending_state: (String, Option<chrono::DateTime<chrono::Utc>>) = sqlx::query_as(
+        "SELECT state,applied_at FROM billing_provider_events WHERE paddle_event_id=$1",
     )
     .bind(&pending_event_id)
     .fetch_one(&pool)
     .await
     .unwrap();
     assert!(
-        pending_applied_at.is_none(),
+        pending_state.1.is_none(),
         "pending intake remains eligible for processing"
     );
+    assert_eq!(pending_state.0, "pending");
 
     let invalid = app
         .oneshot(

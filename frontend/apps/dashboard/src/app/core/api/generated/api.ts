@@ -6489,6 +6489,13 @@ export interface operations {
           'application/json': components['schemas']['ProviderIssueList'];
         };
       };
+      /** @description Invalid query parameters */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
       /** @description Unauthenticated */
       401: {
         headers: {

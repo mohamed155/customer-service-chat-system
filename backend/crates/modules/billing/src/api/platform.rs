@@ -201,6 +201,7 @@ pub async fn link_price(
     params(IssuesQuery), responses((status=200, description="Unresolved Paddle events", body=ProviderIssueList),
         (status=401, description="Unauthenticated", body=kernel::ErrorEnvelope),
         (status=403, description="Forbidden", body=kernel::ErrorEnvelope), (status=422, description="Invalid cursor", body=kernel::ErrorEnvelope),
+        (status=400, description="Invalid query parameters"),
         (status=500, description="Internal server error", body=kernel::ErrorEnvelope)),
     security(("session_cookie" = []))
 )]
@@ -244,6 +245,56 @@ pub async fn list_issues(State(pool): State<PgPool>, Query(query): Query<IssuesQ
         Json(ProviderIssueList { items, next_cursor }),
     )
         .into_response()
+}
+
+#[cfg(test)]
+mod query_extractor_tests {
+    #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
+
+    use super::list_issues;
+    use axum::{
+        body::Body,
+        http::{header, Request, StatusCode},
+        routing::get,
+        Router,
+    };
+    use http_body_util::BodyExt;
+    use std::time::Duration;
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn non_numeric_limit_returns_the_framework_plain_text_400() {
+        let pool = db::lazy_pool(
+            "postgres://unreachable:5432/test",
+            1,
+            Duration::from_secs(1),
+        );
+        let app = Router::new()
+            .route("/issues", get(list_issues))
+            .with_state(pool);
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/issues?limit=not-a-number")
+                    .body(Body::empty())
+                    .expect("request builds"),
+            )
+            .await
+            .expect("router responds");
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            response.headers()[header::CONTENT_TYPE],
+            "text/plain; charset=utf-8"
+        );
+        let body = response
+            .into_body()
+            .collect()
+            .await
+            .expect("body reads")
+            .to_bytes();
+        assert!(!body.is_empty(), "framework rejection has a body: {body:?}");
+        eprintln!("observed non-numeric limit 400 body: {body:?}");
+    }
 }
 
 #[utoipa::path(

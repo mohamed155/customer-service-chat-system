@@ -141,7 +141,7 @@ This is the authoritative inventory of every endpoint the OpenAPI document MUST 
 | GET | `/platform/billing/subscriptions` | — | 200 `SubscriptionListResponse` | 401, 403 | cookie | `platform.billing.view` |
 | PUT | `/platform/billing/tenants/{tenant_id}/subscription` | `PutSubscriptionRequest` | 200 `SubscriptionDto` | 401, 403, 404, 409, 422 | cookie | `platform.billing.manage` |
 | PUT | `/platform/billing/plans/{plan_id}/provider-price` | `ProviderPriceRequest` | 200 `PlanDto` | 401, 403, 404, 409, 422, 500, 503 | cookie | `platform.billing.manage` |
-| GET | `/platform/billing/issues` | query (cursor, limit) | 200 `ProviderIssueList` | 401, 403, 422, 500 | cookie | `platform.billing.view` |
+| GET | `/platform/billing/issues` | query (cursor, limit) | 200 `ProviderIssueList` | 400, 401, 403, 422, 500 | cookie | `platform.billing.view` |
 | POST | `/platform/billing/events/{id}/retry` | — | 202 | 401, 403, 404, 500 | cookie | `platform.billing.manage` |
 
 ## Tenant — billing (tag: billing)

@@ -30,6 +30,8 @@ BEGIN
     RETURN;
   END IF;
 
+  PERFORM pg_advisory_xact_lock(hashtextextended(p_tenant_id::text, 0));
+
   SELECT s.id, s.plan_id, s.status, s.source, s.paddle_subscription_id, s.paddle_status,
          s.past_due_since INTO v_before
     FROM tenant_subscriptions s WHERE s.tenant_id = p_tenant_id FOR UPDATE;
@@ -48,8 +50,7 @@ BEGIN
     UPDATE billing_checkouts
        SET status='detached'
      WHERE tenant_id=p_tenant_id
-       AND (status IN ('open','completed')
-            OR (status='expired' AND bound_subscription_id=v_before.paddle_subscription_id));
+       AND status IN ('open','completed','expired');
   END IF;
 
   INSERT INTO tenant_subscriptions

@@ -667,6 +667,71 @@ async fn platform_subscription_set_refuses_a_live_provider_managed_subscription(
 }
 
 #[tokio::test]
+async fn platform_subscription_set_waits_for_the_provider_event_tenant_lock() {
+    if !can_run() {
+        return;
+    }
+    let mut lock_tx = db::testing::owner_tx().await;
+    db::testing::become_platform(&mut lock_tx).await;
+    let tenant = seed_tenant(&mut lock_tx).await;
+    let actor = seed_user(&mut lock_tx).await;
+    let plan: Uuid = sqlx::query_scalar("SELECT id FROM billing_plans ORDER BY created_at LIMIT 1")
+        .fetch_one(&mut *lock_tx)
+        .await
+        .unwrap();
+    let paddle_id = format!("sub_lock_{}", Uuid::now_v7().simple());
+    sqlx::query(
+        "INSERT INTO tenant_subscriptions \
+         (tenant_id,plan_id,status,source,paddle_subscription_id,paddle_status) \
+         VALUES ($1,$2,'canceled','paddle',$3,'canceled')",
+    )
+    .bind(tenant)
+    .bind(plan)
+    .bind(paddle_id)
+    .execute(&mut *lock_tx)
+    .await
+    .unwrap();
+    lock_tx.commit().await.unwrap();
+
+    let mut lock_tx = db::testing::owner_tx().await;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+        .bind(tenant.to_string())
+        .execute(&mut *lock_tx)
+        .await
+        .unwrap();
+
+    let mut setter = tokio::spawn(async move {
+        let mut set_tx = db::testing::owner_tx().await;
+        db::testing::become_runtime(&mut set_tx).await;
+        let outcome: String = sqlx::query_scalar(
+            "SELECT outcome FROM xtenant.platform_subscription_set($1,$2,$3,'active')",
+        )
+        .bind(actor)
+        .bind(tenant)
+        .bind(plan)
+        .fetch_one(&mut *set_tx)
+        .await
+        .unwrap();
+        set_tx.commit().await.unwrap();
+        outcome
+    });
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(100), &mut setter)
+            .await
+            .is_err(),
+        "manual assignment must wait for provider event work under the tenant lock"
+    );
+    lock_tx.rollback().await.unwrap();
+    assert_eq!(
+        tokio::time::timeout(std::time::Duration::from_secs(5), &mut setter)
+            .await
+            .unwrap()
+            .unwrap(),
+        "ok"
+    );
+}
+
+#[tokio::test]
 async fn platform_subscription_set_detaches_canceled_provider_and_tracks_manual_grace() {
     if !can_run() {
         return;
@@ -752,7 +817,18 @@ async fn platform_subscription_set_detaches_canceled_provider_and_tracks_manual_
             .fetch_one(&mut *tx)
             .await
             .unwrap();
-    assert_eq!(unbound_expired_mapping, Some(tenant));
+    assert_eq!(unbound_expired_mapping, None);
+    let unbound_expired_detached: bool =
+        sqlx::query_scalar("SELECT xtenant.billing_provider_event_is_detached($1,NULL,$2)")
+            .bind(&expired_unbound_transaction)
+            .bind(format!(
+                "evt_late_unbound_detached_{}",
+                Uuid::now_v7().simple()
+            ))
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+    assert!(unbound_expired_detached);
 
     db::testing::become_platform(&mut tx).await;
     let state: (
