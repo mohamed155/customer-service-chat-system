@@ -148,6 +148,13 @@ async fn run_migrations_succeeds() {
         (104, "ai model price audit action"),
         (105, "platform ai cost analytics"),
         (106, "validate ai usage cost constraints"),
+        (107, "paddle billing foundation"),
+        (108, "validate paddle billing foundation"),
+        (109, "paddle event resolution"),
+        (110, "billing workers"),
+        (111, "validate billing workers"),
+        (112, "paddle billing safety indexes"),
+        (113, "validate paddle status"),
     ];
     assert_eq!(
         rows.len(),
@@ -172,6 +179,121 @@ async fn run_migrations_idempotent() {
     };
     db::testing::migrate().await;
     db::testing::migrate().await;
+}
+
+#[tokio::test]
+async fn paddle_retention_index_and_status_invariant_are_installed() {
+    let Some(pool) = get_pool().await else { return };
+    db::testing::migrate().await;
+    let index_definition: String = sqlx::query_scalar(
+        "SELECT indexdef FROM pg_indexes WHERE schemaname='public' AND indexname='billing_provider_events_applied_retention_idx'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(index_definition.contains("(applied_at, id)"));
+    assert!(index_definition.contains("state = ANY"));
+
+    let validated: bool = sqlx::query_scalar(
+        "SELECT convalidated FROM pg_constraint WHERE conname='tenant_subscriptions_paddle_status_required_check'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(validated);
+
+    let checkout_status_check: String = sqlx::query_scalar(
+        "SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname='billing_checkouts_status_check'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(checkout_status_check.contains("expired"));
+    assert!(checkout_status_check.contains("detached"));
+}
+
+#[tokio::test]
+async fn paddle_backfill_preserves_existing_past_due_grace_in_a_pre_migration_table() {
+    if get_pool().await.is_none() {
+        return;
+    }
+    db::testing::migrate().await;
+    let pool = db::testing::owner_pool();
+    let mut tx = pool.begin().await.unwrap();
+    let tenant_id: uuid::Uuid =
+        sqlx::query_scalar("INSERT INTO tenants (name,slug) VALUES ($1,$2) RETURNING id")
+            .bind(format!("billing migration {}", uuid::Uuid::new_v4()))
+            .bind(format!("bill-migration-{}", uuid::Uuid::new_v4().simple()))
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+    let plan_id: uuid::Uuid = sqlx::query_scalar("SELECT id FROM billing_plans WHERE is_default")
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query("SET LOCAL ROLE app_platform")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO tenant_subscriptions (tenant_id,plan_id,status,past_due_since,updated_at) \
+         VALUES ($1,$2,'past_due',now()-interval '8 days',now()-interval '10 days')",
+    )
+    .bind(tenant_id)
+    .bind(plan_id)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    sqlx::query("RESET ROLE").execute(&mut *tx).await.unwrap();
+    sqlx::query("ALTER TABLE tenant_subscriptions DROP CONSTRAINT tenant_subscriptions_past_due_since_check")
+        .execute(&mut *tx).await.unwrap();
+    sqlx::query("SET LOCAL ROLE app_platform")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE tenant_subscriptions SET past_due_since=NULL WHERE tenant_id=$1")
+        .bind(tenant_id)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE tenant_subscriptions SET past_due_since=LEAST(updated_at,now()-interval '7 days') \
+         WHERE tenant_id=$1 AND status='past_due'",
+    )
+    .bind(tenant_id)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO billing_emails (tenant_id,kind,period_started_at,available_at) \
+         SELECT tenant_id,'paused',past_due_since,now() FROM tenant_subscriptions \
+         WHERE tenant_id=$1 AND status='past_due' AND past_due_since+interval '7 days'<=now() \
+         ON CONFLICT (tenant_id,kind,period_started_at) DO NOTHING",
+    )
+    .bind(tenant_id)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    let backfilled: chrono::DateTime<chrono::Utc> =
+        sqlx::query_scalar("SELECT past_due_since FROM tenant_subscriptions WHERE tenant_id=$1")
+            .bind(tenant_id)
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+    assert!(backfilled <= chrono::Utc::now() - chrono::Duration::days(7));
+    let queued: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM billing_emails WHERE tenant_id=$1 AND kind='paused' AND period_started_at=$2",
+    )
+    .bind(tenant_id)
+    .bind(backfilled)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    assert_eq!(
+        queued, 1,
+        "migration backfill should enqueue one paused notice"
+    );
+    tx.rollback().await.unwrap();
 }
 
 #[tokio::test]

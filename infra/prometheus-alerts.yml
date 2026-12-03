@@ -1,4 +1,29 @@
 groups:
+  - name: paddle_billing
+    rules:
+      - alert: PaddleBillingEventQueueStale
+        expr: billing_provider_events_oldest_due_seconds > 300
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Paddle billing events are delayed"
+          description: >
+            A due provider event has been waiting over five minutes. Check the billing worker,
+            database readiness and Paddle issue list; do not replay an event until its normalized
+            state has been reviewed (docs/runbooks/paddle-billing.md).
+          runbook_url: "https://github.com/mohamed155/customer-service-chat-system/blob/master/docs/runbooks/paddle-billing.md"
+      - alert: PaddleBillingProviderIssues
+        expr: billing_provider_event_issues > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Paddle billing events need review"
+          description: >
+            The platform billing issue list contains failed, unmatched, conflicting, or
+            unknown-price events. Review the provider event and price mapping before retrying it.
+          runbook_url: "https://github.com/mohamed155/customer-service-chat-system/blob/master/docs/runbooks/paddle-billing.md"
   - name: ai_usage_pricing
     rules:
       - alert: AiUsageUnknownModelPrice

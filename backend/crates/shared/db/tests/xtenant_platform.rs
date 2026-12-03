@@ -616,6 +616,337 @@ async fn platform_ai_cost_analytics_audits_each_actor_and_rejects_null_actor() {
     tx.rollback().await.unwrap();
 }
 
+#[tokio::test]
+async fn platform_subscription_set_refuses_a_live_provider_managed_subscription() {
+    if !can_run() {
+        return;
+    }
+    let mut tx = db::testing::owner_tx().await;
+    db::testing::become_platform(&mut tx).await;
+    let tenant = seed_tenant(&mut tx).await;
+    let plan: Uuid = sqlx::query_scalar("SELECT id FROM billing_plans ORDER BY created_at LIMIT 1")
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    let paddle_id = format!("sub_{}", Uuid::now_v7().simple());
+    sqlx::query(
+        "INSERT INTO tenant_subscriptions \
+         (tenant_id, plan_id, status, source, paddle_subscription_id, paddle_customer_id, paddle_status, past_due_since) \
+         VALUES ($1, $2, 'active', 'paddle', $3, 'ctm_fixture', 'active', NULL)",
+    )
+    .bind(tenant)
+    .bind(plan)
+    .bind(&paddle_id)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+
+    db::testing::become_runtime(&mut tx).await;
+    let result: (String, Option<Uuid>, Option<Uuid>, Option<String>) = sqlx::query_as(
+        "SELECT outcome, subscription_id, plan_id, status \
+         FROM xtenant.platform_subscription_set(NULL, $1, $2, 'canceled')",
+    )
+    .bind(tenant)
+    .bind(plan)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    assert_eq!(result.0, "provider_managed");
+    assert!(result.1.is_none());
+
+    db::testing::become_platform(&mut tx).await;
+    let state: (String, String, Option<String>) = sqlx::query_as(
+        "SELECT status, source, paddle_subscription_id FROM tenant_subscriptions WHERE tenant_id = $1",
+    )
+    .bind(tenant)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    assert_eq!(state, ("active".into(), "paddle".into(), Some(paddle_id)));
+    tx.rollback().await.unwrap();
+}
+
+#[tokio::test]
+async fn platform_subscription_set_waits_for_the_provider_event_tenant_lock() {
+    if !can_run() {
+        return;
+    }
+    let mut lock_tx = db::testing::owner_tx().await;
+    db::testing::become_platform(&mut lock_tx).await;
+    let tenant = seed_tenant(&mut lock_tx).await;
+    let actor = seed_user(&mut lock_tx).await;
+    let plan: Uuid = sqlx::query_scalar("SELECT id FROM billing_plans ORDER BY created_at LIMIT 1")
+        .fetch_one(&mut *lock_tx)
+        .await
+        .unwrap();
+    let paddle_id = format!("sub_lock_{}", Uuid::now_v7().simple());
+    sqlx::query(
+        "INSERT INTO tenant_subscriptions \
+         (tenant_id,plan_id,status,source,paddle_subscription_id,paddle_status) \
+         VALUES ($1,$2,'canceled','paddle',$3,'canceled')",
+    )
+    .bind(tenant)
+    .bind(plan)
+    .bind(paddle_id)
+    .execute(&mut *lock_tx)
+    .await
+    .unwrap();
+    lock_tx.commit().await.unwrap();
+
+    let mut lock_tx = db::testing::owner_tx().await;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+        .bind(tenant.to_string())
+        .execute(&mut *lock_tx)
+        .await
+        .unwrap();
+
+    let mut setter = tokio::spawn(async move {
+        let mut set_tx = db::testing::owner_tx().await;
+        db::testing::become_runtime(&mut set_tx).await;
+        let outcome: String = sqlx::query_scalar(
+            "SELECT outcome FROM xtenant.platform_subscription_set($1,$2,$3,'active')",
+        )
+        .bind(actor)
+        .bind(tenant)
+        .bind(plan)
+        .fetch_one(&mut *set_tx)
+        .await
+        .unwrap();
+        set_tx.commit().await.unwrap();
+        outcome
+    });
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(100), &mut setter)
+            .await
+            .is_err(),
+        "manual assignment must wait for provider event work under the tenant lock"
+    );
+    lock_tx.rollback().await.unwrap();
+    assert_eq!(
+        tokio::time::timeout(std::time::Duration::from_secs(5), &mut setter)
+            .await
+            .unwrap()
+            .unwrap(),
+        "ok"
+    );
+}
+
+#[tokio::test]
+async fn platform_subscription_set_detaches_canceled_provider_and_tracks_manual_grace() {
+    if !can_run() {
+        return;
+    }
+    let mut tx = db::testing::owner_tx().await;
+    db::testing::become_platform(&mut tx).await;
+    let tenant = seed_tenant(&mut tx).await;
+    let actor = seed_user(&mut tx).await;
+    let plan: Uuid = sqlx::query_scalar("SELECT id FROM billing_plans ORDER BY created_at LIMIT 1")
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    let paddle_id = format!("sub_{}", Uuid::now_v7().simple());
+    sqlx::query(
+        "INSERT INTO tenant_subscriptions \
+         (tenant_id, plan_id, status, source, paddle_subscription_id, paddle_customer_id, paddle_status) \
+         VALUES ($1, $2, 'canceled', 'paddle', $3, 'ctm_fixture', 'canceled')",
+    )
+    .bind(tenant)
+    .bind(plan)
+    .bind(&paddle_id)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    let expired_bound_transaction = format!("txn_expired_bound_{}", Uuid::now_v7().simple());
+    let expired_unbound_transaction = format!("txn_expired_unbound_{}", Uuid::now_v7().simple());
+    for (transaction_id, bound_subscription_id) in [
+        (&expired_bound_transaction, Some(paddle_id.as_str())),
+        (&expired_unbound_transaction, None),
+    ] {
+        sqlx::query(
+            "INSERT INTO billing_checkouts \
+             (tenant_id,plan_id,paddle_transaction_id,bound_subscription_id,status,expires_at) \
+             VALUES ($1,$2,$3,$4,'expired',now()-interval '1 day')",
+        )
+        .bind(tenant)
+        .bind(plan)
+        .bind(transaction_id)
+        .bind(bound_subscription_id)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    }
+
+    db::testing::become_runtime(&mut tx).await;
+    let outcome: String = sqlx::query_scalar(
+        "SELECT outcome FROM xtenant.platform_subscription_set($1, $2, $3, 'past_due')",
+    )
+    .bind(actor)
+    .bind(tenant)
+    .bind(plan)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    assert_eq!(outcome, "ok");
+
+    let old_subscription_mapping: Option<Uuid> =
+        sqlx::query_scalar("SELECT xtenant.billing_provider_event_tenant(NULL,$1,$2)")
+            .bind(&paddle_id)
+            .bind(format!("evt_late_old_{}", Uuid::now_v7().simple()))
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+    assert_eq!(
+        old_subscription_mapping, None,
+        "late event must not resolve to the tenant"
+    );
+    let old_subscription_detached: bool =
+        sqlx::query_scalar("SELECT xtenant.billing_provider_event_is_detached(NULL,$1,$2)")
+            .bind(&paddle_id)
+            .bind(format!("evt_late_old_detached_{}", Uuid::now_v7().simple()))
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+    assert!(
+        old_subscription_detached,
+        "late event must be ignored as detached"
+    );
+    let unbound_expired_mapping: Option<Uuid> =
+        sqlx::query_scalar("SELECT xtenant.billing_provider_event_tenant($1,NULL,$2)")
+            .bind(&expired_unbound_transaction)
+            .bind(format!("evt_late_unbound_{}", Uuid::now_v7().simple()))
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+    assert_eq!(unbound_expired_mapping, None);
+    let unbound_expired_detached: bool =
+        sqlx::query_scalar("SELECT xtenant.billing_provider_event_is_detached($1,NULL,$2)")
+            .bind(&expired_unbound_transaction)
+            .bind(format!(
+                "evt_late_unbound_detached_{}",
+                Uuid::now_v7().simple()
+            ))
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+    assert!(unbound_expired_detached);
+
+    db::testing::become_platform(&mut tx).await;
+    let state: (
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<chrono::DateTime<chrono::Utc>>,
+    ) = sqlx::query_as(
+        "SELECT status, source, paddle_subscription_id, paddle_customer_id, past_due_since \
+             FROM tenant_subscriptions WHERE tenant_id = $1",
+    )
+    .bind(tenant)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    assert_eq!(state.0, "past_due");
+    assert_eq!(state.1, "manual");
+    assert!(state.2.is_none());
+    assert!(state.3.is_none());
+    assert!(state.4.is_some());
+
+    db::testing::become_platform(&mut tx).await;
+    let paused_tenant = seed_tenant(&mut tx).await;
+    let paused_paddle_id = format!("sub_paused_{}", Uuid::now_v7().simple());
+    sqlx::query(
+        "INSERT INTO tenant_subscriptions \
+         (tenant_id, plan_id, status, source, paddle_subscription_id, paddle_status) \
+         VALUES ($1, $2, 'canceled', 'paddle', $3, 'paused')",
+    )
+    .bind(paused_tenant)
+    .bind(plan)
+    .bind(&paused_paddle_id)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    db::testing::become_runtime(&mut tx).await;
+    let paused_outcome: String = sqlx::query_scalar(
+        "SELECT outcome FROM xtenant.platform_subscription_set($1, $2, $3, 'active')",
+    )
+    .bind(actor)
+    .bind(paused_tenant)
+    .bind(plan)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    assert_eq!(paused_outcome, "provider_managed");
+    tx.rollback().await.unwrap();
+}
+
+#[tokio::test]
+async fn billing_provider_event_resolution_keeps_expired_checkouts_matchable() {
+    if !can_run() {
+        return;
+    }
+    let mut tx = db::testing::owner_tx().await;
+    db::testing::become_platform(&mut tx).await;
+    let tenant = seed_tenant(&mut tx).await;
+    let plan: Uuid = sqlx::query_scalar("SELECT id FROM billing_plans ORDER BY created_at LIMIT 1")
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    let expired_transaction = format!("txn_expired_{}", Uuid::new_v4().simple());
+    let detached_transaction = format!("txn_detached_{}", Uuid::new_v4().simple());
+    for (transaction_id, status) in [
+        (&expired_transaction, "expired"),
+        (&detached_transaction, "detached"),
+    ] {
+        sqlx::query(
+            "INSERT INTO billing_checkouts (tenant_id,plan_id,paddle_transaction_id,status,expires_at) \
+             VALUES ($1,$2,$3,$4,now()-interval '1 day')",
+        )
+        .bind(tenant)
+        .bind(plan)
+        .bind(transaction_id)
+        .bind(status)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    }
+
+    db::testing::become_runtime(&mut tx).await;
+    let expired_mapping: Option<Uuid> =
+        sqlx::query_scalar("SELECT xtenant.billing_provider_event_tenant($1,NULL,$2)")
+            .bind(&expired_transaction)
+            .bind(format!("evt_expired_{}", Uuid::new_v4().simple()))
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+    assert_eq!(expired_mapping, Some(tenant));
+    let expired_is_detached: bool =
+        sqlx::query_scalar("SELECT xtenant.billing_provider_event_is_detached($1,NULL,$2)")
+            .bind(&expired_transaction)
+            .bind(format!("evt_expired_detached_{}", Uuid::new_v4().simple()))
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+    assert!(!expired_is_detached);
+
+    let detached_mapping: Option<Uuid> =
+        sqlx::query_scalar("SELECT xtenant.billing_provider_event_tenant($1,NULL,$2)")
+            .bind(&detached_transaction)
+            .bind(format!("evt_detached_{}", Uuid::new_v4().simple()))
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+    assert_eq!(detached_mapping, None);
+    let is_detached: bool =
+        sqlx::query_scalar("SELECT xtenant.billing_provider_event_is_detached($1,NULL,$2)")
+            .bind(&detached_transaction)
+            .bind(format!("evt_detached_check_{}", Uuid::new_v4().simple()))
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+    assert!(is_detached);
+    tx.rollback().await.unwrap();
+}
+
 // ---------------------------------------------------------------------------------------------
 // Platform audit listing
 // ---------------------------------------------------------------------------------------------
@@ -803,6 +1134,20 @@ async fn platform_subscription_set_assigns_plans_and_audits_for_the_tenant() {
     db::testing::become_runtime(&mut tx).await;
     let kept = set(active, "canceled").fetch_one(&mut *tx).await.unwrap();
     assert_eq!(kept.0, "ok");
+
+    db::testing::become_platform(&mut tx).await;
+    let canceled_notice_count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM billing_emails WHERE tenant_id=$1 AND kind='canceled'",
+    )
+    .bind(tenant)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    assert_eq!(
+        canceled_notice_count, 1,
+        "manual cancellation queues its notice"
+    );
+    db::testing::become_runtime(&mut tx).await;
 
     let listed: Vec<(Uuid, bool)> =
         sqlx::query_as("SELECT tenant_id, explicit FROM xtenant.platform_subscriptions_list()")

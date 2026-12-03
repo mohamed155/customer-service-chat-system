@@ -10,7 +10,6 @@
     "analytics",
     "audit",
     "authz",
-    "billing",
     "customers",
     "email",
     "escalations",
@@ -87,12 +86,17 @@
     },
     "billing": {
       "dependsOn": [
+        "email",
         "identity",
         "tenancy"
       ],
       "tables": [
         "billing_plans",
-        "tenant_subscriptions"
+        "tenant_subscriptions",
+        "billing_checkouts",
+        "billing_transactions",
+        "billing_provider_events",
+        "billing_emails"
       ]
     },
     "conversations": {

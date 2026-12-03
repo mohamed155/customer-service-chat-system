@@ -99,6 +99,7 @@
     "pausedTokenLimit": "AI replies are paused — the monthly token allowance is used up.",
     "pausedConversationLimit": "AI replies are paused — the monthly conversation allowance is used up.",
     "pausedSubscription": "AI replies are paused — the subscription is past due or canceled.",
+    "pauseDate": "AI replies pause on {date} unless payment is resolved.",
     "subscription": {
       "active": "Active",
       "trialing": "Trial",

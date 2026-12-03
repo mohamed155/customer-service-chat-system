@@ -72,7 +72,8 @@ pub async fn create_plan(
 
 pub async fn subscribe(_pool: &sqlx::PgPool, tenant_id: Uuid, plan_id: Uuid, status: &str) {
     sqlx::query(
-        "INSERT INTO tenant_subscriptions (tenant_id, plan_id, status) VALUES ($1, $2, $3)",
+        "INSERT INTO tenant_subscriptions (tenant_id, plan_id, status, past_due_since) \
+         VALUES ($1, $2, $3, CASE WHEN $3 = 'past_due' THEN now() ELSE NULL END)",
     )
     .bind(tenant_id)
     .bind(plan_id)

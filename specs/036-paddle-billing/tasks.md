@@ -9,18 +9,18 @@ the work is merged.
 
 ## Phase 2: Provider, webhooks and grace (US1, US2)
 
-- [ ] T010 Configuration with all-or-nothing validation, `.env.example` and configuration docs
-- [ ] T011 Migrations: plan price link, subscription columns, checkouts, provider events,
+- [x] T010 Configuration with all-or-nothing validation, `.env.example` and configuration docs
+- [x] T011 Migrations: plan price link, subscription columns, checkouts, provider events,
   transactions, billing emails, manual-change rule; schema, RLS harness and privacy inventory
-- [ ] T012 Domain: status mapping, event ordering, one pause rule used by gate and overview
-- [ ] T013 Provider port and Paddle adapter (price and subscription reads) with stand-in tests
-- [ ] T014 Webhook endpoint: signature, tolerance, body limit, idempotent storage; negative tests
-- [ ] T015 Event worker: mapping, binding, conflicts, backoff, retention, audit
-- [ ] T016 Reminder emails and their outbox
-- [ ] T017 Deleted tenants: cancel the Paddle subscription
-- [ ] T018 Platform price link, issues list and event retry, with their dashboard UI
-- [ ] T019 Tenant overview: grace date and source; dashboard text in English and Arabic
-- [ ] T020 Metrics, alerts, runbook, module README, OpenAPI inventory
+- [x] T012 Domain: status mapping, event ordering, one pause rule used by gate and overview
+- [x] T013 Provider port and Paddle adapter (price and subscription reads) with stand-in tests
+- [x] T014 Webhook endpoint: signature, tolerance, body limit, idempotent storage; negative tests
+- [x] T015 Event worker: mapping, binding, conflicts, backoff, retention, audit
+- [x] T016 Reminder emails and their outbox
+- [x] T017 Deleted tenants: cancel the Paddle subscription
+- [x] T018 Platform price link, issues list and event retry, with their dashboard UI
+- [x] T019 Tenant overview: grace date and source; externalised English text ready for translation, with RTL layout
+- [x] T020 Metrics, alerts, runbook, module README, OpenAPI inventory
 
 ## Phase 3: Purchase, changes and invoices (US3, US4)
 

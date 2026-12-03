@@ -16,8 +16,11 @@ const MOCK_OVERVIEW: BillingOverview = {
     conversationAllowance: 500,
     isDefault: false,
     status: 'active',
+    providerPriceId: null,
   },
   subscriptionStatus: 'active',
+  subscriptionSource: 'manual',
+  pauseAt: null,
   period: {
     start: new Date('2026-07-01T00:00:00Z'),
     end: new Date('2026-08-01T00:00:00Z'),
@@ -39,8 +42,11 @@ const UNLIMITED_OVERVIEW: BillingOverview = {
     conversationAllowance: null,
     isDefault: false,
     status: 'active',
+    providerPriceId: null,
   },
   subscriptionStatus: 'active',
+  subscriptionSource: 'manual',
+  pauseAt: null,
   period: {
     start: new Date('2026-07-01T00:00:00Z'),
     end: new Date('2026-08-01T00:00:00Z'),
@@ -62,8 +68,11 @@ const WARNING_OVERVIEW: BillingOverview = {
     conversationAllowance: 500,
     isDefault: false,
     status: 'active',
+    providerPriceId: null,
   },
   subscriptionStatus: 'active',
+  subscriptionSource: 'manual',
+  pauseAt: null,
   period: {
     start: new Date('2026-07-01T00:00:00Z'),
     end: new Date('2026-08-01T00:00:00Z'),
@@ -85,8 +94,11 @@ const EXCEEDED_OVERVIEW: BillingOverview = {
     conversationAllowance: 200,
     isDefault: false,
     status: 'active',
+    providerPriceId: null,
   },
   subscriptionStatus: 'active',
+  subscriptionSource: 'manual',
+  pauseAt: null,
   period: {
     start: new Date('2026-07-01T00:00:00Z'),
     end: new Date('2026-08-01T00:00:00Z'),
@@ -108,8 +120,11 @@ const ZERO_USAGE_OVERVIEW: BillingOverview = {
     conversationAllowance: 500,
     isDefault: false,
     status: 'active',
+    providerPriceId: null,
   },
   subscriptionStatus: 'active',
+  subscriptionSource: 'manual',
+  pauseAt: null,
   period: {
     start: new Date('2026-07-01T00:00:00Z'),
     end: new Date('2026-08-01T00:00:00Z'),
@@ -298,6 +313,31 @@ describe('BillingPageComponent', () => {
     expect(banner?.textContent).toContain(
       'AI replies are paused — the subscription is past due or canceled.',
     );
+  });
+
+  it('shows the scheduled pause date while a past-due subscription is in grace', async () => {
+    const pastDue: BillingOverview = {
+      ...MOCK_OVERVIEW,
+      subscriptionStatus: 'past_due',
+      pauseAt: new Date('2026-07-08T00:00:00Z'),
+    };
+    const element = await renderWithOverview(pastDue);
+    expect(element.textContent).toContain('AI replies pause on');
+    expect(element.textContent).toContain('unless payment is resolved.');
+    expect(element.textContent).toContain('2026');
+  });
+
+  it('shows the scheduled pause date when a usage limit has already paused AI during grace', async () => {
+    const pastDueAndUsagePaused: BillingOverview = {
+      ...MOCK_OVERVIEW,
+      subscriptionStatus: 'past_due',
+      aiPaused: true,
+      aiPausedReason: 'token_limit',
+      pauseAt: new Date('2026-07-08T00:00:00Z'),
+    };
+    const element = await renderWithOverview(pastDueAndUsagePaused);
+    expect(element.textContent).toContain('AI replies pause on');
+    expect(element.textContent).toContain('2026');
   });
 
   it('keeps unlimited metric normal with no banner', async () => {

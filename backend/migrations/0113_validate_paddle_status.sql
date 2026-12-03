@@ -1,0 +1,2 @@
+ALTER TABLE tenant_subscriptions
+  VALIDATE CONSTRAINT tenant_subscriptions_paddle_status_required_check;

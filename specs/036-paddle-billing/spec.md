@@ -140,6 +140,9 @@ then upgrade, downgrade, cancel and undo.
 
 - Two checkouts for one tenant are both paid: the first binds; the second is flagged for staff,
   who refund it in Paddle. It never replaces the first.
+- An `expired` checkout has timed out locally. A manual assignment after a Paddle subscription
+  detaches every `open`, `completed`, and `expired` checkout for that tenant, whether bound or
+  unbound; late events for them are ignored.
 - A webhook arrives before the checkout's mapping is usable: it waits and retries; it does not
   block other events.
 - A price the system does not know: the plan is left unchanged and the event is flagged.
@@ -305,7 +308,7 @@ All under `/api/v1`, with RFC 9457 errors; lists use keyset pagination.
 - **Error**: provider unavailable keeps the page readable and offers retry.
 - **Permission denied**: Admins see read-only billing; other roles see none.
 - **Accessibility / theming**: Helix components, WCAG 2.2 AA, keyboard, light/dark, RTL, and
-  externalised English and Arabic text. Confirm dialogs state amounts and dates.
+  externalised English text, ready for translation, with RTL layout. Confirm dialogs state amounts and dates.
 
 ## Test Strategy
 

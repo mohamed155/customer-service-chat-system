@@ -33,6 +33,32 @@ use std::str::FromStr;
 use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
+/// IDs of this tenant's active members whose effective permission set includes `billing.manage`.
+/// Callers use `identity::directory` to resolve email addresses for exactly these identities.
+pub async fn billing_manager_user_ids(
+    pool: &sqlx::PgPool,
+    tenant_id: Uuid,
+) -> sqlx::Result<Vec<Uuid>> {
+    let mut work = db::UnitOfWork::begin_for_tenant(pool, tenant_id).await?;
+    let roles: Vec<(Uuid, String)> = sqlx::query_as(
+        "SELECT user_id, role FROM tenant_memberships
+          WHERE tenant_id=$1 AND status='active' AND deleted_at IS NULL ORDER BY user_id",
+    )
+    .bind(tenant_id)
+    .fetch_all(work.conn())
+    .await?;
+    work.commit().await?;
+    Ok(roles
+        .into_iter()
+        .filter_map(|(user_id, role)| {
+            let role = authz::TenantRole::from_str(&role).ok()?;
+            authz::tenant_role_permissions(role)
+                .contains(&authz::Permission::BillingManage)
+                .then_some(user_id)
+        })
+        .collect())
+}
+
 use crate::{audit, TenantContext};
 
 /// Numeric rank for hierarchy comparison.

@@ -21,6 +21,8 @@ fn state() -> AppState {
         1,
         Duration::from_secs(1),
     );
+    let mut outbound_http = config::OutboundHttpConfig::default();
+    outbound_http.paddle.webhook_secret = Some("test-webhook-secret".into());
     let cfg = config::AppConfig {
         database_url: "postgres://localhost:5432/test".into(),
         redis_url: "redis://localhost:6379".into(),
@@ -47,7 +49,7 @@ fn state() -> AppState {
         ai_gemini_base_url: None,
         s3: None,
         trusted_proxy: false,
-        outbound_http: config::OutboundHttpConfig::default(),
+        outbound_http,
         rate_limit_enabled: false,
         rate_limit_login_max: 10,
         rate_limit_login_window_secs: 60,
@@ -121,9 +123,10 @@ const API_PATHS: [(&str, &str); 4] = [
     ("GET", "/api/v1/platform/health"),
     ("GET", "/api/v1/tenant/members"),
 ];
-const GATEWAY_PATHS: [(&str, &str); 3] = [
+const GATEWAY_PATHS: [(&str, &str); 4] = [
     ("GET", "/api/v1/widget/v1/config"),
     ("POST", "/api/v1/hooks/v1/some-token"),
+    ("POST", "/api/v1/hooks/billing/paddle"),
     ("GET", "/integrations/whatsapp/webhook/some-token"),
 ];
 

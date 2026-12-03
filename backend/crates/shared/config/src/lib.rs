@@ -102,7 +102,7 @@ pub struct HttpTimeouts {
 /// `APP_HTTP_<NAME>_CONNECT_TIMEOUT_MS` and `APP_HTTP_<NAME>_REQUEST_TIMEOUT_MS`; both must be
 /// between 1 and [`MAX_HTTP_TIMEOUT_MS`], and the connect timeout may not exceed the request
 /// timeout.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OutboundHttpConfig {
     /// WhatsApp Graph API (`WHATSAPP`): 5 s to connect, 15 s in all.
     pub whatsapp: HttpTimeouts,
@@ -112,6 +112,8 @@ pub struct OutboundHttpConfig {
     pub tools: HttpTimeouts,
     /// S3-compatible object storage (`STORAGE`): 5 s to connect, 30 s in all.
     pub storage: HttpTimeouts,
+    /// Paddle Billing API, including credentials read for this process only.
+    pub paddle: PaddleConfig,
 }
 
 /// The defaults documented on each field, for a process that reads no environment (tests).
@@ -126,6 +128,7 @@ impl Default for OutboundHttpConfig {
             ai: t(10_000, 60_000),
             tools: t(5_000, 15_000),
             storage: t(5_000, 30_000),
+            paddle: PaddleConfig::default(),
         }
     }
 }
@@ -138,8 +141,183 @@ impl OutboundHttpConfig {
             ai: http_timeouts("AI", d.ai)?,
             tools: http_timeouts("TOOLS", d.tools)?,
             storage: http_timeouts("STORAGE", d.storage)?,
+            paddle: PaddleConfig {
+                http_timeouts: http_timeouts(
+                    "PADDLE",
+                    HttpTimeouts {
+                        connect_ms: 3_000,
+                        request_ms: 10_000,
+                    },
+                )?,
+                ..PaddleConfig::default()
+            },
         })
     }
+}
+
+/// Parts of the process that use Paddle, used to load only the credentials that process needs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PaddleProcessMode {
+    Api,
+    Gateway,
+    Worker,
+    All,
+    Maintenance,
+}
+
+/// Optional Paddle integration configuration. Secret values are always redacted in Debug output.
+#[derive(Clone, PartialEq, Eq)]
+pub struct PaddleConfig {
+    pub api_key: Option<String>,
+    pub webhook_secret: Option<String>,
+    pub api_base_url: String,
+    pub checkout_base_url: Option<String>,
+    pub webhook_tolerance_secs: u64,
+    pub http_timeouts: HttpTimeouts,
+}
+
+impl Default for PaddleConfig {
+    fn default() -> Self {
+        Self {
+            api_key: None,
+            webhook_secret: None,
+            api_base_url: "https://api.paddle.com".into(),
+            checkout_base_url: None,
+            webhook_tolerance_secs: 300,
+            http_timeouts: HttpTimeouts {
+                connect_ms: 3_000,
+                request_ms: 10_000,
+            },
+        }
+    }
+}
+
+impl fmt::Debug for PaddleConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PaddleConfig")
+            .field("api_key", &self.api_key.as_ref().map(|_| "[REDACTED]"))
+            .field(
+                "webhook_secret",
+                &self.webhook_secret.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("api_base_url", &self.api_base_url)
+            .field("checkout_base_url", &self.checkout_base_url)
+            .field("webhook_tolerance_secs", &self.webhook_tolerance_secs)
+            .field("http_timeouts", &self.http_timeouts)
+            .finish()
+    }
+}
+
+impl PaddleConfig {
+    fn from_env(mode: PaddleProcessMode, http_timeouts: HttpTimeouts) -> Result<Self, ConfigError> {
+        if mode == PaddleProcessMode::Maintenance {
+            return Ok(Self {
+                http_timeouts,
+                ..PaddleConfig::default()
+            });
+        }
+        let present = |key: &str| -> Result<Option<String>, ConfigError> {
+            match env::var(key) {
+                Ok(value) if !value.trim().is_empty() => Ok(Some(value)),
+                Ok(_) => Err(ConfigError(format!("{key} must not be empty"))),
+                Err(env::VarError::NotPresent) => Ok(None),
+                Err(_) => Err(ConfigError(format!("{key} must be valid Unicode"))),
+            }
+        };
+        let api_base_url = if mode == PaddleProcessMode::Gateway {
+            "https://api.paddle.com".to_owned()
+        } else {
+            env::var("APP_PADDLE_API_BASE_URL").unwrap_or_else(|_| "https://api.paddle.com".into())
+        };
+        let webhook_tolerance_secs = env::var("APP_PADDLE_WEBHOOK_TOLERANCE_SECS")
+            .unwrap_or_else(|_| "300".into())
+            .parse::<u64>()
+            .map_err(|_| {
+                ConfigError("APP_PADDLE_WEBHOOK_TOLERANCE_SECS must be a positive integer".into())
+            })?;
+        if webhook_tolerance_secs == 0 || webhook_tolerance_secs > 86_400 {
+            return Err(ConfigError(
+                "APP_PADDLE_WEBHOOK_TOLERANCE_SECS must be from 1 to 86400".into(),
+            ));
+        }
+        let parsed_api_base = Url::parse(&api_base_url).map_err(|_| {
+            ConfigError("APP_PADDLE_API_BASE_URL must be an absolute HTTP(S) URL".into())
+        })?;
+        if !matches!(parsed_api_base.scheme(), "http" | "https")
+            || parsed_api_base.host_str().is_none()
+            || !parsed_api_base.username().is_empty()
+            || parsed_api_base.password().is_some()
+            || parsed_api_base.query().is_some()
+            || parsed_api_base.fragment().is_some()
+        {
+            return Err(ConfigError(
+                "APP_PADDLE_API_BASE_URL must be an absolute HTTP(S) URL without credentials, query or fragment".into(),
+            ));
+        }
+
+        let (api_key, webhook_secret, checkout_base_url) = match mode {
+            PaddleProcessMode::Gateway => (None, present("APP_PADDLE_WEBHOOK_SECRET")?, None),
+            PaddleProcessMode::Api | PaddleProcessMode::Worker => {
+                let api_key = present("APP_PADDLE_API_KEY")?;
+                let checkout = present("APP_CHECKOUT_BASE_URL")?;
+                if api_key.is_some() != checkout.is_some() {
+                    return Err(ConfigError(
+                        "APP_PADDLE_API_KEY and APP_CHECKOUT_BASE_URL must be set together".into(),
+                    ));
+                }
+                if let Some(origin) = &checkout {
+                    validate_checkout_origin(origin)?;
+                }
+                (api_key, None, checkout)
+            }
+            PaddleProcessMode::All => {
+                let api_key = present("APP_PADDLE_API_KEY")?;
+                let webhook_secret = present("APP_PADDLE_WEBHOOK_SECRET")?;
+                let checkout = present("APP_CHECKOUT_BASE_URL")?;
+                let configured = usize::from(api_key.is_some())
+                    + usize::from(webhook_secret.is_some())
+                    + usize::from(checkout.is_some());
+                if configured != 0 && configured != 3 {
+                    return Err(ConfigError(
+                        "APP_PADDLE_API_KEY, APP_PADDLE_WEBHOOK_SECRET and APP_CHECKOUT_BASE_URL must be set together in all mode".into(),
+                    ));
+                }
+                if let Some(origin) = &checkout {
+                    validate_checkout_origin(origin)?;
+                }
+                (api_key, webhook_secret, checkout)
+            }
+            PaddleProcessMode::Maintenance => (None, None, None),
+        };
+
+        Ok(Self {
+            api_key,
+            webhook_secret,
+            api_base_url: parsed_api_base.to_string().trim_end_matches('/').to_owned(),
+            checkout_base_url,
+            webhook_tolerance_secs,
+            http_timeouts,
+        })
+    }
+}
+
+fn validate_checkout_origin(origin: &str) -> Result<(), ConfigError> {
+    let parsed = Url::parse(origin).map_err(|_| {
+        ConfigError("APP_CHECKOUT_BASE_URL must be an absolute HTTP(S) origin".into())
+    })?;
+    if !matches!(parsed.scheme(), "http" | "https")
+        || parsed.host_str().is_none()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+        || (parsed.path() != "/" && !parsed.path().is_empty())
+    {
+        return Err(ConfigError(
+            "APP_CHECKOUT_BASE_URL must be an HTTP(S) origin without credentials, path, query or fragment".into(),
+        ));
+    }
+    Ok(())
 }
 
 fn http_timeouts(name: &str, default: HttpTimeouts) -> Result<HttpTimeouts, ConfigError> {
@@ -342,7 +520,7 @@ pub struct AppConfig {
     pub sentry_dsn: Option<String>,
     pub release_sha: Option<String>,
     pub trusted_proxy: bool,
-    /// Timeouts of the outbound HTTP clients, per integration (MOH-82).
+    /// Timeouts of outbound clients and process-specific Paddle credentials (MOH-82, MOH-140).
     pub outbound_http: OutboundHttpConfig,
 }
 
@@ -451,16 +629,30 @@ impl AppConfig {
 
     /// Parse and validate the full configuration, including the AI key outside tests.
     pub fn from_env() -> Result<Self, ConfigError> {
-        Self::from_env_inner(true)
+        Self::from_env_inner(true, PaddleProcessMode::All)
     }
 
     /// Same as [`AppConfig::from_env`] for a process that serves only the public gateway
     /// (ADR-010). It leaves `ai_key_encryption_key` unset, even if its environment variable is set.
     pub fn from_env_for_gateway() -> Result<Self, ConfigError> {
-        Self::from_env_inner(false)
+        Self::from_env_inner(false, PaddleProcessMode::Gateway)
     }
 
-    fn from_env_inner(dashboard_secrets: bool) -> Result<Self, ConfigError> {
+    /// Load config for a split API or worker process, which may use the Paddle API but does not
+    /// accept Paddle webhooks.
+    pub fn from_env_for_mode(mode: PaddleProcessMode) -> Result<Self, ConfigError> {
+        Self::from_env_inner(mode != PaddleProcessMode::Gateway, mode)
+    }
+
+    /// Load configuration for maintenance commands that do not call Paddle.
+    pub fn from_env_for_maintenance() -> Result<Self, ConfigError> {
+        Self::from_env_inner(true, PaddleProcessMode::Maintenance)
+    }
+
+    fn from_env_inner(
+        dashboard_secrets: bool,
+        paddle_mode: PaddleProcessMode,
+    ) -> Result<Self, ConfigError> {
         fn required(name: &str) -> Result<String, ConfigError> {
             env::var(name).map_err(|_| {
                 ConfigError(format!("required environment variable {name} is missing"))
@@ -515,7 +707,9 @@ impl AppConfig {
             .parse()
             .map_err(|_| ConfigError("READY_PROBE_TIMEOUT_MS must be a valid u64".into()))?;
 
-        let outbound_http = OutboundHttpConfig::from_env()?;
+        let mut outbound_http = OutboundHttpConfig::from_env()?;
+        let paddle_timeouts = outbound_http.paddle.http_timeouts;
+        outbound_http.paddle = PaddleConfig::from_env(paddle_mode, paddle_timeouts)?;
 
         let shutdown_grace_seconds = env::var("SHUTDOWN_GRACE_SECONDS")
             .unwrap_or_else(|_| "10".into())
@@ -813,6 +1007,95 @@ mod tests {
         }
     }
 
+    #[test]
+    #[serial_test::serial]
+    fn paddle_credentials_are_loaded_only_for_the_process_mode_that_needs_them() {
+        let _g = EnvGuard::setup(&[]);
+        let load = |mode| PaddleConfig::from_env(mode, PaddleConfig::default().http_timeouts);
+
+        // The API and worker can be installed with billing disabled, but the two settings that
+        // enable provider calls must always be present together.
+        let api_unconfigured = load(PaddleProcessMode::Api).unwrap();
+        assert!(api_unconfigured.api_key.is_none());
+        assert!(api_unconfigured.checkout_base_url.is_none());
+        env::set_var("APP_PADDLE_API_KEY", "fake-api-key");
+        assert!(load(PaddleProcessMode::Api).is_err());
+        env::set_var("APP_CHECKOUT_BASE_URL", "https://checkout.example.test");
+        let api = load(PaddleProcessMode::Api).unwrap();
+        assert_eq!(api.api_key.as_deref(), Some("fake-api-key"));
+        assert_eq!(
+            api.checkout_base_url.as_deref(),
+            Some("https://checkout.example.test")
+        );
+        assert!(api.webhook_secret.is_none());
+        assert!(load(PaddleProcessMode::Worker).is_ok());
+
+        // A gateway reads only the webhook secret and never retains the API key or checkout URL.
+        env::set_var("APP_PADDLE_WEBHOOK_SECRET", "fake-webhook-secret");
+        let gateway = load(PaddleProcessMode::Gateway).unwrap();
+        assert!(gateway.api_key.is_none());
+        assert!(gateway.checkout_base_url.is_none());
+        assert_eq!(
+            gateway.webhook_secret.as_deref(),
+            Some("fake-webhook-secret")
+        );
+
+        // The combined process must have all three settings or none.
+        env::remove_var("APP_PADDLE_API_KEY");
+        env::remove_var("APP_CHECKOUT_BASE_URL");
+        env::remove_var("APP_PADDLE_WEBHOOK_SECRET");
+        assert!(load(PaddleProcessMode::All).is_ok());
+        env::set_var("APP_PADDLE_API_KEY", "fake-api-key");
+        assert!(load(PaddleProcessMode::All).is_err());
+        env::set_var("APP_CHECKOUT_BASE_URL", "https://checkout.example.test");
+        assert!(load(PaddleProcessMode::All).is_err());
+        env::set_var("APP_PADDLE_WEBHOOK_SECRET", "fake-webhook-secret");
+        assert!(load(PaddleProcessMode::All).is_ok());
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn maintenance_config_ignores_partial_paddle_settings() {
+        let _g = EnvGuard::setup(&[
+            ("DATABASE_URL", "postgres://localhost:5432/test"),
+            ("REDIS_URL", "redis://localhost:6379"),
+            ("APP_ENVIRONMENT", "production"),
+            ("CORS_ALLOWED_ORIGINS", "https://dashboard.example.test"),
+            (
+                "APP_AI_KEY_ENCRYPTION_KEY",
+                "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=",
+            ),
+            ("APP_PADDLE_API_KEY", "fake-api-key"),
+            ("APP_CHECKOUT_BASE_URL", "https://checkout.example.test"),
+        ]);
+
+        let config = AppConfig::from_env_for_maintenance().unwrap();
+        assert!(config.outbound_http.paddle.api_key.is_none());
+        assert!(config.outbound_http.paddle.webhook_secret.is_none());
+        assert!(config.outbound_http.paddle.checkout_base_url.is_none());
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn paddle_configuration_rejects_invalid_origins_and_redacts_secrets() {
+        let _g = EnvGuard::setup(&[
+            ("APP_PADDLE_API_KEY", "fake-api-key"),
+            ("APP_PADDLE_WEBHOOK_SECRET", "fake-webhook-secret"),
+            (
+                "APP_CHECKOUT_BASE_URL",
+                "https://checkout.example.test/path",
+            ),
+        ]);
+        let load = |mode| PaddleConfig::from_env(mode, PaddleConfig::default().http_timeouts);
+        assert!(load(PaddleProcessMode::All).is_err());
+        env::set_var("APP_CHECKOUT_BASE_URL", "https://checkout.example.test");
+        let config = load(PaddleProcessMode::All).unwrap();
+        let debug = format!("{config:?}");
+        assert!(!debug.contains("fake-api-key"));
+        assert!(!debug.contains("fake-webhook-secret"));
+        assert!(debug.contains("[REDACTED]"));
+    }
+
     use super::*;
 
     struct EnvGuard;
@@ -879,6 +1162,13 @@ mod tests {
                 "APP_HTTP_TOOLS_REQUEST_TIMEOUT_MS",
                 "APP_HTTP_STORAGE_CONNECT_TIMEOUT_MS",
                 "APP_HTTP_STORAGE_REQUEST_TIMEOUT_MS",
+                "APP_HTTP_PADDLE_CONNECT_TIMEOUT_MS",
+                "APP_HTTP_PADDLE_REQUEST_TIMEOUT_MS",
+                "APP_PADDLE_API_KEY",
+                "APP_PADDLE_WEBHOOK_SECRET",
+                "APP_PADDLE_API_BASE_URL",
+                "APP_PADDLE_WEBHOOK_TOLERANCE_SECS",
+                "APP_CHECKOUT_BASE_URL",
             ] {
                 env::remove_var(key);
             }
@@ -949,6 +1239,13 @@ mod tests {
                 "APP_HTTP_TOOLS_REQUEST_TIMEOUT_MS",
                 "APP_HTTP_STORAGE_CONNECT_TIMEOUT_MS",
                 "APP_HTTP_STORAGE_REQUEST_TIMEOUT_MS",
+                "APP_HTTP_PADDLE_CONNECT_TIMEOUT_MS",
+                "APP_HTTP_PADDLE_REQUEST_TIMEOUT_MS",
+                "APP_PADDLE_API_KEY",
+                "APP_PADDLE_WEBHOOK_SECRET",
+                "APP_PADDLE_API_BASE_URL",
+                "APP_PADDLE_WEBHOOK_TOLERANCE_SECS",
+                "APP_CHECKOUT_BASE_URL",
             ] {
                 env::remove_var(key);
             }

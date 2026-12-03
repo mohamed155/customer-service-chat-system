@@ -18,10 +18,10 @@ the `module-boundaries` step of the Backend workflow). To change a rule or accep
 | `analytics` | flat | `tenancy` | – | – |
 | `audit` | flat | `identity`, `tenancy` | – | `audit_logs` |
 | `authz` | flat | `identity` | `ai`, `customers`, `knowledge`, `notifications`, `privacy`, `tenancy` | – |
-| `billing` | flat | `identity`, `tenancy` | `ai` | `billing_plans`, `tenant_subscriptions` |
+| `billing` | layered | `email`, `identity`, `tenancy` | `ai` | `billing_checkouts`, `billing_emails`, `billing_plans`, `billing_provider_events`, `billing_transactions`, `tenant_subscriptions` |
 | `conversations` | layered | `customers`, `identity`, `integrations`, `tenancy` | `ai`, `escalations`, `privacy`, `tools`, `whatsapp`, `widgets` | `conversations`, `message_attachments`, `message_citations`, `messages` |
 | `customers` | flat | `authz`, `identity`, `tenancy` | `conversations`, `privacy`, `tools`, `whatsapp`, `widgets` | `customer_channel_identifiers`, `customers` |
-| `email` | flat | – | `identity`, `tenancy` | – |
+| `email` | flat | – | `billing`, `identity`, `tenancy` | – |
 | `escalations` | flat | `conversations`, `identity`, `tenancy`, `tools` | `notifications`, `privacy`, `widgets` | `agent_availability`, `agent_skills`, `escalations`, `routing_settings`, `skills` |
 | `feedback` | flat | `tenancy`, `widgets` | `privacy` | `conversation_feedback` |
 | `identity` | flat | `email` | `ai`, `audit`, `authz`, `billing`, `conversations`, `customers`, `escalations`, `integrations`, `knowledge`, `notifications`, `platform`, `privacy`, `tenancy`, `tools`, `widgets` | `auth_sessions`, `login_lockout_notifications`, `mfa_factors`, `mfa_recovery_codes`, `password_reset_requests`, `password_reset_tokens`, `refresh_tokens`, `users` |
@@ -50,6 +50,7 @@ flowchart LR
   audit --> identity
   audit --> tenancy
   authz --> identity
+  billing --> email
   billing --> identity
   billing --> tenancy
   conversations --> customers

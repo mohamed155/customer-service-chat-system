@@ -11,6 +11,16 @@
     @if (ov.aiPaused && pausedKey(ov.aiPausedReason); as pausedText) {
       <app-inline-alert tone="warning">{{ pausedText | transloco }}</app-inline-alert>
     }
+    @if (
+      ov.subscriptionStatus === 'past_due' &&
+        ov.aiPausedReason !== 'subscription_status' &&
+        ov.pauseAt;
+      as pauseAt
+    ) {
+      <p class="pause-date">
+        {{ 'settings.billingPage.pauseDate' | transloco: { date: (pauseAt | localeDate: 'date') } }}
+      </p>
+    }
     <div class="grid">
       <app-dashboard-card>
         <div card-header>
