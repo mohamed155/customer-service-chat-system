@@ -10,6 +10,75 @@ pub struct EffectivePlan {
     pub status: String,
     pub source: String,
     pub past_due_since: Option<DateTime<Utc>>,
+    pub cancel_scheduled_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone)]
+pub struct TenantLifecycle {
+    pub next_billed_at: Option<DateTime<Utc>>,
+    pub cancel_scheduled_at: Option<DateTime<Utc>>,
+    pub pending_change: Option<model::PendingPlanDto>,
+    pub any_purchasable_plan: bool,
+}
+
+type TenantLifecycleRow = (
+    Option<DateTime<Utc>>,
+    Option<DateTime<Utc>>,
+    Option<Uuid>,
+    Option<String>,
+    Option<DateTime<Utc>>,
+    Option<DateTime<Utc>>,
+    bool,
+    Option<DateTime<Utc>>,
+);
+
+pub async fn tenant_lifecycle(pool: &PgPool, tenant_id: Uuid) -> sqlx::Result<TenantLifecycle> {
+    let mut work = db::UnitOfWork::begin_for_tenant(pool, tenant_id).await?;
+    let row: sqlx::Result<Option<TenantLifecycleRow>> = sqlx::query_as(
+        "SELECT s.next_billed_at,s.cancel_scheduled_at,s.pending_plan_id,p.name, \
+                s.pending_plan_effective_at,s.pending_plan_confirmed_at, \
+                EXISTS(SELECT 1 FROM billing_plans purchasable WHERE purchasable.status='active' AND purchasable.provider_price_id IS NOT NULL), \
+                s.pending_plan_undo_requested_at \
+         FROM tenant_subscriptions s LEFT JOIN billing_plans p ON p.id=s.pending_plan_id \
+         WHERE s.tenant_id=$1",
+    )
+    .bind(tenant_id)
+    .fetch_optional(work.conn())
+    .await;
+    let row = match row {
+        Ok(Some(row)) => row,
+        Ok(None) => {
+            let purchasable = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM billing_plans WHERE status='active' AND provider_price_id IS NOT NULL)",
+            )
+            .fetch_one(work.conn())
+            .await?;
+            (None, None, None, None, None, None, purchasable, None)
+        }
+        Err(error) => return Err(error),
+    };
+    work.commit().await?;
+    let _undo_reservation = row.7; // Exposed in the row shape but intentionally ignored by lifecycle reads.
+    let now = Utc::now();
+    let pending_change = match (row.2, row.3, row.4) {
+        (Some(plan_id), Some(plan_name), Some(effective_at))
+            if effective_at > now || row.5.is_some() =>
+        {
+            Some(model::PendingPlanDto {
+                plan_id,
+                plan_name,
+                effective_at,
+                confirmed: row.5.is_some(),
+            })
+        }
+        _ => None,
+    };
+    Ok(TenantLifecycle {
+        next_billed_at: row.0,
+        cancel_scheduled_at: row.1,
+        pending_change,
+        any_purchasable_plan: row.6,
+    })
 }
 
 /// The calendar month `now` falls in, as `[start, end)` in UTC.
@@ -51,12 +120,13 @@ pub async fn effective_plan(pool: &PgPool, tenant_id: Uuid) -> sqlx::Result<Effe
                 String,
                 String,
                 Option<DateTime<Utc>>,
+                Option<DateTime<Utc>>,
             ),
         >(
             r#"
         SELECT p.id, p.name, p.monthly_price_cents, p.token_allowance,
                p.conversation_allowance, p.is_default, p.status,p.provider_price_id,
-               s.status AS subscription_status, s.source, s.past_due_since
+               s.status AS subscription_status, s.source, s.past_due_since,s.cancel_scheduled_at
         FROM tenant_subscriptions s
         JOIN billing_plans p ON p.id = s.plan_id
         WHERE s.tenant_id = $1
@@ -78,6 +148,7 @@ pub async fn effective_plan(pool: &PgPool, tenant_id: Uuid) -> sqlx::Result<Effe
             subscription_status,
             source,
             past_due_since,
+            cancel_scheduled_at,
         )) = row
         {
             Ok(EffectivePlan {
@@ -94,6 +165,7 @@ pub async fn effective_plan(pool: &PgPool, tenant_id: Uuid) -> sqlx::Result<Effe
                 status: subscription_status,
                 source,
                 past_due_since,
+                cancel_scheduled_at,
             })
         } else {
             let default = sqlx::query_as::<_, model::PlanDto>(
@@ -113,6 +185,7 @@ pub async fn effective_plan(pool: &PgPool, tenant_id: Uuid) -> sqlx::Result<Effe
                 status: "active".into(),
                 source: "manual".into(),
                 past_due_since: None,
+                cancel_scheduled_at: None,
             })
         }
     }

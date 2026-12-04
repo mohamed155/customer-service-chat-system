@@ -22,6 +22,9 @@ pub struct NormalizedEvent {
     pub tax_amount_cents: Option<i64>,
     pub period_starts_at: Option<DateTime<Utc>>,
     pub period_ends_at: Option<DateTime<Utc>>,
+    /// `None` means Paddle omitted `scheduled_change`; `Some(None)` is an explicit null or
+    /// another scheduled action; `Some(Some(_))` is a scheduled cancellation.
+    pub scheduled_cancel_at: Option<Option<DateTime<Utc>>>,
     pub known: bool,
 }
 
@@ -123,6 +126,21 @@ pub fn normalize(raw: &[u8]) -> Result<NormalizedEvent, WebhookError> {
     let tax_amount_cents = amount(data_value.pointer("/details/totals/grand_total_tax"))?;
     let period_starts_at = timestamp(data_value.pointer("/current_billing_period/starts_at"))?;
     let period_ends_at = timestamp(data_value.pointer("/current_billing_period/ends_at"))?;
+    let scheduled_cancel_at = match data.get("scheduled_change") {
+        None => None,
+        Some(serde_json::Value::Null) => Some(None),
+        Some(serde_json::Value::Object(change)) => {
+            let action = change.get("action").and_then(serde_json::Value::as_str);
+            if action == Some("cancel") {
+                Some(Some(
+                    timestamp(change.get("effective_at"))?.ok_or(WebhookError::Invalid)?,
+                ))
+            } else {
+                Some(None)
+            }
+        }
+        Some(_) => return Err(WebhookError::Invalid),
+    };
     let items = data.get("items").and_then(|v| v.as_array());
     if items.is_some_and(|items| items.len() > 100) {
         return Err(WebhookError::Invalid);
@@ -166,6 +184,7 @@ pub fn normalize(raw: &[u8]) -> Result<NormalizedEvent, WebhookError> {
         tax_amount_cents,
         period_starts_at,
         period_ends_at,
+        scheduled_cancel_at,
         known,
     })
 }
@@ -271,6 +290,45 @@ mod tests {
 
         let unknown = br#"{"event_id":"evt_2","event_type":"customer.updated","occurred_at":"2026-12-01T12:00:00Z","data":{"id":"ctm_2"}}"#;
         assert!(!normalize(unknown).unwrap().known);
+    }
+
+    #[test]
+    fn normalization_distinguishes_scheduled_cancel_null_and_absent() {
+        let base = |scheduled_change: Option<&str>| {
+            let change = scheduled_change
+                .map(|value| format!(",\"scheduled_change\":{value}"))
+                .unwrap_or_default();
+            format!(
+                r#"{{"event_id":"evt_sched","event_type":"subscription.updated","occurred_at":"2026-12-01T12:00:00Z","data":{{"id":"sub_1","status":"active"{change}}}}}"#
+            )
+        };
+        let scheduled = normalize(
+            base(Some(
+                r#"{"action":"cancel","effective_at":"2027-01-01T00:00:00Z"}"#,
+            ))
+            .as_bytes(),
+        )
+        .unwrap();
+        assert_eq!(
+            scheduled.scheduled_cancel_at,
+            Some(Some(
+                DateTime::parse_from_rfc3339("2027-01-01T00:00:00Z")
+                    .unwrap()
+                    .with_timezone(&Utc)
+            ))
+        );
+        assert_eq!(
+            normalize(base(Some("null")).as_bytes())
+                .unwrap()
+                .scheduled_cancel_at,
+            Some(None)
+        );
+        assert_eq!(
+            normalize(base(None).as_bytes())
+                .unwrap()
+                .scheduled_cancel_at,
+            None
+        );
     }
 
     #[test]

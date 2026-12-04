@@ -149,6 +149,16 @@ This is the authoritative inventory of every endpoint the OpenAPI document MUST 
 | Method | Path | Request | Success | Errors | Security | Permission |
 |--------|------|---------|---------|--------|----------|------------|
 | GET | `/tenant/billing/overview` | — | 200 (billing overview) | 401, 403 | cookie | `billing.view` |
+| GET | `/tenant/billing/plans` | — | 200 `TenantPlansResponse` | 401, 403, 500, 503 | cookie | `billing.view` |
+| POST | `/tenant/billing/checkout` | `CheckoutRequest` | 201 `CheckoutResponse` (200 when reusing) | 401, 403, 404, 409, 422, 429, 500, 503 | cookie | `billing.manage` |
+| POST | `/tenant/billing/subscription/change/preview` | `PlanChangeRequest` | 200 `PlanChangePreviewDto` | 401, 403, 409, 422, 429, 500, 503 | cookie | `billing.manage` |
+| POST | `/tenant/billing/subscription/change` | `PlanChangeRequest` | 202 `PlanChangeResponse` | 401, 403, 409, 422, 429, 500, 503 | cookie | `billing.manage` |
+| DELETE | `/tenant/billing/subscription/pending-change` | — | 200 `BillingActionResponse` | 401, 403, 409, 429, 500, 503 | cookie | `billing.manage` |
+| POST | `/tenant/billing/subscription/cancel` | — | 202 `BillingActionResponse` | 401, 403, 409, 429, 500, 503 | cookie | `billing.manage` |
+| DELETE | `/tenant/billing/subscription/cancel` | — | 200 `BillingActionResponse` | 401, 403, 409, 429, 500, 503 | cookie | `billing.manage` |
+| POST | `/tenant/billing/subscription/payment-method` | — | 200 `ProviderLinkResponse` | 401, 403, 409, 429, 500, 503 | cookie | `billing.manage` |
+| GET | `/tenant/billing/invoices` | query `cursor`, `limit` | 200 `InvoiceListResponse` | 400, 401, 403, 500 | cookie | `billing.view` |
+| POST | `/tenant/billing/invoices/{id}/download` | path `id: uuid` | 200 `ProviderLinkResponse` | 401, 403, 404, 429, 500, 503 | cookie | `billing.manage` |
 
 ## Public hooks
 

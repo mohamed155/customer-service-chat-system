@@ -42,6 +42,7 @@ pub async fn check_at(
     if crate::domain::policy::subscription_pause(
         &subscription.status,
         subscription.past_due_since,
+        subscription.cancel_scheduled_at,
         now,
     )
     .paused

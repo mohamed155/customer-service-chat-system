@@ -734,3 +734,75 @@ async fn audit_throttle_is_per_resource_and_lapses_after_the_interval() {
         "once the interval has passed (here: zero), the lookup is audited again"
     );
 }
+
+#[tokio::test]
+async fn pending_plan_undo_claim_leases_only_due_rows_and_audits_access() {
+    if !can_run() {
+        return;
+    }
+    let mut tx = db::testing::owner_tx().await;
+    db::testing::become_platform(&mut tx).await;
+    let due_tenant = seed_tenant(&mut tx).await;
+    let future_tenant = seed_tenant(&mut tx).await;
+    let free_plan: Uuid = sqlx::query_scalar("SELECT id FROM billing_plans WHERE is_default")
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    let suffix = Uuid::new_v4().simple();
+    let price = format!("pri_undo_claim_{suffix}");
+    let target: Uuid = sqlx::query_scalar(
+        "INSERT INTO billing_plans(name,monthly_price_cents,provider_price_id) VALUES ($1,100,$2) RETURNING id",
+    )
+    .bind(format!("Undo claim {suffix}"))
+    .bind(&price)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    for (tenant, due) in [(due_tenant, true), (future_tenant, false)] {
+        sqlx::query(
+            "INSERT INTO tenant_subscriptions
+             (tenant_id,plan_id,status,source,paddle_subscription_id,paddle_status,pending_plan_id,
+              pending_plan_requested_at,pending_plan_effective_at,pending_plan_undo_requested_at,pending_plan_undo_recheck_at)
+             VALUES ($1,$2,'active','paddle',$3,'active',$4,now()-interval '1 hour',now()+interval '1 day',
+                     now()-interval '3 minutes',CASE WHEN $5 THEN now()-interval '1 minute' ELSE now()+interval '1 minute' END)",
+        )
+        .bind(tenant)
+        .bind(free_plan)
+        .bind(format!("sub_undo_claim_{tenant}"))
+        .bind(target)
+        .bind(due)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    }
+    db::testing::become_runtime(&mut tx).await;
+    let visible: Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM tenant_subscriptions WHERE tenant_id=$1")
+            .bind(due_tenant)
+            .fetch_optional(&mut *tx)
+            .await
+            .unwrap();
+    assert_eq!(visible, None);
+    let claim_sql = "SELECT tenant_id,target_price_id,recheck_at>clock_timestamp() FROM xtenant.billing_pending_plan_undo_claim($1)";
+    for (tenant, expected) in [
+        (future_tenant, None),
+        (due_tenant, Some((due_tenant, price, true))),
+        (due_tenant, None),
+    ] {
+        let claim: Option<(Uuid, String, bool)> = sqlx::query_as(claim_sql)
+            .bind(tenant)
+            .fetch_optional(&mut *tx)
+            .await
+            .unwrap();
+        assert_eq!(claim, expected);
+    }
+    assert!(
+        audit_rows(
+            &mut tx,
+            "billing_pending_plan_undo_claim",
+            "billing_pending_plan_undos"
+        )
+        .await
+            >= 1
+    );
+}

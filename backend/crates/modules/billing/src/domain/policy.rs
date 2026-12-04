@@ -15,8 +15,16 @@ pub struct PauseDecision {
 pub fn subscription_pause(
     status: &str,
     past_due_since: Option<DateTime<Utc>>,
+    cancel_scheduled_at: Option<DateTime<Utc>>,
     now: DateTime<Utc>,
 ) -> PauseDecision {
+    if cancel_scheduled_at.is_some_and(|effective_at| now >= effective_at) {
+        return PauseDecision {
+            paused: true,
+            reason: Some("subscription_status"),
+            pause_at: cancel_scheduled_at,
+        };
+    }
     match status {
         "canceled" => PauseDecision {
             paused: true,
@@ -52,13 +60,14 @@ mod tests {
         let before = subscription_pause(
             "past_due",
             Some(started),
+            None,
             deadline - Duration::nanoseconds(1),
         );
         assert!(!before.paused);
         assert_eq!(before.reason, None);
         assert_eq!(before.pause_at, Some(deadline));
 
-        let at_boundary = subscription_pause("past_due", Some(started), deadline);
+        let at_boundary = subscription_pause("past_due", Some(started), None, deadline);
         assert!(at_boundary.paused);
         assert_eq!(at_boundary.reason, Some("subscription_status"));
     }
@@ -66,8 +75,18 @@ mod tests {
     #[test]
     fn canceled_pauses_immediately_and_missing_grace_start_fails_closed() {
         let now = Utc.with_ymd_and_hms(2026, 12, 1, 12, 0, 0).unwrap();
-        assert!(subscription_pause("canceled", None, now).paused);
-        assert!(subscription_pause("past_due", None, now).paused);
-        assert!(!subscription_pause("active", None, now).paused);
+        assert!(subscription_pause("canceled", None, None, now).paused);
+        assert!(subscription_pause("past_due", None, None, now).paused);
+        assert!(!subscription_pause("active", None, None, now).paused);
+    }
+
+    #[test]
+    fn scheduled_cancellation_stops_ai_at_its_effective_time() {
+        let now = Utc.with_ymd_and_hms(2026, 12, 1, 12, 0, 0).unwrap();
+        let effective_at = now + Duration::days(1);
+        assert!(!subscription_pause("active", None, Some(effective_at), now).paused);
+        let at_boundary = subscription_pause("active", None, Some(effective_at), effective_at);
+        assert!(at_boundary.paused);
+        assert_eq!(at_boundary.pause_at, Some(effective_at));
     }
 }

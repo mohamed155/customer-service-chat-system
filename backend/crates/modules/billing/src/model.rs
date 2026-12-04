@@ -40,11 +40,115 @@ pub struct BillingOverviewDto {
     pub plan: PlanDto,
     pub subscription_status: String,
     pub subscription_source: String,
+    pub next_billed_at: Option<DateTime<Utc>>,
+    pub cancel_scheduled_at: Option<DateTime<Utc>>,
+    pub pending_change: Option<PendingPlanDto>,
+    pub plan_purchasable: bool,
     pub pause_at: Option<chrono::DateTime<chrono::Utc>>,
     pub period: PeriodDto,
     pub usage: UsageDto,
     pub ai_paused: bool,
     pub ai_paused_reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct PendingPlanDto {
+    pub plan_id: Uuid,
+    pub plan_name: String,
+    pub effective_at: DateTime<Utc>,
+    pub confirmed: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, sqlx::FromRow)]
+pub struct TenantPlanDto {
+    pub id: Uuid,
+    pub name: String,
+    pub monthly_price_cents: i32,
+    pub token_allowance: Option<i64>,
+    pub conversation_allowance: Option<i32>,
+    pub current: bool,
+    pub pending: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct TenantPlansResponse {
+    pub plans: Vec<TenantPlanDto>,
+    pub current_plan_id: Uuid,
+    pub pending_change: Option<PendingPlanDto>,
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CheckoutRequest {
+    pub plan_id: Uuid,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct CheckoutResponse {
+    pub checkout_url: String,
+    pub expires_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlanChangeRequest {
+    pub plan_id: Uuid,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PlanChangeKind {
+    Immediate,
+    Downgrade,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct PlanChangePreviewDto {
+    pub change_kind: PlanChangeKind,
+    pub amount_due_now_cents: i64,
+    pub currency_code: String,
+    pub effective_at: DateTime<Utc>,
+    pub payment_method_update_path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct PlanChangeResponse {
+    pub pending_change: PendingPlanDto,
+    pub amount_due_now_cents: i64,
+    pub currency_code: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ScheduledCancellationDto {
+    pub effective_at: DateTime<Utc>,
+    pub ai_replies_stop_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct BillingActionResponse {
+    pub status: String,
+    pub effective_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ProviderLinkResponse {
+    pub url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct InvoiceDto {
+    pub id: Uuid,
+    pub paid_at: DateTime<Utc>,
+    pub total_amount_cents: i64,
+    pub tax_amount_cents: i64,
+    pub currency_code: String,
+    pub downloadable: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct InvoiceListResponse {
+    pub items: Vec<InvoiceDto>,
+    pub next_cursor: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

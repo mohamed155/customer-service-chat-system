@@ -1,0 +1,10 @@
+ALTER TABLE tenant_subscriptions
+  VALIDATE CONSTRAINT tenant_subscriptions_pending_plan_fk;
+ALTER TABLE tenant_subscriptions
+  VALIDATE CONSTRAINT tenant_subscriptions_pending_plan_state_check;
+ALTER TABLE tenant_subscriptions
+  VALIDATE CONSTRAINT tenant_subscriptions_pending_plan_confirmation_check;
+ALTER TABLE tenant_subscriptions
+  VALIDATE CONSTRAINT tenant_subscriptions_cancel_request_state_check;
+ALTER TABLE billing_provider_events
+  VALIDATE CONSTRAINT billing_provider_events_scheduled_change_check;

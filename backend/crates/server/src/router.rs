@@ -1249,6 +1249,46 @@ fn tenant_routes(include_test_routes: bool) -> OpenApiRouter<sqlx::PgPool> {
             routes!(billing::routes::get_billing_overview)
                 .layer(require_permission(Permission::BillingView)),
         )
+        .routes(
+            routes!(billing::api::tenant::list_tenant_plans)
+                .layer(require_permission(Permission::BillingView)),
+        )
+        .routes(
+            routes!(billing::api::tenant::list_invoices)
+                .layer(require_permission(Permission::BillingView)),
+        )
+        .routes(
+            routes!(billing::api::tenant::create_checkout)
+                .layer(require_permission(Permission::BillingManage)),
+        )
+        .routes(
+            routes!(billing::api::tenant::preview_plan_change)
+                .layer(require_permission(Permission::BillingManage)),
+        )
+        .routes(
+            routes!(billing::api::tenant::change_plan)
+                .layer(require_permission(Permission::BillingManage)),
+        )
+        .routes(
+            routes!(billing::api::tenant::undo_pending_change)
+                .layer(require_permission(Permission::BillingManage)),
+        )
+        .routes(
+            routes!(billing::api::tenant::cancel_subscription)
+                .layer(require_permission(Permission::BillingManage)),
+        )
+        .routes(
+            routes!(billing::api::tenant::undo_cancellation)
+                .layer(require_permission(Permission::BillingManage)),
+        )
+        .routes(
+            routes!(billing::api::tenant::payment_method_link)
+                .layer(require_permission(Permission::BillingManage)),
+        )
+        .routes(
+            routes!(billing::api::tenant::download_invoice)
+                .layer(require_permission(Permission::BillingManage)),
+        )
         // Integrations (spec 028)
         .routes(
             routes!(integrations::routes::list_integrations)
@@ -1550,6 +1590,7 @@ fn api_routes(
             .layer(middleware::from_fn(authentication_middleware));
         protected = protected.merge(platform);
         let tenant = tenant_routes(include_test_routes)
+            .layer(Extension(paddle_provider.clone()))
             .layer(from_fn_with_state(
                 tenancy_config,
                 tenancy::tenant_context_middleware,

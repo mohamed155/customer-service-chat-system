@@ -5,6 +5,7 @@ use axum::{
     Extension, Json,
 };
 use chrono::Utc;
+use config::AppConfig;
 use kernel::ApiError;
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -12,6 +13,7 @@ use uuid::Uuid;
 use crate::audit;
 use crate::model;
 use crate::queries;
+use std::sync::Arc;
 
 #[utoipa::path(
     get,
@@ -28,6 +30,8 @@ use crate::queries;
 pub async fn get_billing_overview(
     State(pool): State<PgPool>,
     ctx: tenancy::TenantContext,
+    Extension(config): Extension<Arc<AppConfig>>,
+    Extension(provider): Extension<Option<Arc<dyn crate::application::PaddleProvider>>>,
 ) -> Response {
     let now = Utc::now();
     let period = queries::current_period(now);
@@ -36,11 +40,12 @@ pub async fn get_billing_overview(
         let token_used = queries::token_usage(&pool, ctx.tenant_id, period.0, period.1).await?;
         let conv_used =
             queries::conversation_usage(&pool, ctx.tenant_id, period.0, period.1).await?;
-        Ok::<_, sqlx::Error>((subscription, token_used, conv_used))
+        let lifecycle = queries::tenant_lifecycle(&pool, ctx.tenant_id).await?;
+        Ok::<_, sqlx::Error>((subscription, token_used, conv_used, lifecycle))
     }
     .await
     {
-        Ok((subscription, token_used, conv_used)) => {
+        Ok((subscription, token_used, conv_used, lifecycle)) => {
             let tokens = model::metric_usage(token_used, subscription.plan.token_allowance);
             let conversations = model::metric_usage(
                 conv_used,
@@ -49,6 +54,7 @@ pub async fn get_billing_overview(
             let pause = crate::domain::policy::subscription_pause(
                 &subscription.status,
                 subscription.past_due_since,
+                subscription.cancel_scheduled_at,
                 now,
             );
             let (ai_paused, ai_paused_reason) = if pause.paused {
@@ -66,6 +72,12 @@ pub async fn get_billing_overview(
                     plan: subscription.plan,
                     subscription_status: subscription.status,
                     subscription_source: subscription.source,
+                    next_billed_at: lifecycle.next_billed_at,
+                    cancel_scheduled_at: lifecycle.cancel_scheduled_at,
+                    pending_change: lifecycle.pending_change,
+                    plan_purchasable: provider.is_some()
+                        && config.outbound_http.paddle.checkout_base_url.is_some()
+                        && lifecycle.any_purchasable_plan,
                     pause_at: pause.pause_at,
                     period: model::PeriodDto {
                         start: period.0,

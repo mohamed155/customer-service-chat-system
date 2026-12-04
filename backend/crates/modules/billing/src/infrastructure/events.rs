@@ -6,11 +6,23 @@ use serde::Deserialize;
 use sqlx::PgPool;
 use uuid::Uuid;
 
+use crate::application::{PaddleProvider, ProviderError};
 use crate::domain::provider_status::{
     event_is_newer, map_provider_status, paddle_subscription_is_live,
 };
 
-pub async fn run_worker(pool: PgPool) {
+pub async fn run_worker(pool: PgPool, provider: Option<std::sync::Arc<dyn PaddleProvider>>) {
+    if let Some(provider) = provider {
+        tokio::join!(
+            run_event_worker(pool.clone()),
+            run_pending_plan_undo_worker(&pool, provider.as_ref()),
+        );
+    } else {
+        run_event_worker(pool).await;
+    }
+}
+
+async fn run_event_worker(pool: PgPool) {
     let mut interval = tokio::time::interval(std::time::Duration::from_secs(1));
     let retention_pool = pool.clone();
     tokio::spawn(async move {
@@ -31,6 +43,9 @@ pub async fn run_worker(pool: PgPool) {
     });
     loop {
         interval.tick().await;
+        if let Err(error) = sweep_pending_plan_changes(&pool).await {
+            tracing::warn!(error=%error, "billing pending plan sweep failed");
+        }
         publish_metrics(&pool).await;
         for _ in 0..100 {
             match process_one(&pool).await {
@@ -43,6 +58,127 @@ pub async fn run_worker(pool: PgPool) {
             }
         }
     }
+}
+
+/// Applies confirmed scheduled plan changes at their recorded effective time. The database
+/// function takes each tenant row lock and writes the audit event in the same transaction.
+pub async fn sweep_pending_plan_changes(pool: &PgPool) -> Result<i32, sqlx::Error> {
+    sqlx::query_scalar("SELECT xtenant.billing_pending_plan_sweep()")
+        .fetch_one(pool)
+        .await
+}
+
+async fn run_pending_plan_undo_worker(pool: &PgPool, provider: &dyn PaddleProvider) {
+    let mut interval = tokio::time::interval(std::time::Duration::from_secs(1));
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        interval.tick().await;
+        if let Err(error) = reconcile_pending_plan_undo(pool, provider, None).await {
+            tracing::warn!(%error, "billing plan undo reconciliation failed");
+        }
+    }
+}
+
+#[derive(sqlx::FromRow)]
+struct ClaimedPlanUndo {
+    tenant_id: Uuid,
+    id: Uuid,
+    paddle_subscription_id: String,
+    current_price_id: Option<String>,
+    target_price_id: Option<String>,
+    undo_token: DateTime<Utc>,
+    recheck_at: DateTime<Utc>,
+}
+
+/// Reconcile one abandoned or uncertain undo. A failed or inconclusive read leaves its
+/// reservation in place and the claim makes it eligible again after one minute.
+pub async fn reconcile_pending_plan_undo(
+    pool: &PgPool,
+    provider: &dyn PaddleProvider,
+    tenant_filter: Option<Uuid>,
+) -> Result<bool, sqlx::Error> {
+    let claim: Option<ClaimedPlanUndo> =
+        sqlx::query_as("SELECT * FROM xtenant.billing_pending_plan_undo_claim($1)")
+            .bind(tenant_filter)
+            .fetch_optional(pool)
+            .await?;
+    let Some(claim) = claim else {
+        return Ok(false);
+    };
+    let observed = tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        provider.get_subscription(&claim.paddle_subscription_id),
+    )
+    .await
+    .unwrap_or(Err(ProviderError::Request));
+    let subscription = match observed {
+        Ok(subscription) if subscription.id == claim.paddle_subscription_id => subscription,
+        Ok(_) => {
+            tracing::warn!(tenant_id=%claim.tenant_id, "Paddle plan undo recheck returned a different subscription");
+            return Ok(true);
+        }
+        Err(error) => {
+            tracing::warn!(tenant_id=%claim.tenant_id, %error, "Paddle plan undo recheck could not read the subscription");
+            return Ok(true);
+        }
+    };
+    let outcome = if subscription.status == "canceled" {
+        "canceled"
+    } else {
+        let [price] = subscription.price_ids.as_slice() else {
+            tracing::warn!(tenant_id=%claim.tenant_id, "Paddle plan undo recheck returned an unexpected number of prices");
+            return Ok(true);
+        };
+        if Some(price) == claim.current_price_id.as_ref() {
+            "restored"
+        } else if Some(price) == claim.target_price_id.as_ref() {
+            "target_retained"
+        } else {
+            tracing::warn!(tenant_id=%claim.tenant_id, "Paddle plan undo recheck price matches neither plan");
+            return Ok(true);
+        }
+    };
+    let clear_pending = outcome != "target_retained";
+    let confirm_target =
+        !clear_pending && matches!(subscription.status.as_str(), "active" | "trialing");
+    let mut work = db::UnitOfWork::begin_for_tenant(pool, claim.tenant_id).await?;
+    let updated = sqlx::query(
+        "UPDATE tenant_subscriptions SET
+           pending_plan_id=CASE WHEN NOT $5 THEN pending_plan_id END,
+           pending_plan_requested_at=CASE WHEN NOT $5 THEN pending_plan_requested_at END,
+           pending_plan_effective_at=CASE WHEN NOT $5 THEN pending_plan_effective_at END,
+           pending_plan_confirmed_at=CASE WHEN $5 THEN NULL
+               WHEN $6 THEN COALESCE(pending_plan_confirmed_at,clock_timestamp())
+               ELSE pending_plan_confirmed_at END,
+           pending_plan_undo_requested_at=NULL,pending_plan_undo_recheck_at=NULL,
+           pending_plan_undo_uncertain_at=NULL,
+           pending_plan_undone_at=CASE WHEN $5 THEN GREATEST(pending_plan_undone_at,clock_timestamp())
+               ELSE pending_plan_undone_at END
+         WHERE tenant_id=$1 AND id=$2 AND pending_plan_undo_requested_at=$3
+           AND pending_plan_undo_recheck_at=$4",
+    )
+    .bind(claim.tenant_id)
+    .bind(claim.id)
+    .bind(claim.undo_token)
+    .bind(claim.recheck_at)
+    .bind(clear_pending)
+    .bind(confirm_target)
+    .execute(work.conn())
+    .await?;
+    if updated.rows_affected() > 0 {
+        audit_log::record_in_tx(
+            work.conn(),
+            "billing_plan.change_undo_reconciled",
+            None,
+            Some(claim.tenant_id),
+            "billing_subscription",
+            Some(&claim.id.to_string()),
+            &serde_json::json!({"outcome":outcome}),
+        )
+        .await?;
+    }
+    work.commit().await?;
+    Ok(true)
 }
 
 pub async fn event_queue_health(pool: &PgPool) -> Result<(i64, Option<f64>, i64), sqlx::Error> {
@@ -430,6 +566,8 @@ struct ProviderEvent {
     total_amount_cents: Option<i64>,
     tax_amount_cents: Option<i64>,
     period_ends_at: Option<DateTime<Utc>>,
+    scheduled_change_known: bool,
+    scheduled_cancel_at: Option<DateTime<Utc>>,
     attempts: i32,
     created_at: DateTime<Utc>,
 }
@@ -444,6 +582,16 @@ struct SubscriptionBefore {
     provider_occurred_at: Option<DateTime<Utc>>,
     provider_event_id: Option<String>,
     past_due_since: Option<DateTime<Utc>>,
+    pending_plan_id: Option<Uuid>,
+    pending_plan_requested_at: Option<DateTime<Utc>>,
+    pending_plan_effective_at: Option<DateTime<Utc>>,
+    pending_plan_confirmed_at: Option<DateTime<Utc>>,
+    pending_plan_undo_requested_at: Option<DateTime<Utc>>,
+    pending_plan_undo_uncertain_at: Option<DateTime<Utc>>,
+    pending_plan_undo_recheck_at: Option<DateTime<Utc>>,
+    pending_plan_undone_at: Option<DateTime<Utc>>,
+    cancel_requested_at: Option<DateTime<Utc>>,
+    cancel_undo_requested_at: Option<DateTime<Utc>>,
 }
 
 /// Process at most one due event. Returns true if an event was claimed.
@@ -561,6 +709,7 @@ async fn claim(
          RETURNING e.id,e.paddle_event_id,e.event_type,e.occurred_at,e.paddle_subscription_id,
                    e.paddle_transaction_id,e.paddle_customer_id,e.price_ids,e.subscription_status,
                    e.currency_code,e.total_amount_cents,e.tax_amount_cents,e.period_ends_at,
+                   e.scheduled_change_known,e.scheduled_cancel_at,
                    e.attempts,e.created_at",
     ).bind(only_event).fetch_optional(pool).await
 }
@@ -629,7 +778,10 @@ async fn apply_for_tenant(
         .execute(work.conn())
         .await?;
     let before: Option<SubscriptionBefore> = sqlx::query_as(
-        "SELECT plan_id,status,source,paddle_subscription_id,paddle_status,provider_occurred_at,provider_event_id,past_due_since
+        "SELECT plan_id,status,source,paddle_subscription_id,paddle_status,provider_occurred_at,provider_event_id,past_due_since,
+                pending_plan_id,pending_plan_requested_at,pending_plan_effective_at,pending_plan_confirmed_at,
+                pending_plan_undo_requested_at,pending_plan_undo_uncertain_at,pending_plan_undo_recheck_at,pending_plan_undone_at,
+                cancel_requested_at,cancel_undo_requested_at
            FROM tenant_subscriptions WHERE tenant_id=$1 FOR UPDATE",
     )
     .bind(tenant_id)
@@ -745,23 +897,118 @@ async fn apply_for_tenant(
         }
     }
 
-    let mapped_plan: Option<Uuid> = if event.price_ids.is_empty() {
-        None
+    let mapped_plans: Vec<Uuid> = if event.price_ids.is_empty() {
+        Vec::new()
     } else {
         sqlx::query_scalar(
-            "SELECT id FROM billing_plans WHERE provider_price_id = ANY($1) ORDER BY id LIMIT 1",
+            "SELECT id FROM billing_plans WHERE provider_price_id = ANY($1) ORDER BY id",
         )
         .bind(&event.price_ids)
-        .fetch_optional(work.conn())
+        .fetch_all(work.conn())
         .await?
     };
-    let plan_id = mapped_plan.or_else(|| before.as_ref().map(|row| row.plan_id));
+    let mapped_plan = mapped_plans.first().copied();
+    // Intent and fence belong to this Paddle subscription. A replacement checkout starts fresh.
+    let previous = before.as_ref().filter(|row| {
+        row.source == "paddle" && row.paddle_subscription_id.as_deref() == Some(subscription_id)
+    });
+    let current_plan = before.as_ref().map(|row| row.plan_id);
+    let pending_plan_id = previous.and_then(|row| row.pending_plan_id);
+    let pending_plan_requested_at = previous.and_then(|row| row.pending_plan_requested_at);
+    let pending_plan_effective_at = previous.and_then(|row| row.pending_plan_effective_at);
+    let mut pending_plan_confirmed_at = previous.and_then(|row| row.pending_plan_confirmed_at);
+    let mut undo_token = previous.and_then(|row| row.pending_plan_undo_requested_at);
+    let undo_uncertain_at = previous.and_then(|row| row.pending_plan_undo_uncertain_at);
+    let mut undone_at = previous.and_then(|row| row.pending_plan_undone_at);
+    let mut keep_pending = pending_plan_id.is_some();
+    let plan_is_stale = pending_plan_requested_at
+        .into_iter()
+        .chain(undone_at)
+        .any(|fence| event.occurred_at < fence);
+    let past_due = provider_status == crate::domain::provider_status::SubscriptionStatus::PastDue;
+    let canceled = event.subscription_status.as_deref() == Some("canceled");
+    // Resolve only an ambiguous outcome already recorded by the API. While the PATCH is
+    // in flight, even a new target snapshot may describe Paddle's state before it runs.
+    let undo_can_resolve = undo_token.is_some()
+        && undo_uncertain_at.is_some_and(|at| event.occurred_at >= at)
+        && event.price_ids.len() == 1
+        && mapped_plans.len() == 1;
+    let plan_id = if plan_is_stale {
+        current_plan
+    } else if undo_can_resolve && mapped_plan == current_plan {
+        keep_pending = false;
+        undone_at = Some(event.occurred_at);
+        current_plan
+    } else if undo_can_resolve && mapped_plan == pending_plan_id {
+        // Paddle kept the target price. Release the reservation and let the usual sweep
+        // apply the downgrade when due, just as with a worker price read.
+        undo_token = None;
+        if matches!(
+            event.subscription_status.as_deref(),
+            Some("active" | "trialing")
+        ) {
+            pending_plan_confirmed_at = Some(event.occurred_at);
+        }
+        current_plan
+    } else {
+        match mapped_plan {
+            _ if undo_token.is_some() => {
+                // Retain the local plan and the undo reservation. A target snapshot can
+                // confirm the downgrade without making it eligible for application.
+                if mapped_plans.len() == 1 && mapped_plan == pending_plan_id && !past_due {
+                    pending_plan_confirmed_at = Some(event.occurred_at);
+                }
+                current_plan
+            }
+            Some(_) if past_due && current_plan.is_some() => {
+                // A past-due price does not prove payment. Keep the last paid plan.
+                keep_pending = false;
+                current_plan
+            }
+            Some(reported) if Some(reported) == pending_plan_id => {
+                if pending_plan_effective_at.is_some_and(|effective_at| effective_at <= Utc::now())
+                {
+                    keep_pending = false;
+                    Some(reported)
+                } else {
+                    pending_plan_confirmed_at = Some(event.occurred_at);
+                    current_plan
+                }
+            }
+            Some(reported) if Some(reported) == current_plan => current_plan,
+            Some(reported) => {
+                keep_pending = false;
+                Some(reported)
+            }
+            None => current_plan,
+        }
+    };
+    if !plan_is_stale && canceled {
+        keep_pending = false;
+    }
+    let pending_plan_id = pending_plan_id.filter(|_| keep_pending);
+    let pending_plan_requested_at = pending_plan_requested_at.filter(|_| keep_pending);
+    let pending_plan_effective_at = pending_plan_effective_at.filter(|_| keep_pending);
+    let pending_plan_confirmed_at = pending_plan_confirmed_at.filter(|_| keep_pending);
+    let undo_token = undo_token.filter(|_| keep_pending);
+    let undo_uncertain_at = undo_uncertain_at.filter(|_| undo_token.is_some());
+    let undo_recheck_at = previous
+        .and_then(|row| row.pending_plan_undo_recheck_at)
+        .filter(|_| undo_token.is_some());
     let Some(plan_id) = plan_id else {
         update_event_state(work.conn(), event, "unknown_price", Some("unknown_price")).await?;
         work.commit().await?;
         return Ok("unknown_price");
     };
     let status = provider_status.as_str();
+    let cancellation_update_allowed = before.as_ref().is_none_or(|previous| {
+        previous
+            .cancel_requested_at
+            .is_none_or(|requested_at| event.occurred_at >= requested_at)
+            && previous
+                .cancel_undo_requested_at
+                .is_none_or(|requested_at| event.occurred_at >= requested_at)
+    });
     let old_status = before.as_ref().map(|row| row.status.as_str());
     let past_due_since = if status == "past_due" {
         if old_status == Some("past_due") {
@@ -779,15 +1026,31 @@ async fn apply_for_tenant(
     };
     sqlx::query(
         "INSERT INTO tenant_subscriptions
-           (tenant_id,plan_id,status,source,paddle_subscription_id,paddle_customer_id,paddle_status,provider_occurred_at,provider_event_id,past_due_since,next_billed_at)
-         VALUES ($1,$2,$3,'paddle',$4,$5,$6,$7,$8,$9,$10)
+           (tenant_id,plan_id,status,source,paddle_subscription_id,paddle_customer_id,paddle_status,provider_occurred_at,provider_event_id,past_due_since,next_billed_at,
+            pending_plan_id,pending_plan_requested_at,pending_plan_effective_at,pending_plan_confirmed_at,cancel_scheduled_at,cancel_requested_at,cancel_requested_effective_at,cancel_undo_requested_at,
+            pending_plan_undo_requested_at,pending_plan_undo_uncertain_at,pending_plan_undo_recheck_at,pending_plan_undone_at)
+         VALUES ($1,$2,$3,'paddle',$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,CASE WHEN $16 THEN $15 ELSE NULL END,NULL,NULL,NULL,$18,$19,$20,$21)
          ON CONFLICT (tenant_id) DO UPDATE SET plan_id=EXCLUDED.plan_id,status=EXCLUDED.status,source='paddle',
            paddle_subscription_id=EXCLUDED.paddle_subscription_id,paddle_customer_id=EXCLUDED.paddle_customer_id,
            paddle_status=EXCLUDED.paddle_status,
            provider_occurred_at=EXCLUDED.provider_occurred_at,provider_event_id=EXCLUDED.provider_event_id,
-           past_due_since=EXCLUDED.past_due_since,next_billed_at=EXCLUDED.next_billed_at",
+           past_due_since=EXCLUDED.past_due_since,next_billed_at=EXCLUDED.next_billed_at,
+           pending_plan_id=EXCLUDED.pending_plan_id,pending_plan_requested_at=EXCLUDED.pending_plan_requested_at,
+           pending_plan_effective_at=EXCLUDED.pending_plan_effective_at,
+           pending_plan_confirmed_at=EXCLUDED.pending_plan_confirmed_at,
+           pending_plan_undo_requested_at=EXCLUDED.pending_plan_undo_requested_at,
+           pending_plan_undo_uncertain_at=EXCLUDED.pending_plan_undo_uncertain_at,
+           pending_plan_undo_recheck_at=EXCLUDED.pending_plan_undo_recheck_at,
+           pending_plan_undone_at=EXCLUDED.pending_plan_undone_at,
+           cancel_scheduled_at=CASE WHEN $17 AND EXCLUDED.paddle_status='canceled' THEN NULL WHEN $17 AND $16 THEN $15 ELSE tenant_subscriptions.cancel_scheduled_at END,
+           cancel_requested_at=CASE WHEN $17 AND (EXCLUDED.paddle_status='canceled' OR $16) THEN NULL ELSE tenant_subscriptions.cancel_requested_at END,
+           cancel_requested_effective_at=CASE WHEN $17 AND (EXCLUDED.paddle_status='canceled' OR $16) THEN NULL ELSE tenant_subscriptions.cancel_requested_effective_at END,
+           cancel_undo_requested_at=CASE WHEN $17 AND (EXCLUDED.paddle_status='canceled' OR $16) THEN NULL ELSE tenant_subscriptions.cancel_undo_requested_at END",
     ).bind(tenant_id).bind(plan_id).bind(status).bind(subscription_id).bind(event.paddle_customer_id.as_deref())
         .bind(event.subscription_status.as_deref()).bind(event.occurred_at).bind(&event.paddle_event_id).bind(past_due_since).bind(event.period_ends_at)
+        .bind(pending_plan_id).bind(pending_plan_requested_at).bind(pending_plan_effective_at).bind(pending_plan_confirmed_at)
+        .bind(event.scheduled_cancel_at).bind(event.scheduled_change_known).bind(cancellation_update_allowed)
+        .bind(undo_token).bind(undo_uncertain_at).bind(undo_recheck_at).bind(undone_at)
         .execute(work.conn()).await?;
     let subscription_pk: Uuid =
         sqlx::query_scalar("SELECT id FROM tenant_subscriptions WHERE tenant_id=$1")
@@ -872,6 +1135,13 @@ fn is_supported_event_type(event_type: &str) -> bool {
 mod tests {
     use super::*;
     use chrono::SubsecRound;
+
+    type PendingUndoEventState = (
+        Uuid,
+        Option<Uuid>,
+        Option<DateTime<Utc>>,
+        Option<DateTime<Utc>>,
+    );
 
     async fn required_test_pool() -> Option<PgPool> {
         if std::env::var("REQUIRE_DB_TESTS").as_deref() == Ok("1") {
@@ -1027,6 +1297,387 @@ mod tests {
                 .unwrap();
         assert_eq!(manual, ("manual".into(), None));
         assert_eq!(state, "ignored");
+    }
+
+    #[tokio::test]
+    async fn past_due_price_never_grants_a_plan_without_a_pending_intent() {
+        let Some(pool) = required_test_pool().await else {
+            return;
+        };
+        let seed = db::testing::seed_pool();
+        let tenant_id = db::testing::insert_tenant(
+            &seed,
+            "Past due price does not grant plan",
+            &format!("past-due-plan-{}", Uuid::new_v4().simple()),
+        )
+        .await;
+        let suffix = Uuid::new_v4().simple().to_string();
+        let original_price = format!("pri_past_due_original_{suffix}");
+        let reported_price = format!("pri_past_due_reported_{suffix}");
+        let original_plan: Uuid = sqlx::query_scalar(
+            "INSERT INTO billing_plans (name,monthly_price_cents,provider_price_id) \
+             VALUES ($1,100,$2) RETURNING id",
+        )
+        .bind(format!("Past due original {suffix}"))
+        .bind(&original_price)
+        .fetch_one(&seed)
+        .await
+        .unwrap();
+        let reported_plan: Uuid = sqlx::query_scalar(
+            "INSERT INTO billing_plans (name,monthly_price_cents,provider_price_id) \
+             VALUES ($1,200,$2) RETURNING id",
+        )
+        .bind(format!("Past due reported {suffix}"))
+        .bind(&reported_price)
+        .fetch_one(&seed)
+        .await
+        .unwrap();
+        let subscription_id = format!("sub_past_due_plan_{suffix}");
+        sqlx::query(
+            "INSERT INTO tenant_subscriptions \
+             (tenant_id,plan_id,status,source,paddle_subscription_id,paddle_status, \
+              provider_occurred_at,provider_event_id) \
+             VALUES ($1,$2,'active','paddle',$3,'active',now()-interval '1 day',$4)",
+        )
+        .bind(tenant_id)
+        .bind(original_plan)
+        .bind(&subscription_id)
+        .bind(format!("evt_past_due_seed_{suffix}"))
+        .execute(&seed)
+        .await
+        .unwrap();
+
+        let past_due_id = format!("evt_past_due_no_intent_{suffix}");
+        let past_due_row: Uuid = sqlx::query_scalar(
+            "INSERT INTO billing_provider_events \
+             (paddle_event_id,event_type,occurred_at,paddle_subscription_id,price_ids,subscription_status) \
+             VALUES ($1,'subscription.past_due',now(),$2,$3,'past_due') RETURNING id",
+        )
+        .bind(&past_due_id)
+        .bind(&subscription_id)
+        .bind(vec![reported_price.clone()])
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let past_due_event = claim(&pool, Some(past_due_row)).await.unwrap().unwrap();
+        assert_eq!(
+            apply_for_tenant(&pool, &past_due_event, tenant_id)
+                .await
+                .unwrap(),
+            "applied"
+        );
+        let past_due_state: (Uuid, String, Option<DateTime<Utc>>) = sqlx::query_as(
+            "SELECT plan_id,status,past_due_since FROM tenant_subscriptions WHERE tenant_id=$1",
+        )
+        .bind(tenant_id)
+        .fetch_one(&seed)
+        .await
+        .unwrap();
+        assert_eq!(past_due_state.0, original_plan);
+        assert_eq!(past_due_state.1, "past_due");
+        assert!(past_due_state.2.is_some(), "past_due_since must be set");
+
+        let active_id = format!("evt_active_after_past_due_{suffix}");
+        let active_row: Uuid = sqlx::query_scalar(
+            "INSERT INTO billing_provider_events \
+             (paddle_event_id,event_type,occurred_at,paddle_subscription_id,price_ids,subscription_status) \
+             VALUES ($1,'subscription.activated',now()+interval '1 second',$2,$3,'active') RETURNING id",
+        )
+        .bind(&active_id)
+        .bind(&subscription_id)
+        .bind(vec![reported_price])
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let active_event = claim(&pool, Some(active_row)).await.unwrap().unwrap();
+        assert_eq!(
+            apply_for_tenant(&pool, &active_event, tenant_id)
+                .await
+                .unwrap(),
+            "applied"
+        );
+        let active_plan: Uuid =
+            sqlx::query_scalar("SELECT plan_id FROM tenant_subscriptions WHERE tenant_id=$1")
+                .bind(tenant_id)
+                .fetch_one(&seed)
+                .await
+                .unwrap();
+        assert_eq!(active_plan, reported_plan);
+    }
+
+    #[tokio::test]
+    async fn pending_immediate_upgrade_survives_grace_sweep_until_active_event() {
+        let Some(pool) = required_test_pool().await else {
+            return;
+        };
+        let seed = db::testing::seed_pool();
+        let tenant_id = db::testing::insert_tenant(
+            &seed,
+            "Pending immediate upgrade grace",
+            &format!("pending-immediate-{}", Uuid::new_v4().simple()),
+        )
+        .await;
+        let suffix = Uuid::new_v4().simple().to_string();
+        let original_price = format!("pri_pending_original_{suffix}");
+        let requested_price = format!("pri_pending_requested_{suffix}");
+        let original_plan: Uuid = sqlx::query_scalar(
+            "INSERT INTO billing_plans (name,monthly_price_cents,provider_price_id) \
+             VALUES ($1,100,$2) RETURNING id",
+        )
+        .bind(format!("Pending original {suffix}"))
+        .bind(&original_price)
+        .fetch_one(&seed)
+        .await
+        .unwrap();
+        let requested_plan: Uuid = sqlx::query_scalar(
+            "INSERT INTO billing_plans (name,monthly_price_cents,provider_price_id) \
+             VALUES ($1,200,$2) RETURNING id",
+        )
+        .bind(format!("Pending requested {suffix}"))
+        .bind(&requested_price)
+        .fetch_one(&seed)
+        .await
+        .unwrap();
+        let subscription_id = format!("sub_pending_immediate_{suffix}");
+        sqlx::query(
+            "INSERT INTO tenant_subscriptions \
+             (tenant_id,plan_id,status,source,paddle_subscription_id,paddle_status, \
+              provider_occurred_at,provider_event_id,pending_plan_id,pending_plan_requested_at, \
+              pending_plan_effective_at) \
+             VALUES ($1,$2,'active','paddle',$3,'active',now()-interval '1 day',$4,$5, \
+                     now()-interval '10 minutes',now()-interval '5 minutes')",
+        )
+        .bind(tenant_id)
+        .bind(original_plan)
+        .bind(&subscription_id)
+        .bind(format!("evt_pending_seed_{suffix}"))
+        .bind(requested_plan)
+        .execute(&seed)
+        .await
+        .unwrap();
+
+        sweep_pending_plan_changes(&pool).await.unwrap();
+        let after_sweep: (Uuid, Option<Uuid>) = sqlx::query_as(
+            "SELECT plan_id,pending_plan_id FROM tenant_subscriptions WHERE tenant_id=$1",
+        )
+        .bind(tenant_id)
+        .fetch_one(&seed)
+        .await
+        .unwrap();
+        assert_eq!(after_sweep, (original_plan, Some(requested_plan)));
+
+        let past_due_id = format!("evt_pending_past_due_{suffix}");
+        let past_due_row: Uuid = sqlx::query_scalar(
+            "INSERT INTO billing_provider_events \
+             (paddle_event_id,event_type,occurred_at,paddle_subscription_id,price_ids,subscription_status) \
+             VALUES ($1,'subscription.past_due',now(),$2,$3,'past_due') RETURNING id",
+        )
+        .bind(&past_due_id)
+        .bind(&subscription_id)
+        .bind(vec![requested_price.clone()])
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let past_due_event = claim(&pool, Some(past_due_row)).await.unwrap().unwrap();
+        apply_for_tenant(&pool, &past_due_event, tenant_id)
+            .await
+            .unwrap();
+        let after_past_due: (Uuid, Option<Uuid>) = sqlx::query_as(
+            "SELECT plan_id,pending_plan_id FROM tenant_subscriptions WHERE tenant_id=$1",
+        )
+        .bind(tenant_id)
+        .fetch_one(&seed)
+        .await
+        .unwrap();
+        assert_eq!(after_past_due, (original_plan, None));
+
+        let active_id = format!("evt_pending_active_{suffix}");
+        let active_row: Uuid = sqlx::query_scalar(
+            "INSERT INTO billing_provider_events \
+             (paddle_event_id,event_type,occurred_at,paddle_subscription_id,price_ids,subscription_status) \
+             VALUES ($1,'subscription.activated',now()+interval '1 second',$2,$3,'active') RETURNING id",
+        )
+        .bind(&active_id)
+        .bind(&subscription_id)
+        .bind(vec![requested_price])
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let active_event = claim(&pool, Some(active_row)).await.unwrap().unwrap();
+        apply_for_tenant(&pool, &active_event, tenant_id)
+            .await
+            .unwrap();
+        let active_state: (Uuid, Option<Uuid>) = sqlx::query_as(
+            "SELECT plan_id,pending_plan_id FROM tenant_subscriptions WHERE tenant_id=$1",
+        )
+        .bind(tenant_id)
+        .fetch_one(&seed)
+        .await
+        .unwrap();
+        assert_eq!(active_state, (requested_plan, None));
+    }
+
+    #[tokio::test]
+    async fn current_price_snapshot_keeps_pending_change_until_confirmation_and_sweep() {
+        let Some(pool) = required_test_pool().await else {
+            return;
+        };
+        let seed = db::testing::seed_pool();
+        let suffix = Uuid::new_v4().simple().to_string();
+        let tenant_id = db::testing::insert_tenant(
+            &seed,
+            "Current price snapshot with pending change",
+            &format!("current-pending-{suffix}"),
+        )
+        .await;
+        let current_price = format!("pri_current_{suffix}");
+        let pending_price = format!("pri_pending_{suffix}");
+        let current_plan: Uuid = sqlx::query_scalar(
+            "INSERT INTO billing_plans (name,monthly_price_cents,provider_price_id) \
+             VALUES ($1,100,$2) RETURNING id",
+        )
+        .bind(format!("Current plan {suffix}"))
+        .bind(&current_price)
+        .fetch_one(&seed)
+        .await
+        .unwrap();
+        let pending_plan: Uuid = sqlx::query_scalar(
+            "INSERT INTO billing_plans (name,monthly_price_cents,provider_price_id) \
+             VALUES ($1,50,$2) RETURNING id",
+        )
+        .bind(format!("Pending plan {suffix}"))
+        .bind(&pending_price)
+        .fetch_one(&seed)
+        .await
+        .unwrap();
+        let subscription_id = format!("sub_current_pending_{suffix}");
+        sqlx::query(
+            "INSERT INTO tenant_subscriptions \
+             (tenant_id,plan_id,status,source,paddle_subscription_id,paddle_status,provider_occurred_at, \
+              provider_event_id,pending_plan_id,pending_plan_requested_at,pending_plan_effective_at, \
+              pending_plan_undo_requested_at,pending_plan_undo_recheck_at) \
+             VALUES ($1,$2,'active','paddle',$3,'active',now()-interval '1 day',$4,$5, \
+                     now()-interval '10 minutes',now()+interval '1 hour',now(),now()+interval '2 minutes')",
+        )
+        .bind(tenant_id)
+        .bind(current_plan)
+        .bind(&subscription_id)
+        .bind(format!("evt_seed_{suffix}"))
+        .bind(pending_plan)
+        .execute(&seed)
+        .await
+        .unwrap();
+
+        let current_event_id = format!("evt_current_repeat_{suffix}");
+        let current_event_row: Uuid = sqlx::query_scalar(
+            "INSERT INTO billing_provider_events \
+             (paddle_event_id,event_type,occurred_at,paddle_subscription_id,price_ids,subscription_status) \
+             VALUES ($1,'subscription.updated',now(),$2,$3,'active') RETURNING id",
+        )
+        .bind(&current_event_id)
+        .bind(&subscription_id)
+        .bind(vec![current_price])
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let current_event = claim(&pool, Some(current_event_row))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            apply_for_tenant(&pool, &current_event, tenant_id)
+                .await
+                .unwrap(),
+            "applied"
+        );
+        let after_current: PendingUndoEventState = sqlx::query_as(
+            "SELECT plan_id,pending_plan_id,pending_plan_effective_at,pending_plan_undo_requested_at FROM tenant_subscriptions WHERE tenant_id=$1",
+        )
+        .bind(tenant_id)
+        .fetch_one(&seed)
+        .await
+        .unwrap();
+        assert_eq!(after_current.0, current_plan);
+        assert_eq!(after_current.1, Some(pending_plan));
+        assert!(after_current.2.is_some_and(|at| at > Utc::now()));
+        assert!(
+            after_current.3.is_some(),
+            "event processing leaves the in-flight undo marker alone"
+        );
+
+        let pending_event_id = format!("evt_pending_confirm_{suffix}");
+        let pending_event_row: Uuid = sqlx::query_scalar(
+            "INSERT INTO billing_provider_events \
+             (paddle_event_id,event_type,occurred_at,paddle_subscription_id,price_ids,subscription_status) \
+             VALUES ($1,'subscription.updated',now()+interval '1 second',$2,$3,'active') RETURNING id",
+        )
+        .bind(&pending_event_id)
+        .bind(&subscription_id)
+        .bind(vec![pending_price])
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let pending_event = claim(&pool, Some(pending_event_row))
+            .await
+            .unwrap()
+            .unwrap();
+        apply_for_tenant(&pool, &pending_event, tenant_id)
+            .await
+            .unwrap();
+        let confirmed: (Uuid, Option<Uuid>, Option<DateTime<Utc>>) = sqlx::query_as(
+            "SELECT plan_id,pending_plan_id,pending_plan_confirmed_at FROM tenant_subscriptions WHERE tenant_id=$1",
+        )
+        .bind(tenant_id)
+        .fetch_one(&seed)
+        .await
+        .unwrap();
+        assert_eq!(confirmed.0, current_plan);
+        assert_eq!(confirmed.1, Some(pending_plan));
+        assert!(confirmed.2.is_some());
+
+        sqlx::query(
+            "UPDATE tenant_subscriptions SET pending_plan_effective_at=now()-interval '1 second' WHERE tenant_id=$1",
+        )
+        .bind(tenant_id)
+        .execute(&seed)
+        .await
+        .unwrap();
+        sweep_pending_plan_changes(&pool).await.unwrap();
+        let reserved: (Uuid, Option<Uuid>) = sqlx::query_as(
+            "SELECT plan_id,pending_plan_id FROM tenant_subscriptions WHERE tenant_id=$1",
+        )
+        .bind(tenant_id)
+        .fetch_one(&seed)
+        .await
+        .unwrap();
+        assert_eq!(reserved, (current_plan, Some(pending_plan)));
+        sqlx::query(
+            "UPDATE tenant_subscriptions SET pending_plan_undo_requested_at=NULL,pending_plan_undo_recheck_at=NULL WHERE tenant_id=$1",
+        )
+        .bind(tenant_id)
+        .execute(&seed)
+        .await
+        .unwrap();
+        sweep_pending_plan_changes(&pool).await.unwrap();
+        let applied: (Uuid, Option<Uuid>) = sqlx::query_as(
+            "SELECT plan_id,pending_plan_id FROM tenant_subscriptions WHERE tenant_id=$1",
+        )
+        .bind(tenant_id)
+        .fetch_one(&seed)
+        .await
+        .unwrap();
+        assert_eq!(applied, (pending_plan, None));
+        let undo_marker: Option<DateTime<Utc>> = sqlx::query_scalar(
+            "SELECT pending_plan_undo_requested_at FROM tenant_subscriptions WHERE tenant_id=$1",
+        )
+        .bind(tenant_id)
+        .fetch_one(&seed)
+        .await
+        .unwrap();
+        assert!(
+            undo_marker.is_none(),
+            "the downgrade applies after the undo reservation is released"
+        );
     }
 
     #[tokio::test]
