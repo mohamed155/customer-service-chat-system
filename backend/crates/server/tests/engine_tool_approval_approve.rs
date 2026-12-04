@@ -520,6 +520,32 @@ async fn engine_tool_approval_approve() {
         "follow-up generation should have been processed"
     );
 
+    let requests = openai_mock.received_requests().await.unwrap();
+    let [first, follow_up] = requests.as_slice() else {
+        panic!("expected the initial model call and the approval follow-up");
+    };
+    let first: serde_json::Value = serde_json::from_slice(&first.body).unwrap();
+    let follow_up: serde_json::Value = serde_json::from_slice(&follow_up.body).unwrap();
+    let system = follow_up["messages"][0]["content"].as_str().unwrap();
+    assert_ne!(first["messages"][0]["content"], system);
+    let tag = system
+        .lines()
+        .find_map(|line| line.strip_prefix("Untrusted content tag for this request: "))
+        .and_then(|tag| tag.strip_suffix('.'))
+        .unwrap();
+    let result = follow_up["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|message| message["role"] == "tool")
+        .unwrap();
+    assert_eq!(result["tool_call_id"], tool_request_id.to_string());
+    let content = result["content"].as_str().unwrap();
+    assert!(content.starts_with(&format!(
+        "<untrusted_tool_result id=\"{tag}\" tool=\"update_customer_contact\">"
+    )));
+    assert!(content.ends_with(&format!("</untrusted_tool_result id=\"{tag}\">")));
+
     // ── Assert final state after follow-up ───────────────────────────────────
     // The tool should have executed (status changed from awaiting_approval)
     let updated_row: (

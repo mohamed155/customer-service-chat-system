@@ -9,6 +9,7 @@ All Technical Context unknowns are resolved below. Each entry records the decisi
 **Rationale**: The `vector` extension is already enabled (migration `0001_init.sql`). HNSW gives better recall/latency than IVFFlat at this scale (thousands of items/tenant) and needs no training step or `lists` tuning. Cosine distance is the standard metric for both OpenAI and Gemini embeddings (they are normalized/ recommended for cosine). Fixing the dimension in the column is safe because the clarification mandates a single platform-wide embedding configuration — all vectors share one dimension.
 
 **Alternatives considered**:
+
 - *IVFFlat* — rejected: requires `lists` tuning and a populated table to build a good index; recall degrades on small/growing per-tenant sets.
 - *Separate vector database (Qdrant/Pinecone)* — rejected: violates the constitution's mandated stack ("no separate search infrastructure").
 - *Per-tenant partial HNSW indexes* — rejected: unnecessary at this scale; a single HNSW index plus a `tenant_id` + `published` filter in the query is sufficient and simpler. (Filtering happens as a post-filter/pre-filter around the ANN scan; correctness of isolation is guaranteed by the WHERE clause, not the index.)
@@ -33,6 +34,7 @@ Critically, the naive 2-tenant isolation test (identical content) will **pass an
 **v1 provider scope**: v1 wires **only OpenAI** as the platform embedding provider (dimension 1536, matching the fixed `vector(1536)` column — research §1). The Gemini `EmbeddingProvider` implementation exists to satisfy provider-independence (Principle IV) and is *not* selectable as the v1 platform `embedding_model`, because Gemini's embedding dimensions differ from the pinned column width; configuring it would trip the fail-fast dimension guard in `embed_platform`. Making Gemini a valid platform embedding provider is an out-of-v1 change (new `vector(N)` + re-embed, same operational migration as any model change). The Gemini impl may be deferred out of v1 entirely without affecting any FR/SC.
 
 **Alternatives considered**:
+
 - *Force all three providers to implement embeddings* — rejected: Anthropic has no embeddings endpoint; a stub returning `InvalidRequest` would be a lie in the type system.
 - *Put embeddings entirely inside the `knowledge` module with its own HTTP client* — rejected: duplicates credential handling, usage recording, and error taxonomy; violates provider-independence being centralized in one crate.
 
@@ -43,6 +45,7 @@ Critically, the naive 2-tenant isolation test (identical content) will **pass an
 **Rationale**: Clarification fixes embeddings to one platform-wide configuration; the platform-scope credential/config machinery already exists and is encrypted (AES-256-GCM). Usage recording gives cost attribution and observability for free. Tenant AI config continues to govern chat/completions only.
 
 **Alternatives considered**:
+
 - *New `embedding_credentials` table* — rejected: `ai_credentials` already supports platform scope + provider; a `provider` value + platform scope is enough.
 - *Per-tenant embedding credentials* — rejected by clarification (config-change re-embedding problem; mixed dimensions).
 
@@ -51,6 +54,7 @@ Critically, the naive 2-tenant isolation test (identical content) will **pass an
 ## 4. Text chunking strategy
 
 **Decision**: Deterministic, structure-aware chunker in `knowledge/src/chunking.rs`:
+
 1. Extract plain text — authored articles/FAQs: strip HTML to text via existing `ammonia`-based sanitization → text; documents: extract by content type (plain/markdown verbatim; PDF via `pdf-extract` text layer). No extractable text → return the "not indexable" signal (FR: not-indexable status, no error).
 2. Split into chunks targeting ~500–800 tokens with ~15% overlap, breaking on paragraph/sentence boundaries so each chunk is independently meaningful (FR-001). Approximate tokens by characters (~4 chars/token) to avoid a tokenizer dependency; cap at ≤ 500 chunks per item (bounded per edge case).
 3. Chunking is pure/deterministic (same input → same chunks) to support stable re-index and testability.
@@ -58,6 +62,7 @@ Critically, the naive 2-tenant isolation test (identical content) will **pass an
 **Rationale**: Character-based approximation keeps the chunker dependency-free and deterministic; exact token counting isn't required because the embedding models accept generous input sizes and retrieval quality is robust to modest chunk-size variance. Overlap preserves context across boundaries.
 
 **Alternatives considered**:
+
 - *Fixed-size character windows with no boundary awareness* — rejected: splits sentences mid-thought, hurting passage meaningfulness (FR-001).
 - *Real tokenizer (tiktoken)* — rejected for v1: adds a heavy dependency for marginal benefit; revisit if retrieval quality needs it.
 - *OCR for scanned PDFs* — rejected: explicitly out of scope (spec Assumptions); such files are marked not-indexable.
@@ -77,14 +82,18 @@ Critically, the naive 2-tenant isolation test (identical content) will **pass an
 **Retry policy (FR-016, clarification)**: On a retriable `ProviderError` (rate_limited/unavailable/timeout) or transient DB error, the worker leaves the event unclaimed / re-schedules with backoff up to a bounded attempt count (reuse the outbox `available_at` backoff column). After exhaustion, index-state → `failed` with reason; recovery is manual via reindex.
 
 **Alternatives considered**:
+
 - *Synchronous indexing on the publish request* — rejected: large documents would block the API request and couple request latency to embedding-provider latency.
 - *Redis queue* — rejected: the Postgres outbox is the established, transactional mechanism; adding Redis queues here is redundant.
 
 ## 6. Retrieval query construction (context-aware) & pipeline insertion
 
-**Decision**: Insert a retrieval step into `agent_responder.rs` Phase B (after gates, before/around the vendor call). Build the search query from the latest customer message plus recent conversation context by concatenating the last few customer turns (bounded window, e.g. last 1–3 customer messages) into one query string, embed it once via `AiService::embed_platform`, and run tenant-scoped similarity search (`knowledge::retrieval::search`). Apply a cosine-similarity threshold and cap top-k ≤ 5 (FR-008). Inject retrieved passages as a deterministic, clearly delimited block appended to the system message (Principle IV: deterministic prompt construction). Record which chunks were supplied for citation.
+**Decision**: Insert a retrieval step into `agent_responder.rs` Phase B (after gates, before/around the vendor call). Build the search query from the latest customer message plus recent conversation context by concatenating the last few customer turns (bounded window, e.g. last 1–3 customer messages) into one query string, embed it once via `AiService::embed_platform`, and run tenant-scoped similarity search (`knowledge::retrieval::search`). Apply a cosine-similarity threshold and cap top-k ≤ 5 (FR-008). Send retrieved passages as quoted records in a tagged user message, as specified in [ADR-022](../../docs/adr/0022-untrusted-content-envelope.md). Record which chunks were supplied for citation.
 
-**Rationale**: Concatenating recent customer turns resolves elliptical follow-ups ("what about enterprise plans?") without an extra LLM rewrite call, keeping within the 1-second budget (SC-004). The exact window size is a tuning constant set at task time. Deterministic block placement keeps prompt construction reproducible.
+**Rationale**: Concatenating recent customer turns resolves elliptical follow-ups ("what about
+enterprise plans?") without an extra LLM rewrite call, keeping within the 1-second budget (SC-004).
+The exact window size is a tuning constant set at task time. Stable block placement keeps the
+source order consistent across turns.
 
 **Time budget & graceful degradation (FR-017 / SC-004)**: Wrap embed+search in a timeout (~800 ms). On timeout, embedding-provider error, or empty result, proceed with the existing ungrounded flow — no citations, no failure (edge cases: provider unavailable during conversation; zero published knowledge; no relevant passages).
 
@@ -99,6 +108,7 @@ Critically, the naive 2-tenant isolation test (identical content) will **pass an
 **Rationale**: Snapshotting title + passage text makes historical conversations auditable even after the source is edited, archived, or deleted (FR-009, Story 2 acceptance #4). Writing citations in the same transaction as the AI reply keeps them consistent with the message. Additive contract fields avoid breaking existing consumers; uncited responses carry an empty array and render no affordance (FR-011).
 
 **Alternatives considered**:
+
 - *Identity-only citation (link to live item)* — rejected by clarification (loses grounding text on edit/delete).
 - *Full item-version snapshot* — rejected by clarification (heavy; effectively version-controls knowledge, out of scope).
 - *Storing citations in the knowledge schema* — rejected: citations belong to the conversation/message aggregate; keeping them in the conversations schema respects module boundaries (the `ai` module writes them through a `conversations::queries` helper).

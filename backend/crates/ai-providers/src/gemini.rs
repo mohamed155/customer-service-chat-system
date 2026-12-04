@@ -185,6 +185,64 @@ fn role_to_gemini(role: &Role) -> &'static str {
     }
 }
 
+fn gemini_contents(messages: &[Message]) -> Vec<GeminiContent> {
+    let mut contents: Vec<GeminiContent> = Vec::with_capacity(messages.len());
+    let mut previous_was_user = false;
+    for m in messages {
+        let parts = if m.role == Role::Assistant && !m.tool_calls.is_empty() {
+            let mut parts = Vec::new();
+            if !m.content.is_empty() {
+                parts.push(GeminiPart {
+                    text: Some(m.content.clone()),
+                    function_call: None,
+                    function_response: None,
+                });
+            }
+            for tc in &m.tool_calls {
+                parts.push(GeminiPart {
+                    text: None,
+                    function_call: Some(GeminiFunctionCallReq {
+                        name: tc.name.clone(),
+                        args: tc.arguments.clone(),
+                    }),
+                    function_response: None,
+                });
+            }
+            parts
+        } else if m.role == Role::Tool {
+            vec![GeminiPart {
+                text: None,
+                function_call: None,
+                function_response: Some(GeminiFunctionResponseReq {
+                    name: m.tool_call_id.clone().unwrap_or_default(),
+                    response: serde_json::json!({"content": m.content}),
+                }),
+            }]
+        } else {
+            vec![GeminiPart {
+                text: Some(m.content.clone()),
+                function_call: None,
+                function_response: None,
+            }]
+        };
+        // Keep adjacent user text (reference blocks and the actual customer message)
+        // in one Gemini turn, with each message preserved in its own text part.
+        if let Some(previous) = contents
+            .last_mut()
+            .filter(|_| m.role == Role::User && previous_was_user)
+        {
+            previous.parts.extend(parts);
+            continue;
+        }
+        previous_was_user = m.role == Role::User;
+        contents.push(GeminiContent {
+            role: role_to_gemini(&m.role).into(),
+            parts,
+        });
+    }
+    contents
+}
+
 fn map_finish_reason(reason: &str) -> FinishReason {
     match reason {
         "STOP" => FinishReason::Stop,
@@ -192,6 +250,35 @@ fn map_finish_reason(reason: &str) -> FinishReason {
         "FUNCTION_CALL" => FinishReason::ToolUse,
         _ => FinishReason::Other,
     }
+}
+
+#[cfg(test)]
+#[test]
+fn adjacent_user_text_stays_in_separate_parts_of_one_turn() {
+    let message = |role, content: &str| Message {
+        role,
+        content: content.into(),
+        tool_calls: vec![],
+        tool_call_id: None,
+    };
+    let input = [
+        message(Role::User, "Tagged knowledge"),
+        message(Role::User, "Tagged profile"),
+        message(Role::User, "Customer question"),
+        message(Role::Assistant, "Historical reply"),
+        message(Role::User, "Follow up"),
+        message(Role::Tool, "Tagged tool result"),
+    ];
+    let wire = serde_json::to_value(gemini_contents(&input)).unwrap();
+    assert_eq!(
+        wire,
+        serde_json::json!([
+            {"role":"user","parts":[{"text":"Tagged knowledge"},{"text":"Tagged profile"},{"text":"Customer question"}]},
+            {"role":"model","parts":[{"text":"Historical reply"}]},
+            {"role":"user","parts":[{"text":"Follow up"}]},
+            {"role":"user","parts":[{"functionResponse":{"name":"","response":{"content":"Tagged tool result"}}}]}
+        ])
+    );
 }
 
 fn normalize_error(status: reqwest::StatusCode, detail: String) -> ProviderError {
@@ -229,50 +316,7 @@ impl ChatProvider for GeminiAdapter {
             req.model
         );
 
-        let contents: Vec<GeminiContent> = req
-            .messages
-            .iter()
-            .map(|m| {
-                let role = role_to_gemini(&m.role).to_string();
-                let parts = if m.role == Role::Assistant && !m.tool_calls.is_empty() {
-                    let mut parts = Vec::new();
-                    if !m.content.is_empty() {
-                        parts.push(GeminiPart {
-                            text: Some(m.content.clone()),
-                            function_call: None,
-                            function_response: None,
-                        });
-                    }
-                    for tc in &m.tool_calls {
-                        parts.push(GeminiPart {
-                            text: None,
-                            function_call: Some(GeminiFunctionCallReq {
-                                name: tc.name.clone(),
-                                args: tc.arguments.clone(),
-                            }),
-                            function_response: None,
-                        });
-                    }
-                    parts
-                } else if m.role == Role::Tool {
-                    vec![GeminiPart {
-                        text: None,
-                        function_call: None,
-                        function_response: Some(GeminiFunctionResponseReq {
-                            name: m.tool_call_id.clone().unwrap_or_default(),
-                            response: serde_json::json!({"content": m.content}),
-                        }),
-                    }]
-                } else {
-                    vec![GeminiPart {
-                        text: Some(m.content.clone()),
-                        function_call: None,
-                        function_response: None,
-                    }]
-                };
-                GeminiContent { role, parts }
-            })
-            .collect();
+        let contents = gemini_contents(&req.messages);
 
         let system_instruction = req.system.as_ref().map(|s| GeminiSystemInstruction {
             parts: vec![GeminiPart {
@@ -432,50 +476,7 @@ impl ChatProvider for GeminiAdapter {
             req.model
         );
 
-        let contents: Vec<GeminiContent> = req
-            .messages
-            .iter()
-            .map(|m| {
-                let role = role_to_gemini(&m.role).to_string();
-                let parts = if m.role == Role::Assistant && !m.tool_calls.is_empty() {
-                    let mut parts = Vec::new();
-                    if !m.content.is_empty() {
-                        parts.push(GeminiPart {
-                            text: Some(m.content.clone()),
-                            function_call: None,
-                            function_response: None,
-                        });
-                    }
-                    for tc in &m.tool_calls {
-                        parts.push(GeminiPart {
-                            text: None,
-                            function_call: Some(GeminiFunctionCallReq {
-                                name: tc.name.clone(),
-                                args: tc.arguments.clone(),
-                            }),
-                            function_response: None,
-                        });
-                    }
-                    parts
-                } else if m.role == Role::Tool {
-                    vec![GeminiPart {
-                        text: None,
-                        function_call: None,
-                        function_response: Some(GeminiFunctionResponseReq {
-                            name: m.tool_call_id.clone().unwrap_or_default(),
-                            response: serde_json::json!({"content": m.content}),
-                        }),
-                    }]
-                } else {
-                    vec![GeminiPart {
-                        text: Some(m.content.clone()),
-                        function_call: None,
-                        function_response: None,
-                    }]
-                };
-                GeminiContent { role, parts }
-            })
-            .collect();
+        let contents = gemini_contents(&req.messages);
 
         let system_instruction = req.system.as_ref().map(|s| GeminiSystemInstruction {
             parts: vec![GeminiPart {
