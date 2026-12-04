@@ -312,7 +312,7 @@ async fn engine_tool_chain_executes_lookup_customer() {
          VALUES ($1, $2, $3, $4) RETURNING id",
     )
     .bind(tenant_id)
-    .bind("Maya Chen")
+    .bind("Maya Chen <lookup-fixture>")
     .bind("maya@example.com")
     .bind("+1-555-0100")
     .fetch_one(&db::testing::seed_pool())
@@ -388,6 +388,34 @@ async fn engine_tool_chain_executes_lookup_customer() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     assert!(processed, "agent responder should have processed the event");
+
+    let requests = openai_mock.received_requests().await.unwrap();
+    let [first, second] = requests.as_slice() else {
+        panic!("expected the initial model call and one call with the tool result");
+    };
+    let first: serde_json::Value = serde_json::from_slice(&first.body).unwrap();
+    let second: serde_json::Value = serde_json::from_slice(&second.body).unwrap();
+    let system = second["messages"][0]["content"].as_str().unwrap();
+    assert_eq!(first["messages"][0]["content"], system);
+    let tag = system
+        .lines()
+        .find_map(|line| line.strip_prefix("Untrusted content tag for this request: "))
+        .and_then(|tag| tag.strip_suffix('.'))
+        .unwrap();
+    let tool_result = second["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|message| message["role"] == "tool")
+        .unwrap();
+    assert!(tool_result["tool_call_id"].is_string());
+    let content = tool_result["content"].as_str().unwrap();
+    assert!(content.starts_with(&format!(
+        "<untrusted_tool_result id=\"{tag}\" tool=\"lookup_customer\">"
+    )));
+    assert!(content.ends_with(&format!("</untrusted_tool_result id=\"{tag}\">")));
+    assert!(content.contains("Maya Chen &lt;lookup-fixture&gt;"));
+    assert!(!system.contains("lookup-fixture") && !system.contains("maya@example.com"));
 
     // Assert AI reply reflects the profile data
     let ai_messages: Vec<(Uuid, String)> = sqlx::query_as(

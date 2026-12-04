@@ -8,6 +8,8 @@ use uuid::Uuid;
 
 use tenancy::TenantContext;
 
+use crate::agent_prompt;
+use crate::application::prompt_envelope::PromptEnvelope;
 use crate::{AiCallContext, AiCallError, AiInput, AiService};
 
 const SUMMARY_SYSTEM_PROMPT: &str = "\
@@ -103,22 +105,15 @@ pub async fn handle_summary(
         );
     }
 
-    // Build the message turns for the summary prompt
-    let mut turns = String::new();
-    for (kind, body) in &history {
-        match kind.as_str() {
-            "customer" => turns.push_str(&format!("User: {body}\n")),
-            "ai" | "reply" => turns.push_str(&format!("Assistant: {body}\n")),
-            "system" => turns.push_str(&format!("[system: {body}]\n")),
-            _ => {}
-        }
-    }
-
+    let envelope = PromptEnvelope::new();
     let input = AiInput {
-        system: Some(SUMMARY_SYSTEM_PROMPT.to_string()),
+        system: Some(agent_prompt::with_data_policy(
+            SUMMARY_SYSTEM_PROMPT.to_string(),
+            &envelope,
+        )),
         messages: vec![ai_providers::Message {
             role: ai_providers::Role::User,
-            content: turns,
+            content: envelope.transcript(&history),
             tool_calls: vec![],
             tool_call_id: None,
         }],

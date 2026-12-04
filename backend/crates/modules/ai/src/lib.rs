@@ -18,12 +18,12 @@
 //! - Audited admin API ([`routes`] with `authz` RBAC enforcement)
 //! - Agent configuration ([`agent_config`], [`agent_routes`])
 //! - Versioned prompt management ([`prompt_store`], [`prompt_validate`], [`prompt_routes`])
-//! - Deterministic prompt composition ([`agent_prompt`])
+//! - Operator prompt composition ([`agent_prompt`]) and tagged untrusted content
 //! - Escalation rule evaluation ([`agent_rules`])
 //! - Outbox-driven agent responder ([`agent_responder`]) with RAG support
 //! - Platform-wide embedding via [`AiService::embed_platform`]
 //! - RAG retrieval step: embed query → [`knowledge::retrieval::search`] →
-//!   inject context into the system prompt
+//!   put reference data in a tagged user message
 //! - Citation persistence ([`conversations::queries::insert_citations_in_tx`])
 //! - Events for other modules ([`outbox`]): `ai.tool_approval_requested` and `ai.response_failed`.
 //!   `notifications` consumes them; `ai` does not call it (MOH-195, ADR-017)
@@ -84,6 +84,7 @@ pub mod agent_prompt;
 pub mod agent_responder;
 pub mod agent_routes;
 pub mod agent_rules;
+mod application;
 pub mod audit;
 pub mod confidence;
 pub mod crypto;

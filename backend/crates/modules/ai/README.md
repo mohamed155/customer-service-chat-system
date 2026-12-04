@@ -1,0 +1,61 @@
+# AI module
+
+The AI module runs tenant support assistants, retrieves knowledge, and records model calls.
+
+## Responsibility
+
+The module owns agent configuration, versioned prompts, provider selection, credentials, usage
+accounting, and generation. It gets conversation history from Conversations and uses the ports in
+`src/ports.rs` for retrieval, tool execution, realtime events, and escalation.
+
+## Public interface
+
+- `AiService` provides chat, streaming, and embedding through the common provider contract.
+- `agent_responder::process_agent_responder_once` consumes the next customer message event.
+- `engine::assemble_prompt_input` builds a reply input from trusted operator instructions,
+  conversation history, and retrieved passages. It also serves callers building evaluation inputs.
+- The [OpenAPI document](../../../../docs/api/openapi.json) defines the agent, prompt, provider,
+  and usage APIs.
+
+### Untrusted content in prompts
+
+`src/application/prompt_envelope.rs` generates a 128-bit random tag per assembled turn.
+`src/agent_prompt.rs` adds the data policy and tag to the operator instructions. The engine sends
+knowledge and the customer profile in separate user messages and preserves the roles for
+conversation history and tool results. A summary sends its transcript as one user message.
+Gemini keeps adjacent user messages in separate text parts within one turn.
+
+Each block labels the source as reference data and uses the turn's tag on both delimiters.
+The encoder quotes data lines and escapes markup, legacy markers, the tag, and control characters.
+Titles and customer display names have a 160-character limit. Tool labels have a 64-character limit.
+`{{customer_name}}` resolves to a static customer reference in the operator prompt. The name itself
+is supplied through the profile block when the operator uses the variable.
+
+To add a source, give it a fixed block name and a formatter in `PromptEnvelope`. Send its text
+through the shared field or quoted text encoder and use a data message appropriate to the source.
+Reuse the turn's envelope through retry and tool calls. Keep provider call IDs in their structured
+metadata and add a test that inspects the message sent to the provider.
+
+See [ADR-022](../../../../docs/adr/0022-untrusted-content-envelope.md).
+
+## Owned data and events
+
+The module owns `ai_configurations`, `ai_credentials`, `ai_usage_records`, `ai_model_prices`,
+`ai_generations`, `agent_configurations`, `agent_avatar_uploads`, `agent_prompts`, and
+`agent_prompt_versions`. Model prices and platform defaults are global. Tenant rows use tenant
+scope and row level security.
+
+The responder consumes `conversation.customer_message` and tool approval outcome events.
+It publishes `ai.tool_approval_requested` and `ai.response_failed` for Notifications.
+
+## Permissions and configuration
+
+The AI, agent, and prompt routes use the permissions declared in the server router. Tool requests
+are validated and authorized server side. See the [authorization model](../../../../docs/adr/0006-authorization-model.md)
+and the [configuration reference](../../../../docs/configuration.md).
+
+## Tests
+
+The envelope unit tests cover delimiter escaping, field limits, and transcript and tool formatting.
+`server/tests/ai_agent_prompt.rs` records provider requests using real retrieval from PostgreSQL.
+Run the AI and server integration tests with `REQUIRE_DB_TESTS=1` and the local services up.
