@@ -24,6 +24,7 @@ Each task names the exact file, the exact function/type signature to add or chan
 ## Reference: key existing symbols you will call (already implemented)
 
 Backend (`backend/crates/`):
+
 - `ai_providers::{Message, Role, ChatRequest, ChatCompletion, ChatStream, StreamEvent, FinishReason, ErrorCategory, ProviderError, sanitize_error_detail}` — `ai-providers/src/contract.rs`.
 - `ai::service::{AiService, AiCallContext, AiInput, AiCallResult, AiCallError, AiStreamEvent, AiResultStream, stream, stream_with_override, complete, complete_with_override}` — `modules/ai/src/service.rs`. `ChatRequest` literals appear at 5 sites: lines ~105, ~742, ~1091, ~1624, ~1664.
 - `ai::engine::{assemble_context, generate, run_generation, AssembledContext, GenerationOutput}` — `modules/ai/src/engine.rs` (021).
@@ -39,6 +40,7 @@ Backend (`backend/crates/`):
 - `tools` crate — currently a placeholder (`modules/tools/src/lib.rs` has only a doc comment); this feature makes it the real module.
 
 Frontend (`frontend/apps/dashboard/src/app/`):
+
 - `core/realtime/realtime.service.ts` — `RealtimeService.events(): Observable<SseEvent>`.
 - `features/tenant/conversations/{conversation-thread.component.ts, conversation-detail.component.ts, conversation-detail.store.ts, conversations-api.service.ts}`.
 - `shared/components/{citation-list, ai-confidence-badge, ai-thinking-indicator, data-table, form-field, dialog-shell, inline-alert}/` — patterns to copy for new shared components.
@@ -233,6 +235,9 @@ Build in priority order US1 → US2 → US3 → US4, shipping/validating each st
 ---
 
 ## Phase 8: Convergence
+
+> MOH-128 superseded the original SSRF implementation described in T069 and T071. See the
+> [current outbound policy](../../docs/security/threat-model.md#outbound-request-protection).
 
 - [X] T069 CRITICAL — Harden the tenant-endpoint SSRF guard in `backend/crates/modules/tools/src/executor.rs` (`url_parse_and_validate`): resolve the host to its actual IP addresses and reject if **any** resolved address is loopback, private, or link-local — including `169.254.0.0/16` (cloud metadata) and IPv6 `fc00::/7` / `fe80::/10`, none of which the current hostname string-prefix check covers; additionally disable reqwest redirect following (`redirect::Policy::none()`) so a compliant public HTTPS URL cannot redirect into an internal address. **Accept:** a hostname whose DNS record points at `169.254.169.254` or `127.0.0.1` is rejected before any request is sent; a 302 from a valid endpoint to an internal address does not follow; existing public-HTTPS tests still pass. Per Constitution III (Zero-Trust: no implicitly trusted internal routes) + Constitution IV (LLMs must never reach internal services directly) and research.md §4 ("endpoints **resolving to** loopback/private/link-local") (partial)
 - [X] T070 Wire pending-tool-request cancellation into the remaining human-takeover paths per FR-015 ("escalated to **or claimed by** a human"). Today `tools::approval::cancel_pending_for_conversation` is called only from `ai/src/agent_routes.rs:1074` (`set_ai_handling`) and the supersede path (`ai/src/engine.rs:965`). Add it to: the escalation claim handler (`escalations/src/routes.rs::claim`, in the same transaction as `routing::claim_in_tx`) and the auto-escalation sites (`ai/src/agent_responder.rs:235` and `:261`, `ai/src/engine.rs:1191`). Add `tools` to `backend/crates/modules/escalations/Cargo.toml` (watch for a dependency cycle — if `escalations` cannot depend on `tools`, invert by having the claim route call a `tools` function from the server layer instead). Broadcast `tool.request.updated(status: cancelled)` for each cancelled row. **Accept:** a conversation with an `awaiting_approval` request that is claimed via `POST /tenant/escalations/{id}/claim` settles that request to `cancelled` with `started_at IS NULL`; extend `backend/crates/server/tests/engine_tool_approval_cancel.rs` to drive the real claim endpoint rather than calling `cancel_pending_for_conversation` directly (the current test passes over an unwired path, which is why this gap survived T034). Per FR-015 (partial)

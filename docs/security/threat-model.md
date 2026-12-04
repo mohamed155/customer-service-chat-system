@@ -126,7 +126,7 @@ Password recovery (MOH-94) addresses four risks:
 | S | Forged webhook deliveries | HMAC signature verification, constant-time compare | ✓ WhatsApp | Channels |
 | T | Replayed webhook | Timestamp window; dedupe by provider message ID | ✓ dedupe | Channels |
 | R | Disputed delivery | Delivery status lifecycle stored (sent/delivered/read/failed) | ✓ | Channels |
-| I | Media fetched from attacker URLs | Media fetched only from provider APIs; SSRF guard | ✓ provider API · verify SSRF guard coverage | Channels |
+| I | Media fetched from attacker URLs | Media URL obtained from Graph, then downloaded through the outbound guard | ✓ provider API and guarded download | Channels |
 | D | Webhook storm overwhelming the API; WhatsApp Cloud API down or slow | Fast ACK + async processing; gateway isolation; circuit breaker and bulkhead on outbound calls | ✓ async · ✓ outbound circuit breaker and bulkhead for sending and media (MOH-40): while the circuit is open the workers leave messages queued and send them after recovery · Gap: gateway unit (ADR-010); SMTP invitation mail has no breaker | Channels |
 | E | Channel token used beyond its tenant | Tokens encrypted with tenant-scoped AAD | ✓ AAD · Gap: envelope encryption (ADR-014 E1) | Platform Engineering |
 
@@ -148,7 +148,7 @@ Password recovery (MOH-94) addresses four risks:
 | S | Tool call executed as a more privileged user | Required permission per tool, checked server-side | ✓ | AI Platform |
 | T | LLM-crafted arguments reach other tenants' IDs | JSON Schema validation; IDs re-checked against tenant scope | ✓ | AI Platform |
 | R | Disputed tool execution | `tool.executed` audit; approval records | ✓ | AI Platform |
-| I | HTTP tool exfiltrates to attacker URL or hits internal network (SSRF) | HTTPS only, DNS resolution checks, private-range blocklist, re-check on redirect | ✓ SSRF guard · Gap: egress proxy in production (§12.2) | AI Platform |
+| I | HTTP tool exfiltrates to attacker URL or hits internal network (SSRF) | HTTPS only, checked addresses handed to the connector, restricted address policy, redirects disabled | ✓ outbound guard · Production proxy is a deployment control | AI Platform |
 | D | Tool loops | Max iterations and total time per turn | ✓ | AI Platform |
 | E | Irreversible action without consent | Approval policy; irreversible tools need approval unless tenant opts in | ✓ | AI Platform |
 
@@ -245,3 +245,33 @@ Password recovery (MOH-94) addresses four risks:
 
 Each risk should become a Linear issue with an owner and target date; this table links them once
 created. All eight risks are filed.
+
+## Outbound request protection
+
+The [shared outbound client](../../backend/crates/shared/outbound/src/lib.rs) protects tenant HTTP
+tools and downloads of media URLs returned by the WhatsApp Graph API. HTTPS is required. A domain
+lookup happens inside the connector, which receives only the addresses returned by the checked
+lookup. Any restricted answer rejects the whole set. A restricted IP literal is rejected before
+the request is built. Hostnames remain in the request for TLS and HTTP. Automatic redirects and implicit forward proxies are disabled for guarded clients.
+
+The [address policy](../../backend/crates/shared/outbound/src/ip_policy.rs) blocks private, loopback,
+link-local, metadata, CGNAT, multicast, and other special-use ranges. IPv4-mapped IPv6, the
+well-known NAT64 prefix, and 6to4 use the embedded IPv4 address. Teredo, local-use NAT64, and the
+rest of non-global-unicast IPv6 are restricted. The policy also blocks the full IPv4
+`192.0.0.0/24` and IPv6 `2001::/23` assignments, including their protocol anycast exceptions.
+See the [IANA IPv4](https://www.iana.org/assignments/iana-ipv4-special-registry/iana-ipv4-special-registry.xhtml)
+and [IANA IPv6](https://www.iana.org/assignments/iana-ipv6-special-registry/iana-ipv6-special-registry.xhtml)
+special-purpose registries.
+
+| Surface | Destination ownership and treatment |
+| --- | --- |
+| Tenant HTTP tools | Tenant sets `endpointUrl`. Create and update give early feedback, and execution uses the guarded client. |
+| Integrations | `webhook_url` is an inbound URL issued by the application using the operator's public origin. Connection fields are configuration and credentials, with no server-side delivery to tenant callback URLs. |
+| WhatsApp | The Graph API origin is fixed. The media download uses the guarded client because Graph supplies its destination at runtime. Up to three provider media redirects are handled as separate guarded requests. Authorization is stripped across origins. |
+| AI chat and embeddings | Tenants supply provider credentials and choose a provider or model. The OpenAI, Anthropic and Gemini origins are fixed defaults or `APP_AI_*_BASE_URL` operator overrides. |
+| Paddle | The API origin comes from operator configuration. The checkout URL is returned to the browser after an operator-configured origin check. |
+| Other operator destinations | S3-compatible storage, SMTP, telemetry, deployment alerts and dependencies are operator configured. The container healthcheck uses the operator's local listener. |
+| Customer and dashboard links | Knowledge links, widget origins and browser navigation do not trigger backend fetches. |
+
+Network routing can expose organisation-owned addresses that look public to an IP policy.
+Production must apply the independent [egress proxy controls](../runbooks/deployment.md#production-egress-proxy).

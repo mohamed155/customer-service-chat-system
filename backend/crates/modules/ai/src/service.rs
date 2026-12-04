@@ -65,7 +65,7 @@ struct AiServiceInner {
     vault: Option<Arc<secrets::Vault>>,
     /// Client for tenant-registered tool endpoints (MOH-82): `APP_HTTP_TOOLS_*` timeouts, no
     /// redirects.
-    tools_http: reqwest::Client,
+    tools_http: outbound::GuardedClient,
 }
 
 #[doc(hidden)]
@@ -257,7 +257,7 @@ impl AiService {
             ..ai_providers::RegistryConfig::new()
         };
         let tools_http = config.outbound_http.tools;
-        let tools_http = outbound::build(&outbound::HttpSettings::from_millis(
+        let tools_http = outbound::build_guarded(&outbound::HttpSettings::from_millis(
             tools_http.connect_ms,
             tools_http.request_ms,
         ))
@@ -1529,7 +1529,7 @@ impl AiService {
 
     /// The client tenant tools are called with: `APP_HTTP_TOOLS_*` timeouts, no redirects (MOH-82).
     /// Clones share one connection pool.
-    pub fn tools_http(&self) -> reqwest::Client {
+    pub fn tools_http(&self) -> outbound::GuardedClient {
         self.0.tools_http.clone()
     }
 

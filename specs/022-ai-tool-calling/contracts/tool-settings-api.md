@@ -54,7 +54,7 @@ Body:
 }
 ```
 
-Validation → `422`: name pattern / collision with built-in or live tenant tool; `input_schema` not a valid JSON Schema object; `endpoint_url` not HTTPS or failing the SSRF guard (loopback/private/link-local). Response: the `tenant_defined` item shape (`has_credential`, no secret echo).
+Validation → `422`: name pattern / collision with built-in or live tenant tool; `input_schema` not a valid JSON Schema object; `endpoint_url` not HTTPS or failing the [outbound address policy](../../../docs/security/threat-model.md#outbound-request-protection). Response: the `tenant_defined` item shape (`has_credential`, no secret echo).
 
 ## `PUT /tenant/tools/{id}`
 

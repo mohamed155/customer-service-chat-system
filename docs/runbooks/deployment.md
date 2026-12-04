@@ -88,6 +88,35 @@ app under `/widget/*`. `infra/Caddyfile` sends `/widget/v1/*` to the backend as 
 `infra/caddy-routing.test.mjs` runs the real Caddy image in front of recording servers and checks these
 routes (`/api`, `/ws`, `/widget/v1`, the static widget and the dashboard); CI runs it as `caddy-routing`.
 
+## Production egress proxy
+
+Place a transparent TCP egress proxy or gateway between the API/worker network and the public
+Internet. Route public outbound TCP from these workloads through that gateway and deny direct
+Internet egress in the surrounding network policy. Keep database, Redis, DNS and any other required
+internal dependencies on separate, explicitly authorised routes. Restrict who can administer the
+proxy and keep a default-deny rule for unsolicited connections.
+
+- Permit TCP 443 to approved external destinations. Allow other ports only by explicit operator
+  policy. Apply any destination allowlist to the actual upstream IP and, where the gateway supports
+  it, to TLS SNI. Preserve the checked destination IP and pass TLS through.
+- Deny the [outbound address policy ranges](../../backend/crates/shared/outbound/src/ip_policy.rs)
+  at the gateway. Include RFC 1918, loopback, link-local, cloud metadata (IPv4 and IPv6), CGNAT,
+  organisation-owned and VPC/service networks, including any publicly numbered internal networks.
+  Apply the policy after address translation as well as before it where the network uses NAT64.
+- Configure guarded traffic with network routes and policy. The guarded client ignores
+  `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY` and platform forward-proxy settings because an ordinary
+  CONNECT proxy can resolve the hostname independently. Fixed-endpoint clients retain their
+  usual forward-proxy behaviour. The repository's Compose deployment does not provision this
+  transparent egress gateway.
+- Verify from the deployed workload network with a controlled public HTTPS fixture and an owned
+  private fixture. Confirm the tool reaches the public fixture with valid TLS and that the
+  gateway flow log records the expected destination IP. From a diagnostic workload under the same
+  policy, check that public connections cannot bypass the gateway and that internal, CGNAT and
+  metadata destination ranges are denied by the policy without contacting actual metadata
+  services. Confirm normal database, Redis and DNS connectivity after enabling enforcement.
+  Inspect flow logs for the policy verdict and address only, without recording URL paths,
+  credentials or request bodies.
+
 ## Move an Existing Host to the Two Database Roles (once)
 
 Hosts created before MOH-45 have tables owned by the bootstrap superuser, and the backend

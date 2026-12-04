@@ -594,9 +594,10 @@ if none  → enqueue in shared queue
   and crypto-shredding on tenant deletion.
 - OAuth connections: token refresh in background with locking per connection; refresh failures
   surface as integration health.
-- **SSRF protection** for tenant-configured URLs (webhooks, HTTP tools): HTTPS only, resolve DNS
-  and block private/link-local/metadata ranges (10/8, 172.16/12, 192.168/16, 169.254/16, ::1, fc00::/7),
-  re-check after redirects (DNS-rebinding defense), egress through a dedicated proxy in production.
+- **SSRF protection** for tenant-configured URLs (currently HTTP tools) and dynamic WhatsApp
+  media downloads. The shared outbound client requires HTTPS, rejects restricted addresses during
+  connection setup, and disables automatic redirects. See the [outbound security policy](../security/threat-model.md#outbound-request-protection)
+  and [production egress runbook](../runbooks/deployment.md#production-egress-proxy).
 - Outbound webhooks to tenants are signed (HMAC with timestamp) and retried with backoff.
 
 ---

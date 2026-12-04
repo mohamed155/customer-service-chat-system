@@ -52,6 +52,8 @@ utoipa-axum.workspace = true
 utoipa-swagger-ui.workspace = true
 
 [dev-dependencies]
+outbound = { path = "../shared/outbound", features = ["test-support"] }
+reqwest.workspace = true
 zip = { version = "9.4", default-features = false }
 jsonwebtoken.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

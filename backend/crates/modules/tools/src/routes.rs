@@ -697,15 +697,8 @@ pub async fn create_tenant_tool(
         .into_response();
     }
 
-    if !payload.endpoint_url.starts_with("https://") {
-        return ApiError::unprocessable_entity("endpointUrl must use https scheme")
-            .with_request_id(&ctx.request_id)
-            .into_response();
-    }
-
-    // T071: Hardened SSRF guard at registration time
-    if let Err(e) = crate::executor::url_parse_and_validate(&payload.endpoint_url).await {
-        return ApiError::unprocessable_entity(&e)
+    if let Err(e) = outbound::validate_endpoint(&payload.endpoint_url).await {
+        return ApiError::unprocessable_entity(e.to_string())
             .with_request_id(&ctx.request_id)
             .into_response();
     }
@@ -856,15 +849,8 @@ pub async fn update_tenant_tool_route(
     }
 
     if let Some(ref url) = payload.endpoint_url {
-        if !url.starts_with("https://") {
-            return ApiError::unprocessable_entity("endpointUrl must use https scheme")
-                .with_request_id(&ctx.request_id)
-                .into_response();
-        }
-
-        // T071: Hardened SSRF guard at registration time
-        if let Err(e) = crate::executor::url_parse_and_validate(url).await {
-            return ApiError::unprocessable_entity(&e)
+        if let Err(e) = outbound::validate_endpoint(url).await {
+            return ApiError::unprocessable_entity(e.to_string())
                 .with_request_id(&ctx.request_id)
                 .into_response();
         }

@@ -440,22 +440,22 @@ fn spawn_workers(
         )
     });
 
-    // The WhatsApp client has a connect and a request timeout (APP_HTTP_WHATSAPP_*, MOH-82). It
-    // follows up to three redirects: Meta's media downloads can be redirected to its CDN.
-    let whatsapp_http = {
-        let t = state.config.outbound_http.whatsapp;
-        outbound::build(
-            &outbound::HttpSettings::from_millis(t.connect_ms, t.request_ms)
-                .with_redirects(outbound::Redirects::Limited(3)),
-        )
-        .expect("WhatsApp HTTP client init")
-    };
+    let t = state.config.outbound_http.whatsapp;
+    let whatsapp_settings = outbound::HttpSettings::from_millis(t.connect_ms, t.request_ms);
+    let whatsapp_media_http =
+        outbound::build_guarded(&whatsapp_settings).expect("WhatsApp media HTTP client init");
+    let whatsapp_http =
+        outbound::build(&whatsapp_settings.with_redirects(outbound::Redirects::Limited(3)))
+            .expect("WhatsApp Graph HTTP client init");
     // WhatsApp channel workers (spec 029)
     // Behind a circuit breaker and bulkhead (MOH-40); its state is shown with the AI providers'
     // in the platform health view.
     let whatsapp_api: Arc<dyn whatsapp::api::WhatsAppApi> =
         Arc::new(whatsapp::guarded::GuardedWhatsAppApi::new(
-            Arc::new(whatsapp::api::GraphWhatsAppApi::new(whatsapp_http)),
+            Arc::new(whatsapp::api::GraphWhatsAppApi::new(
+                whatsapp_http,
+                whatsapp_media_http,
+            )),
             &state.ai.resilience(),
             whatsapp::guarded::default_policy(),
         ));
