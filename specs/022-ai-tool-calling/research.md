@@ -34,7 +34,7 @@
 
 ## §4 Safe execution of tenant-defined external endpoints
 
-**Decision**: The executor calls tenant endpoints as `POST {endpoint_url}` with a JSON body `{ tool, arguments, conversation_id, request_id }` and the tenant-configured credential in an `Authorization` header. Guardrails: HTTPS-only URLs; deny endpoints resolving to loopback/private/link-local ranges (SSRF guard at registration **and** at call time); 15 s total timeout; 1 MiB response cap; response must be JSON (else recorded as failed with a sanitized error). Raw failure details are stored in `tool_requests.error` (sanitized via the existing `sanitize_error_detail`) — visible to staff, never to customers, never containing credentials.
+**Decision**: The executor calls tenant endpoints as `POST {endpoint_url}` with a JSON body `{ tool, arguments, conversation_id, request_id }` and the tenant-configured credential in an `Authorization` header. Guardrails: HTTPS-only URLs; check the [outbound address policy](../../docs/security/threat-model.md#outbound-request-protection) at registration and validate the exact DNS results used by the connector at call time; disable redirects; 15 s total timeout; 1 MiB response cap; response must be JSON (else recorded as failed with a sanitized error). Raw failure details are stored in `tool_requests.error` (sanitized via the existing `sanitize_error_detail`) — visible to staff, never to customers, never containing credentials.
 
 **Rationale**: The platform is making outbound calls with tenant secrets on behalf of an LLM — the guardrails bound blast radius (SSRF, giant responses, hung sockets) while keeping the tenant contract simple (one POST shape).
 

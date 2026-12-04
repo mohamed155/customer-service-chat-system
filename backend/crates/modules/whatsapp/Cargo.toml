@@ -20,6 +20,7 @@ hex.workspace = true
 hmac.workspace = true
 integrations = { path = "../integrations" }
 kernel = { path = "../../shared/kernel" }
+outbound = { path = "../../shared/outbound" }
 rand.workspace = true
 reqwest.workspace = true
 resilience = { path = "../../shared/resilience" }
@@ -35,7 +36,7 @@ tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
-outbound = { path = "../../shared/outbound" }
+outbound = { path = "../../shared/outbound", features = ["test-support"] }
 wiremock.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 http-body-util.workspace = true

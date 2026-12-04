@@ -1,5 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // test code: a failed unwrap is the failed test
-use std::sync::Arc;
+use std::collections::VecDeque;
+use std::net::{SocketAddr, TcpListener};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::body::Body;
@@ -9,8 +11,6 @@ use server::router;
 use server::state::AppState;
 use tower::ServiceExt;
 use uuid::Uuid;
-use wiremock::matchers::{method, path};
-use wiremock::{Mock, MockServer, ResponseTemplate};
 
 const TEST_ENV: config::Environment = config::Environment::Test;
 
@@ -62,19 +62,25 @@ fn test_config() -> config::AppConfig {
 }
 
 async fn get_pool() -> Option<sqlx::PgPool> {
-    let url = match std::env::var("DATABASE_URL") {
-        Ok(v) => v,
-        Err(_) => {
-            eprintln!("skipping: DATABASE_URL not set");
-            return None;
-        }
+    let pool = if let Ok(url) = std::env::var("DATABASE_URL") {
+        let pool = db::lazy_pool(&url, 2, Duration::from_secs(5));
+        sqlx::query("SELECT 1")
+            .execute(&pool)
+            .await
+            .ok()
+            .map(|_| pool)
+    } else {
+        None
     };
-    let pool = db::lazy_pool(&url, 2, Duration::from_secs(5));
-    if sqlx::query("SELECT 1").execute(&pool).await.is_err() {
-        eprintln!("skipping: could not connect to DATABASE_URL");
-        return None;
+    if pool.is_none() {
+        assert_ne!(
+            std::env::var("REQUIRE_DB_TESTS").as_deref(),
+            Ok("1"),
+            "test PostgreSQL is required"
+        );
+        eprintln!("skipping: test PostgreSQL unavailable");
     }
-    Some(pool)
+    pool
 }
 
 fn test_app_state(pool: sqlx::PgPool) -> AppState {
@@ -210,40 +216,19 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn tenant_tool_via_wiremock_gets_post() {
+    async fn persisted_http_tool_is_rejected_at_execution() {
         let Some(pool) = get_pool().await else { return };
         db::testing::migrate().await;
-
-        // Start a mock server for the tenant tool endpoint
-        let mock_server = MockServer::start().await;
-
-        // Expect a POST to the tool endpoint
-        Mock::given(method("POST"))
-            .and(path("/tenant-tool-endpoint"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "status": "ok",
-                "orderId": "ORD-123",
-            })))
-            .mount(&mock_server)
-            .await;
-
-        let url = format!("{}/tenant-tool-endpoint", mock_server.uri());
-        // wiremock uses HTTP, not HTTPS — the validation in the executor will reject this.
-        // For a real test, we'd need to bypass URL validation or use an HTTPS mock.
-        // Instead, test the executor path directly by inserting an HTTPS URL.
 
         let user_id = seed_user(&pool, None).await;
         let tenant_id = seed_tenant(&pool, None).await;
         let membership_id = seed_membership(&pool, tenant_id, user_id, "admin").await;
 
-        // We cannot use wiremock's HTTP URL because of HTTPS validation.
-        // This test validates that the URL validation rejects non-HTTPS URLs.
-        // For a full end-to-end test, a proper HTTPS mock would be needed.
         let tool_id = seed_tenant_tool(
             &pool,
             tenant_id,
             "mock_tool",
-            &url, // HTTP URL — will be rejected
+            "http://tool.example/endpoint",
             membership_id,
             "auto",
             Some("sk-test-key"),
@@ -274,7 +259,7 @@ mod tests {
             tenant_id,
             conversation_id: Uuid::new_v4(),
             pool: pool.clone(),
-            http: outbound::build(&outbound::HttpSettings::default()).unwrap(),
+            http: outbound::build_guarded(&outbound::HttpSettings::default()).unwrap(),
             vault: Some(std::sync::Arc::new(secrets::Vault::new(
                 Some(
                     ai_providers::crypto::MasterKey::from_base64(
@@ -300,11 +285,157 @@ mod tests {
         match outcome {
             tools::executor::ExecutionOutcome::Failed(e) => {
                 assert!(
-                    e.contains("https") || e.contains("scheme"),
+                    e.contains("HTTPS") || e.contains("scheme"),
                     "expected HTTPS validation error, got: {e}"
                 );
             }
             _ => panic!("expected Failed outcome for HTTP URL"),
         }
+    }
+    struct FixtureDns(Mutex<VecDeque<SocketAddr>>);
+
+    impl reqwest::dns::Resolve for FixtureDns {
+        fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+            assert_eq!(name.as_str(), "tool.example");
+            let addr = self
+                .0
+                .lock()
+                .unwrap()
+                .pop_front()
+                .expect("unexpected DNS lookup");
+            Box::pin(async move { Ok(Box::new(std::iter::once(addr)) as reqwest::dns::Addrs) })
+        }
+    }
+
+    #[tokio::test]
+    async fn executor_refuses_a_destination_that_becomes_restricted_after_registration() {
+        let Some(pool) = get_pool().await else { return };
+        db::testing::migrate().await;
+
+        let internal = TcpListener::bind("127.0.0.1:0").unwrap();
+        internal.set_nonblocking(true).unwrap();
+        let internal_addr = internal.local_addr().unwrap();
+        let url = format!("https://tool.example:{}/endpoint", internal_addr.port());
+        let dns = Arc::new(FixtureDns(Mutex::new(VecDeque::from([
+            "8.8.8.8:0".parse().unwrap(),
+            internal_addr,
+        ]))));
+        outbound::validate_endpoint_with_test_resolver(&url, dns.clone())
+            .await
+            .unwrap();
+
+        let user_id = seed_user(&pool, None).await;
+        let tenant_id = seed_tenant(&pool, None).await;
+        let membership_id = seed_membership(&pool, tenant_id, user_id, "admin").await;
+        let tool_id = seed_tenant_tool(
+            &pool,
+            tenant_id,
+            "guarded_tool",
+            &url,
+            membership_id,
+            "auto",
+            None,
+        )
+        .await;
+        let ctx = tools::registry::ToolExecutionCtx {
+            tenant_id,
+            conversation_id: Uuid::new_v4(),
+            pool,
+            http: outbound::build_guarded_with_test_resolver(
+                &outbound::HttpSettings::from_millis(500, 1_000),
+                dns.clone(),
+            )
+            .unwrap(),
+            vault: None,
+        };
+        let tool = tools::policy::ResolvedTool {
+            spec: ai_providers::ToolSpec {
+                name: "guarded_tool".into(),
+                description: "fixture".into(),
+                input_schema: json!({"type": "object"}),
+            },
+            source: tools::model::ToolSource::Tenant,
+            approval_required: false,
+            tenant_tool_id: Some(tool_id),
+        };
+
+        let result = tools::executor::execute(&ctx, &tool, json!({}), Uuid::new_v4()).await;
+        assert!(
+            matches!(result, tools::executor::ExecutionOutcome::Failed(ref message)
+            if message == &outbound::GuardError::Restricted.to_string()),
+            "{result:?}"
+        );
+        assert!(dns.0.lock().unwrap().is_empty());
+        assert_eq!(
+            internal.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    }
+
+    #[tokio::test]
+    async fn registration_and_update_reject_restricted_addresses_and_require_tool_management() {
+        let Some(pool) = get_pool().await else { return };
+        db::testing::migrate().await;
+
+        let admin = seed_user(&pool, None).await;
+        let agent = seed_user(&pool, None).await;
+        let tenant = seed_tenant(&pool, None).await;
+        let membership = seed_membership(&pool, tenant, admin, "admin").await;
+        seed_membership(&pool, tenant, agent, "agent").await;
+        let tool = seed_tenant_tool(
+            &pool,
+            tenant,
+            "existing_tool",
+            "https://public.example/endpoint",
+            membership,
+            "auto",
+            None,
+        )
+        .await;
+
+        let send = |method: &str, uri: &str, actor: Uuid, payload: serde_json::Value| {
+            send_request(
+                pool.clone(),
+                Request::builder()
+                    .method(method)
+                    .uri(uri)
+                    .header("content-type", "application/json")
+                    .header("X-Dev-User-Id", actor.to_string())
+                    .header("X-Tenant-ID", tenant.to_string())
+                    .body(Body::from(payload.to_string()))
+                    .unwrap(),
+            )
+        };
+        let payload = json!({
+            "name": "restricted_tool",
+            "description": "fixture",
+            "inputSchema": {"type": "object"},
+            "endpointUrl": "https://100.64.0.0/"
+        });
+        let forbidden = send("POST", "/api/v1/tenant/tools", agent, payload.clone()).await;
+        assert_eq!(forbidden.status(), 403);
+        let mut rejected = send("POST", "/api/v1/tenant/tools", admin, payload).await;
+        assert_eq!(rejected.status(), 422);
+        let body = body_json(&mut rejected).await.to_string();
+        assert!(
+            body.contains(&outbound::GuardError::Restricted.to_string()),
+            "{body}"
+        );
+        assert!(!body.contains("100.64.0.0"));
+
+        let mut rejected = send(
+            "PUT",
+            &format!("/api/v1/tenant/tools/{tool}"),
+            admin,
+            json!({"endpointUrl": "https://[::ffff:7f00:1]/"}),
+        )
+        .await;
+        assert_eq!(rejected.status(), 422);
+        let body = body_json(&mut rejected).await.to_string();
+        assert!(
+            body.contains(&outbound::GuardError::Restricted.to_string()),
+            "{body}"
+        );
+        assert!(!body.contains("7f00"));
     }
 }

@@ -921,7 +921,7 @@ async fn tool_execution_emits_audit_row() {
         conversation_id,
         pool: pool.clone(),
         vault: None,
-        http: outbound::build(&outbound::HttpSettings::default()).unwrap(),
+        http: outbound::build_guarded(&outbound::HttpSettings::default()).unwrap(),
     };
 
     let resolved = tools::policy::ResolvedTool {
@@ -1004,7 +1004,7 @@ async fn failed_tool_execution_emits_audit_row() {
         conversation_id,
         pool: pool.clone(),
         vault: None,
-        http: outbound::build(&outbound::HttpSettings::default()).unwrap(),
+        http: outbound::build_guarded(&outbound::HttpSettings::default()).unwrap(),
     };
 
     let resolved = tools::policy::ResolvedTool {

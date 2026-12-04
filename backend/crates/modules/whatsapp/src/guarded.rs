@@ -238,10 +238,11 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_tenants_unusable_token_cannot_open_the_shared_circuit() {
         let hub = Hub::new();
-        let real = Arc::new(crate::api::GraphWhatsAppApi::with_base_url(
-            test_client(),
-            "http://127.0.0.1:9", // never reached: the request can't be built
-        ));
+        let download = outbound::build_guarded(&outbound::HttpSettings::default()).unwrap();
+        let real = Arc::new(
+            crate::api::GraphWhatsAppApi::new(test_client(), download)
+                .with_base_url("http://127.0.0.1:9"), // never reached: the request can't be built
+        );
         let api = GuardedWhatsAppApi::new(real, &hub, policy());
 
         for _ in 0..10 {
@@ -267,10 +268,14 @@ mod tests {
             .mount(&mock)
             .await;
         let hub = Hub::new();
-        let real = Arc::new(crate::api::GraphWhatsAppApi::with_base_url(
-            test_client(),
-            mock.uri(),
-        ));
+        let download = outbound::build_guarded_for_loopback_tests(
+            &outbound::HttpSettings::from_millis(200, 300),
+            *mock.address(),
+        )
+        .unwrap();
+        let real = Arc::new(
+            crate::api::GraphWhatsAppApi::new(test_client(), download).with_base_url(mock.uri()),
+        );
         let api = GuardedWhatsAppApi::new(real, &hub, policy());
 
         for _ in 0..3 {
@@ -307,10 +312,10 @@ mod tests {
             .mount(&mock)
             .await;
         let hub = Hub::new();
-        let real = Arc::new(crate::api::GraphWhatsAppApi::with_base_url(
-            test_client(),
-            mock.uri(),
-        ));
+        let download = outbound::build_guarded(&outbound::HttpSettings::default()).unwrap();
+        let real = Arc::new(
+            crate::api::GraphWhatsAppApi::new(test_client(), download).with_base_url(mock.uri()),
+        );
         let api = GuardedWhatsAppApi::new(real, &hub, policy());
 
         let started = Instant::now();

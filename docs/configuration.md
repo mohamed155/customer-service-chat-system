@@ -146,7 +146,7 @@ the connect timeout may not exceed the request timeout; the process refuses to s
 | Variable | Description | Default | Secret |
 | -- | -- | -- | -- |
 | `APP_HTTP_WHATSAPP_CONNECT_TIMEOUT_MS` | WhatsApp Graph API and media downloads: time to connect | `5000` | no |
-| `APP_HTTP_WHATSAPP_REQUEST_TIMEOUT_MS` | WhatsApp: time for the whole call. Follows up to three redirects (Meta's media CDN). | `15000` | no |
+| `APP_HTTP_WHATSAPP_REQUEST_TIMEOUT_MS` | WhatsApp: time for the whole call. Fixed Graph requests can follow up to three redirects. Media downloads can follow up to three redirects with a new guarded request per hop, within the same timeout. | `15000` | no |
 | `APP_HTTP_AI_CONNECT_TIMEOUT_MS` | AI providers (OpenAI, Anthropic, Gemini): time to connect | `10000` | no |
 | `APP_HTTP_AI_REQUEST_TIMEOUT_MS` | AI providers: time for the whole call, a streamed reply included | `60000` | no |
 | `APP_HTTP_TOOLS_CONNECT_TIMEOUT_MS` | Tenant-registered tool endpoints: time to connect | `5000` | no |

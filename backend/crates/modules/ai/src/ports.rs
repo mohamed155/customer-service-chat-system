@@ -132,7 +132,7 @@ pub struct ToolRun {
     /// Keys to open tool credentials; `None` when none are configured.
     pub vault: Option<Arc<secrets::Vault>>,
     /// Client for tenant-registered tool endpoints (no redirects, bounded timeouts).
-    pub http: reqwest::Client,
+    pub http: outbound::GuardedClient,
 }
 
 /// Resolving, recording and running the model's tool calls.

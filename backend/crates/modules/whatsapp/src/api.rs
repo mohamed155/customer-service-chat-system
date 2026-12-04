@@ -1,6 +1,7 @@
 use async_trait::async_trait;
 use bytes::Bytes;
-use reqwest::header;
+use outbound::{GuardError, GuardedClient};
+use reqwest::{header, Method, StatusCode, Url};
 use serde::Deserialize;
 
 #[derive(Debug)]
@@ -74,8 +75,18 @@ fn transport_error(e: reqwest::Error, what: &str) -> SendError {
     }
 }
 
+fn media_transport_error(error: GuardError) -> SendError {
+    match error {
+        GuardError::Resolution | GuardError::Timeout | GuardError::Transport => {
+            SendError::Transient(error.to_string())
+        }
+        _ => SendError::Other(error.to_string()),
+    }
+}
+
 pub struct GraphWhatsAppApi {
     http: reqwest::Client,
+    media_http: GuardedClient,
     base_url: String,
 }
 
@@ -83,15 +94,86 @@ impl GraphWhatsAppApi {
     /// The Graph API at `graph.facebook.com`, called with `http`: a client built by
     /// `outbound::build`, so every call has a connect and a request timeout (MOH-82). A call that
     /// hangs fails as [`SendError::Transient`] and counts against the circuit breaker.
-    pub fn new(http: reqwest::Client) -> Self {
-        Self::with_base_url(http, "https://graph.facebook.com/v23.0")
-    }
-
-    pub fn with_base_url(http: reqwest::Client, base_url: impl Into<String>) -> Self {
+    pub fn new(http: reqwest::Client, media_http: GuardedClient) -> Self {
         Self {
             http,
-            base_url: base_url.into(),
+            media_http,
+            base_url: "https://graph.facebook.com/v23.0".into(),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_base_url(mut self, base_url: impl Into<String>) -> Self {
+        self.base_url = base_url.into();
+        self
+    }
+
+    // Graph supplies this URL. Preserve Meta's CDN redirects with a fresh guarded request at
+    // each hop and strip the bearer token when the redirect changes origin.
+    async fn media_response(
+        &self,
+        access_token: &str,
+        url: &str,
+    ) -> Result<reqwest::Response, SendError> {
+        let mut target =
+            Url::parse(url).map_err(|_| media_transport_error(GuardError::InvalidUrl))?;
+        let mut token = Some(access_token);
+        let mut redirects = 0;
+        loop {
+            let request = self
+                .media_http
+                .request(Method::GET, target.as_str())
+                .map_err(media_transport_error)?;
+            let request = match token {
+                Some(token) => request.bearer_auth(token),
+                None => request,
+            };
+            let response = request.send().await.map_err(media_transport_error)?;
+            if !matches!(
+                response.status(),
+                StatusCode::MOVED_PERMANENTLY
+                    | StatusCode::FOUND
+                    | StatusCode::SEE_OTHER
+                    | StatusCode::TEMPORARY_REDIRECT
+                    | StatusCode::PERMANENT_REDIRECT
+            ) {
+                return Ok(response);
+            }
+            if redirects == 3 {
+                return Err(SendError::Other("too many media redirects".into()));
+            }
+
+            let next = response
+                .headers()
+                .get(header::LOCATION)
+                .and_then(|location| location.to_str().ok())
+                .and_then(|location| target.join(location).ok())
+                .ok_or_else(|| SendError::Other("invalid media redirect destination".into()))?;
+            if next.origin() != target.origin() {
+                token = None;
+            }
+            target = next;
+            redirects += 1;
+        }
+    }
+
+    async fn download_media(&self, access_token: &str, url: &str) -> Result<Bytes, SendError> {
+        let response = self.media_response(access_token, url).await?;
+        let status = response.status();
+        if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
+            return Err(SendError::Unauthorized);
+        }
+        if status.is_server_error() {
+            return Err(SendError::Transient(format!("download returned {status}")));
+        }
+        if !status.is_success() {
+            return Err(SendError::Other(format!("download returned {status}")));
+        }
+
+        response
+            .bytes()
+            .await
+            .map_err(|_| SendError::Transient("failed to read media body".into()))
     }
 }
 
@@ -214,32 +296,12 @@ impl WhatsAppApi for GraphWhatsAppApi {
     }
 
     async fn download(&self, access_token: &str, url: &str) -> Result<Bytes, SendError> {
-        let response = self
-            .http
-            .get(url)
-            .header(header::AUTHORIZATION, format!("Bearer {access_token}"))
-            .send()
-            .await
-            .map_err(|e| transport_error(e, "download failed"))?;
-
-        let status = response.status();
-
-        if status == 401 || status == 403 {
-            return Err(SendError::Unauthorized);
-        }
-
-        if status.is_server_error() {
-            return Err(SendError::Transient(format!("download returned {status}")));
-        }
-
-        if !status.is_success() {
-            return Err(SendError::Other(format!("download returned {status}")));
-        }
-
-        response
-            .bytes()
-            .await
-            .map_err(|e| SendError::Transient(format!("failed to read body: {e}")))
+        tokio::time::timeout(
+            self.media_http.request_timeout(),
+            self.download_media(access_token, url),
+        )
+        .await
+        .map_err(|_| media_transport_error(GuardError::Timeout))?
     }
 }
 
@@ -412,5 +474,63 @@ mod tests {
     fn trait_impl_send_sync() {
         fn assert_send<T: Send + Sync>() {}
         assert_send::<&dyn WhatsAppApi>();
+    }
+
+    #[tokio::test]
+    async fn download_refuses_non_public_media_destinations() {
+        let settings = outbound::HttpSettings::default();
+        let api = GraphWhatsAppApi::new(
+            outbound::build(&settings).unwrap(),
+            outbound::build_guarded(&settings).unwrap(),
+        );
+        let error = api
+            .download("test-token", "https://[::ffff:7f00:1]/media")
+            .await
+            .unwrap_err();
+        assert!(matches!(error, SendError::Other(message)
+                if message == GuardError::Restricted.to_string()));
+    }
+
+    #[tokio::test]
+    async fn media_redirects_are_revalidated_before_a_new_request() {
+        use wiremock::matchers::{header, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(path("/media"))
+            .respond_with(ResponseTemplate::new(308).insert_header("location", "/content"))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(path("/content"))
+            .and(header("authorization", "Bearer fixture"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("media content"))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(path("/refused"))
+            .respond_with(
+                ResponseTemplate::new(302).insert_header("location", "https://[::ffff:7f00:1]/"),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        let settings = outbound::HttpSettings::default();
+        let api = GraphWhatsAppApi::new(
+            outbound::build(&settings).unwrap(),
+            outbound::build_guarded_for_loopback_tests(&settings, *server.address()).unwrap(),
+        );
+
+        let data = api
+            .download("fixture", &format!("{}/media", server.uri()))
+            .await
+            .unwrap();
+        assert_eq!(data, "media content");
+        let error = api
+            .download("fixture", &format!("{}/refused", server.uri()))
+            .await
+            .unwrap_err();
+        assert!(matches!(error, SendError::Other(message)
+            if message == GuardError::Restricted.to_string()));
     }
 }

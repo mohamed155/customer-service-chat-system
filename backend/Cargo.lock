@@ -252,7 +252,6 @@ dependencies = [
  "observability",
  "outbound",
  "rand 0.10.4",
- "reqwest",
  "resilience",
  "secrets",
  "serde",
@@ -3462,7 +3461,11 @@ name = "outbound"
 version = "0.1.0"
 dependencies = [
  "reqwest",
+ "serde",
  "tokio",
+ "tokio-rustls",
+ "tracing",
+ "url",
  "wiremock",
 ]
 
@@ -4561,6 +4564,7 @@ dependencies = [
  "privacy",
  "rand 0.10.4",
  "regex",
+ "reqwest",
  "resilience",
  "secrets",
  "serde",
@@ -5300,7 +5304,6 @@ dependencies = [
  "tenancy",
  "tokio",
  "tracing",
- "url",
  "utoipa",
  "uuid",
 ]

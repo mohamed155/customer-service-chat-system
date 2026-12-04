@@ -366,7 +366,7 @@ mod tests {
             tenant_id,
             conversation_id: Uuid::new_v4(),
             pool: pool.clone(),
-            http: outbound::build(&outbound::HttpSettings::default()).unwrap(),
+            http: outbound::build_guarded(&outbound::HttpSettings::default()).unwrap(),
             vault: Some(std::sync::Arc::new(secrets::Vault::new(
                 Some(
                     ai_providers::crypto::MasterKey::from_base64(

@@ -8,15 +8,19 @@
 //!
 //! # Public Interfaces
 //! - [`HttpSettings`]: the timeouts, redirect policy and user agent of one integration.
-//! - [`build`]: the one function that makes a [`reqwest::Client`].
+//! - [`build`]: the client for operator-controlled destinations.
+//! - [`build_guarded`]: the HTTPS client for tenant-controlled or other untrusted destinations.
+//! - [`validate_endpoint`]: early URL and DNS validation for registration and update handlers.
 //! - [`BuildError`]: invalid settings, or the client could not be built.
 //!
 //! # Rules
 //! - Code outside this crate never calls `reqwest::Client::new` or `reqwest::Client::builder`;
 //!   `clippy.toml` forbids them (`disallowed-methods`), and this crate is the one exception.
-//! - Redirects are off by default. The calls this backend makes go to a fixed API endpoint or a
-//!   tenant-registered URL that was checked for SSRF at registration; following a redirect would
-//!   skip that check. An integration that needs them says so with [`Redirects::Limited`].
+//! - Guarded requests validate the URL (including IP literals) and disable redirects and forward
+//!   proxies. The connector resolves a domain once, rejects the entire answer if any IP is
+//!   restricted, and dials only the checked addresses. The URL keeps its hostname for HTTP Host
+//!   and TLS. Registration checks give early feedback and confer no authority on later requests.
+//! - Fixed integrations can opt in to redirects with [`Redirects::Limited`].
 //! - The request timeout covers the whole exchange, body included. A long-running stream needs a
 //!   deliberately long value (the AI providers use 60 seconds), not no value.
 //!
@@ -30,6 +34,16 @@
 
 use std::fmt;
 use std::time::Duration;
+
+mod guarded;
+mod ip_policy;
+
+pub use guarded::{build_guarded, validate_endpoint, GuardError, GuardedClient, GuardedRequest};
+#[cfg(feature = "test-support")]
+pub use guarded::{
+    build_guarded_for_loopback_tests, build_guarded_with_test_resolver,
+    validate_endpoint_with_test_resolver,
+};
 
 /// The longest connect or request timeout accepted. A value above it is a mistake (a unit mix-up),
 /// not a choice.
@@ -139,20 +153,24 @@ impl std::error::Error for BuildError {}
 /// Build the client for one integration. Clone the result freely: clones share one connection
 /// pool.
 pub fn build(settings: &HttpSettings) -> Result<reqwest::Client, BuildError> {
-    settings.validate()?;
     let redirect = match settings.redirects {
         Redirects::None => reqwest::redirect::Policy::none(),
         Redirects::Limited(n) => reqwest::redirect::Policy::limited(usize::from(n)),
     };
-    #[allow(clippy::disallowed_methods)] // the one place a client is built
-    let builder = reqwest::Client::builder();
-    builder
-        .connect_timeout(settings.connect_timeout)
-        .timeout(settings.request_timeout)
+    client_builder(settings)?
         .redirect(redirect)
-        .user_agent(&settings.user_agent)
         .build()
         .map_err(BuildError::Client)
+}
+
+fn client_builder(settings: &HttpSettings) -> Result<reqwest::ClientBuilder, BuildError> {
+    settings.validate()?;
+    #[allow(clippy::disallowed_methods)] // the one place a client is built
+    let builder = reqwest::Client::builder();
+    Ok(builder
+        .connect_timeout(settings.connect_timeout)
+        .timeout(settings.request_timeout)
+        .user_agent(&settings.user_agent))
 }
 
 #[cfg(test)]

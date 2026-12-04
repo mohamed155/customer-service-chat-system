@@ -1,4 +1,3 @@
-use std::net::IpAddr;
 use std::time::Duration;
 
 use serde_json::json;
@@ -182,23 +181,18 @@ async fn execute_tenant_endpoint(
         Err(e) => return Err(format!("failed to fetch tenant tool: {e}")),
     };
 
-    // 1. Validate endpoint_url is https:// and not a private/loopback address
-    let url = url_parse_and_validate(&tool.endpoint_url).await?;
-
-    // 2. Build request body
     let body = json!({
         "tool": tool_name,
         "arguments": arguments,
         "conversation_id": ctx.conversation_id,
         "request_id": tool_request_id,
     });
+    let mut req = ctx
+        .http
+        .request(reqwest::Method::POST, &tool.endpoint_url)
+        .map_err(|error| error.to_string())?
+        .json(&body);
 
-    // 3. POST with the shared tools client: it has the connect and request timeouts from
-    // `APP_HTTP_TOOLS_*`, never follows a redirect (the URL passed the SSRF guard at registration;
-    // a redirect would skip it) and cuts a body that streams too slowly (MOH-82).
-    let mut req = ctx.http.post(url).json(&body);
-
-    // 4. Unseal credential into Authorization header
     if let Some(stored) = &credential {
         let vault = ctx
             .vault
@@ -212,20 +206,11 @@ async fn execute_tenant_endpoint(
         let secret = ai_providers::crypto::secret_key(&plaintext)
             .map_err(|_| "failed to decrypt credential".to_string())?;
 
-        req = req.header("Authorization", format!("Bearer {}", secret.expose()));
+        req = req.bearer_auth(secret.expose());
     }
 
-    // 5. Send
-    let mut response = req.send().await.map_err(|e| {
-        if e.is_timeout() {
-            "tenant tool request timed out".to_string()
-        } else {
-            // Never log the credential
-            format!("tenant tool request failed: {e}")
-        }
-    })?;
+    let mut response = req.send().await.map_err(|error| error.to_string())?;
 
-    // 6. Check status and cap response body
     let status = response.status();
 
     if let Some(content_length) = response.content_length() {
@@ -238,7 +223,7 @@ async fn execute_tenant_endpoint(
     while let Some(chunk) = response
         .chunk()
         .await
-        .map_err(|e| format!("failed to read response chunk: {e}"))?
+        .map_err(|_| "failed to read tool response body")?
     {
         body_bytes.extend_from_slice(&chunk);
         if body_bytes.len() as u64 > MAX_RESPONSE_BYTES {
@@ -248,11 +233,10 @@ async fn execute_tenant_endpoint(
     let bytes = body_bytes;
 
     if !status.is_success() {
-        let body_text = String::from_utf8_lossy(&bytes);
-        let truncated = &body_text[..body_text.len().min(200)];
+        let truncated = String::from_utf8_lossy(&bytes[..bytes.len().min(200)]);
         return Err(format!(
             "tenant tool returned {status}: {}",
-            ai_providers::sanitize_error_detail(truncated)
+            ai_providers::sanitize_error_detail(&truncated)
         ));
     }
 
@@ -263,73 +247,25 @@ async fn execute_tenant_endpoint(
     Ok(result)
 }
 
-fn is_restricted(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
-        IpAddr::V6(v6) => {
-            if v6.is_loopback() {
-                return true;
-            }
-            // fc00::/7 — unique local (IPv6 private)
-            let octets = v6.octets();
-            if octets[0] & 0xfe == 0xfc {
-                return true;
-            }
-            // fe80::/10 — IPv6 link-local
-            octets[0] == 0xfe && octets[1] & 0xc0 == 0x80
-        }
-    }
-}
-
-pub async fn url_parse_and_validate(url_str: &str) -> Result<String, String> {
-    let url = url::Url::parse(url_str).map_err(|e| format!("invalid endpoint URL: {e}"))?;
-
-    if url.scheme() != "https" {
-        return Err("endpoint URL must use https scheme".into());
-    }
-
-    // IP-literal hosts are checked directly; no DNS lookup is needed.
-    match url.host() {
-        Some(url::Host::Ipv4(ip)) => {
-            return if is_restricted(std::net::IpAddr::V4(ip)) {
-                Err("endpoint URL must not resolve to a private or loopback address".into())
-            } else {
-                Ok(url_str.to_string())
-            };
-        }
-        Some(url::Host::Ipv6(ip)) => {
-            return if is_restricted(std::net::IpAddr::V6(ip)) {
-                Err("endpoint URL must not resolve to a private or loopback address".into())
-            } else {
-                Ok(url_str.to_string())
-            };
-        }
-        _ => {}
-    }
-
-    let host = url
-        .host_str()
-        .ok_or_else(|| "endpoint URL has no host".to_string())?;
-
-    // Resolve host to IP addresses and reject restricted ranges
-    let addrs = tokio::net::lookup_host((host, 0))
-        .await
-        .map_err(|_| "failed to resolve endpoint host".to_string())?;
-
-    for addr in addrs {
-        if is_restricted(addr.ip()) {
-            return Err("endpoint URL must not resolve to a private or loopback address".into());
-        }
-    }
-
-    Ok(url_str.to_string())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use ai_providers::ToolSpec;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn tenant_endpoints_reject_normalized_non_public_literals() {
+        for url in [
+            "https://100.64.0.0/",
+            "https://[::ffff:7f00:1]/",
+            "https://0/",
+        ] {
+            assert!(
+                outbound::validate_endpoint(url).await.is_err(),
+                "accepted {url}"
+            );
+        }
+    }
 
     fn make_resolved_tools() -> Vec<ResolvedTool> {
         vec![
@@ -437,7 +373,7 @@ mod tests {
             conversation_id: uuid::Uuid::nil(),
             pool,
             vault: None,
-            http: outbound::build(&outbound::HttpSettings::default()).unwrap(),
+            http: outbound::build_guarded(&outbound::HttpSettings::default()).unwrap(),
         };
         // Pool is lazy and won't connect — tool isn't in the catalog anyway
         let result = execute(&ctx, &tool, json!({}), Uuid::nil()).await;
