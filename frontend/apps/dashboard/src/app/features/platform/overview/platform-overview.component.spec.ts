@@ -1,5 +1,5 @@
 import { provideTranslocoScope } from '@jsverse/transloco';
-import { provideZonelessChangeDetection } from '@angular/core';
+import { provideZonelessChangeDetection, signal, WritableSignal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideTaiga } from '@taiga-ui/core';
 import { provideRouter } from '@angular/router';
@@ -36,6 +36,8 @@ describe('PlatformOverviewComponent', () => {
     generatedAt: '2026-07-26T12:00:00Z',
   };
 
+  let summaryValue: WritableSignal<typeof populatedSummary | null>;
+
   const zeroSummary = {
     range: { from: '2026-06-26', to: '2026-07-26' },
     tenants: { total: 0, active: 0, suspended: 0, createdInRange: 0 },
@@ -52,10 +54,9 @@ describe('PlatformOverviewComponent', () => {
     hasDiagnostics?: boolean;
   }) {
     permissions = { has: vi.fn() };
+    summaryValue = signal(overrides?.summary === undefined ? populatedSummary : overrides.summary);
     storeMock = {
-      summary: vi.fn(() =>
-        overrides?.summary === undefined ? populatedSummary : overrides.summary,
-      ),
+      summary: vi.fn(() => summaryValue()),
       loading: vi.fn(() => overrides?.loading ?? false),
       rangeInvalid: vi.fn(() => overrides?.rangeInvalid ?? false),
       error: vi.fn(() => (overrides?.failed ? { code: 'unknown_error', requestId: null } : null)),
@@ -102,6 +103,37 @@ describe('PlatformOverviewComponent', () => {
     expect(inputs).toHaveLength(2);
     expect(inputs[0].getAttribute('aria-label')).toBeTruthy();
     expect(inputs[1].getAttribute('aria-label')).toBeTruthy();
+  });
+
+  it.each([
+    { field: 'To', index: 1, values: ['', '2026-07-15'] },
+    { field: 'From', index: 0, values: ['2026-07-01', ''] },
+  ])(
+    'preserves the chosen $field date when the first summary arrives',
+    async ({ index, values }) => {
+      await setup({ summary: null, loading: true });
+      const inputs = (fixture.nativeElement as HTMLElement).querySelectorAll<HTMLInputElement>(
+        'input[type="date"]',
+      );
+      inputs[index].value = values[index];
+      inputs[index].dispatchEvent(new Event('input', { bubbles: true }));
+      await fixture.whenStable();
+      summaryValue.set(populatedSummary);
+      await fixture.whenStable();
+      expect(inputs[0].value).toBe(values[0]);
+      expect(inputs[1].value).toBe(values[1]);
+    },
+  );
+
+  it('seeds both dates from the first summary when neither was selected', async () => {
+    await setup({ summary: null, loading: true });
+    summaryValue.set(populatedSummary);
+    await fixture.whenStable();
+    const inputs = (fixture.nativeElement as HTMLElement).querySelectorAll<HTMLInputElement>(
+      'input[type="date"]',
+    );
+    expect(inputs[0].value).toBe(populatedSummary.range.from);
+    expect(inputs[1].value).toBe(populatedSummary.range.to);
   });
 
   it('announces an invalid date range', async () => {
