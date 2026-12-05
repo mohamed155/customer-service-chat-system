@@ -865,7 +865,7 @@ async fn list_under_one_second_with_one_thousand_notifications() {
               dedupe_key, actor_membership_id, created_at) ",
         );
         builder.push_values(0..batch_size.min(total - inserted), |mut b, i| {
-            let ts = format!("2026-07-18T{:02}:{:02}:{:02}Z", 0, 0, inserted + i);
+            let ts = chrono::Utc::now() - chrono::Duration::seconds((inserted + i) as i64);
             b.push_bind(tenant_id)
                 .push_bind(mem_id)
                 .push_bind("escalation.new")
@@ -878,7 +878,11 @@ async fn list_under_one_second_with_one_thousand_notifications() {
                 .push_bind(None::<Uuid>)
                 .push_bind(ts);
         });
-        builder.build().execute(&pool).await.unwrap();
+        builder
+            .build()
+            .execute(&db::testing::seed_pool())
+            .await
+            .unwrap();
         inserted += batch_size;
     }
 
