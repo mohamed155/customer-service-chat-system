@@ -17,24 +17,24 @@ Paths: backend code is under `backend/crates/modules/notifications/src/email_cha
 
 ## Phase 2: Foundational (PR 2, blocks every story)
 
-- [ ] T010 Email port: add extra headers to `EmailMessage`, send multipart text and HTML in
+- [x] T010 Email port: add extra headers to `EmailMessage`, send multipart text and HTML in
   `backend/crates/modules/email/src/smtp.rs`, and add `EmailDeliveryStatus::Rejected` for a permanent
   SMTP reply (`lettre` `is_permanent`); keep `Sent`/`Failed` callers working; unit tests in
   `backend/crates/modules/email/src/`
-- [ ] T011 [P] `identity::directory::contact_addresses(conn, user_ids)` returning the address of each live
+- [x] T011 [P] `identity::directory::contact_addresses(conn, user_ids)` returning the address of each live
   account, with a test, in `backend/crates/modules/identity/src/directory.rs`
-- [ ] T012 [P] Configuration with validation, `.env.example` and docs: `APP_EMAIL_UNSUBSCRIBE_KEYS`,
+- [x] T012 [P] Configuration with validation, `.env.example` and docs: `APP_EMAIL_UNSUBSCRIBE_KEYS`,
   `APP_EMAIL_HOURLY_CAP`, `APP_EMAIL_DIGEST_HOUR_UTC`, `APP_EMAIL_DELIVERY_RETENTION_DAYS`,
   `APP_EMAIL_UNSUBSCRIBE_TTL_DAYS`, in `backend/crates/shared/config/src/lib.rs` and
   `docs/configuration.md`
-- [ ] T013 Migration `backend/migrations/0116_notification_email.sql`: the five tables in
+- [x] T013 Migration `backend/migrations/0116_notification_email.sql`: the five tables in
   [data-model.md](data-model.md) with composite FKs, RLS, indexes, the `xtenant` claim function and the
   `xtenant` retention function; add them to the tenant-isolation harness
   (`backend/crates/shared/db/tests/tenant_isolation.rs`) and the schema checks
-- [ ] T014 Domain in `ec/domain/`: kinds and modes, the platform defaults, preference resolution
+- [x] T014 Domain in `ec/domain/`: kinds and modes, the platform defaults, preference resolution
   (member, tenant, platform), the send/digest/skip decision with the cap, digest-day arithmetic and the
   unsubscribe claims; unit and property tests (cap never exceeded, resolution order, expiry)
-- [ ] T015 [P] Module boundary edges `notifications → email` and `notifications → identity` with reasons
+- [x] T015 [P] Module boundary edges `notifications → email` and `notifications → identity` with reasons
   in `backend/tools/module-boundaries.json`; refresh `docs/architecture/module-dependencies.md`
 
 ## Phase 3: US2 Choose what reaches my inbox (PR 2)
@@ -43,15 +43,15 @@ Paths: backend code is under `backend/crates/modules/notifications/src/email_cha
 **Independent test**: change preferences and defaults through the API; stored choices resolve in the
 documented order; another member or tenant cannot be read or written.
 
-- [ ] T020 [US2] Repositories in `ec/infrastructure/preferences.rs` through the tenant Unit of Work:
+- [x] T020 [US2] Repositories in `ec/infrastructure/preferences.rs` through the tenant Unit of Work:
   read effective preferences, upsert member rows, read and upsert tenant defaults
-- [ ] T021 [US2] Routes in `ec/api/preferences.rs`: `GET`/`PUT /notification-preferences`,
+- [x] T021 [US2] Routes in `ec/api/preferences.rs`: `GET`/`PUT /notification-preferences`,
   `GET`/`PUT /tenant/notification-defaults` with permissions per
   [contracts/api.md](contracts/api.md), audit `notification_defaults.updated`, utoipa schemas;
   integration tests in `backend/crates/server/tests/notification_email_preferences.rs` (resolution order,
   default change leaves member rows, `settings.manage` refusal, other member and wrong tenant, malformed
   kind or mode)
-- [ ] T022 [US2] OpenAPI snapshot and generated TypeScript client regenerated
+- [x] T022 [US2] OpenAPI snapshot and generated TypeScript client regenerated
 
 ## Phase 4: US1 Get an email when something needs me (PR 3)
 
