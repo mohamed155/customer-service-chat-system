@@ -50,5 +50,6 @@ export const APP_PATHS = {
   },
   invite: 'invite',
   resetPassword: 'reset-password',
+  unsubscribe: 'unsubscribe',
   notFound: '**',
 } as const;

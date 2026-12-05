@@ -14,6 +14,12 @@ export type NotificationPreferenceChange = Schemas['PreferenceChangeDto'];
 export class NotificationPreferencesApiService {
   private readonly api = inject(ApiService);
 
+  unsubscribe(token: string): Observable<ApiResponse<void>> {
+    return this.api.post<void>('notification-emails/unsubscribe', {
+      token,
+    } satisfies Schemas['UnsubscribeBody']);
+  }
+
   getPreferences(): Observable<ApiResponse<NotificationPreferencesResponse>> {
     return this.api.get<NotificationPreferencesResponse>('notification-preferences');
   }

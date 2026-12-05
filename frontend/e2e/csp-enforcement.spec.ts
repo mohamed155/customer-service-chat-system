@@ -379,6 +379,7 @@ test.describe('Content-Security-Policy enforcement', () => {
     '/auth/login',
     '/auth/signup',
     '/auth/forgot-password',
+    '/unsubscribe',
     '/auth/mfa',
     '/no/such/page',
   ]) {

@@ -318,6 +318,32 @@ for (const theme of ['light', 'dark'] as const) {
   });
 }
 
+test('public email unsubscribe page has no serious or critical accessibility violation', async ({
+  page,
+}) => {
+  await page.route('**/api/v1/**', (route) => {
+    const path = new URL(route.request().url()).pathname.replace('/api/v1', '');
+    return path === '/notification-emails/unsubscribe'
+      ? route.fulfill({ status: 204 })
+      : route.fulfill({
+          status: 401,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            error: { code: 'unauthenticated', message: 'Sign in', details: [] },
+          }),
+        });
+  });
+  await page.goto('/unsubscribe?token=axe-token');
+  await expect(page.getByRole('status')).toContainText('You will no longer get these emails');
+
+  const results = await new AxeBuilder({ page }).withTags(TAGS).analyze();
+  expect(
+    results.violations
+      .filter((violation) => violation.impact === 'serious' || violation.impact === 'critical')
+      .map(({ id, impact, help }) => ({ id, impact, help })),
+  ).toEqual([]);
+});
+
 // ── Reduced motion (MOH-74) ──────────────────────────────────────────────────────────────────
 
 /** Elements whose transition or animation lasts longer than a blink, with what runs on them. */

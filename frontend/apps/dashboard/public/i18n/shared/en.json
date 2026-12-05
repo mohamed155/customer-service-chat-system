@@ -614,6 +614,7 @@
     "signup": "Create account",
     "forgotPassword": "Forgot password",
     "resetPassword": "Reset password",
+    "unsubscribe": "Email preferences",
     "verifyEmail": "Verify email",
     "mfaSetup": "Set up two-step verification",
     "security": "Security"
