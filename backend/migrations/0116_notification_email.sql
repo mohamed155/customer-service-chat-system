@@ -74,7 +74,8 @@ CREATE TABLE notification_email_deliveries (
     created_at timestamptz NOT NULL DEFAULT now(),
     UNIQUE (tenant_id, id),
     UNIQUE (notification_id),
-    FOREIGN KEY (tenant_id, notification_id) REFERENCES notifications (tenant_id, id),
+    FOREIGN KEY (tenant_id, notification_id) REFERENCES notifications (tenant_id, id)
+        ON DELETE CASCADE,
     FOREIGN KEY (tenant_id, membership_id) REFERENCES tenant_memberships (tenant_id, id),
     FOREIGN KEY (tenant_id, digest_id) REFERENCES notification_email_digests (tenant_id, id)
         ON DELETE SET NULL (digest_id),
@@ -143,6 +144,7 @@ SET search_path = pg_catalog, public, pg_temp
 AS $$
 DECLARE
   v_now timestamptz := clock_timestamp();
+  v_lease interval := GREATEST(interval '30 seconds', LEAST(p_lease, interval '15 minutes'));
   v_count bigint;
 BEGIN
   UPDATE notification_email_deliveries d
@@ -171,7 +173,7 @@ BEGIN
      ORDER BY d.available_at, d.id LIMIT 100 FOR UPDATE SKIP LOCKED
   ), claimed_deliveries AS (
     UPDATE notification_email_deliveries d
-       SET status = 'sending', claimed_until = v_now + p_lease, attempts = d.attempts + 1
+       SET status = 'sending', claimed_until = v_now + v_lease, attempts = d.attempts + 1
       FROM delivery_due due WHERE d.id = due.id
     RETURNING d.id, d.tenant_id, d.kind, 'delivery'::text AS row_type, d.available_at
   ), digest_due AS (
@@ -183,7 +185,7 @@ BEGIN
      ORDER BY d.available_at, d.id LIMIT 100 FOR UPDATE SKIP LOCKED
   ), claimed_digests AS (
     UPDATE notification_email_digests d
-       SET claimed_until = v_now + p_lease, attempts = d.attempts + 1
+       SET claimed_until = v_now + v_lease, attempts = d.attempts + 1
       FROM digest_due due WHERE d.id = due.id
     RETURNING d.id, d.tenant_id, 'digest'::text AS kind, 'digest'::text AS row_type, d.available_at
   )
@@ -210,14 +212,15 @@ AS $$
 DECLARE
   n_deliveries bigint;
   n_digests bigint;
+  v_before timestamptz := LEAST(p_before, now() - interval '1 day');
 BEGIN
   DELETE FROM notification_email_deliveries
-   WHERE created_at < p_before AND status IN ('sent', 'skipped', 'failed')
+   WHERE created_at < v_before AND status IN ('sent', 'skipped', 'failed')
      AND (NULLIF(current_setting('app.tenant_id', true), '') IS NULL
           OR tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
   GET DIAGNOSTICS n_deliveries = ROW_COUNT;
   DELETE FROM notification_email_digests
-   WHERE COALESCE(sent_at, available_at) < p_before AND status IN ('sent', 'failed')
+   WHERE COALESCE(sent_at, available_at) < v_before AND status IN ('sent', 'failed')
      AND (NULLIF(current_setting('app.tenant_id', true), '') IS NULL
           OR tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
   GET DIAGNOSTICS n_digests = ROW_COUNT;

@@ -137,6 +137,10 @@ async fn digest_with_claim_state(
     .unwrap()
 }
 
+async fn digest_ready(conn: &mut PgConnection, tenant: Uuid, member: Uuid) -> Uuid {
+    digest_with_claim_state(conn, tenant, member, "retry", 0, "none").await
+}
+
 async fn cleanup(mut tx: Tx, tenants: &[(Uuid, Uuid)]) {
     db::testing::become_platform(&mut tx).await;
     for (tenant, member) in tenants {
@@ -500,4 +504,178 @@ async fn retention_removes_only_old_terminal_deliveries_and_digests() {
             .unwrap();
     assert_eq!(failed_digest_count, 0, "old failed digest is terminal");
     cleanup(tx, &[(tenant, member), (other_tenant, other_member)]).await;
+}
+
+#[tokio::test]
+async fn notification_retention_sweep_cascades_email_deliveries() {
+    require_db();
+    db::testing::migrate().await;
+    let mut tx = db::testing::owner_tx().await;
+    db::testing::become_platform(&mut tx).await;
+    let (tenant, member) = tenant_and_member(&mut tx).await;
+    let expired_notification = notification(&mut tx, tenant, member).await;
+    sqlx::query("UPDATE notifications SET created_at = now() - interval '91 days' WHERE id = $1")
+        .bind(expired_notification)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let expired_delivery: Uuid = sqlx::query_scalar(
+        "INSERT INTO notification_email_deliveries \
+            (tenant_id, notification_id, membership_id, kind, status) \
+         VALUES ($1, $2, $3, 'escalation.new', 'pending') RETURNING id",
+    )
+    .bind(tenant)
+    .bind(expired_notification)
+    .bind(member)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    let fresh_notification = notification(&mut tx, tenant, member).await;
+    let fresh_delivery: Uuid = sqlx::query_scalar(
+        "INSERT INTO notification_email_deliveries \
+            (tenant_id, notification_id, membership_id, kind, status) \
+         VALUES ($1, $2, $3, 'escalation.new', 'pending') RETURNING id",
+    )
+    .bind(tenant)
+    .bind(fresh_notification)
+    .bind(member)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+
+    db::testing::become_runtime(&mut tx).await;
+    let _: i64 = sqlx::query_scalar("SELECT xtenant.notification_retention_sweep()")
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+
+    db::testing::become_platform(&mut tx).await;
+    for (table, id, expected) in [
+        ("notifications", expired_notification, 0),
+        ("notification_email_deliveries", expired_delivery, 0),
+        ("notifications", fresh_notification, 1),
+        ("notification_email_deliveries", fresh_delivery, 1),
+    ] {
+        let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT count(*) FROM {table} WHERE id = $1"
+        )))
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(
+            count, expected,
+            "unexpected retention result for {table} {id}"
+        );
+    }
+    cleanup(tx, &[(tenant, member)]).await;
+}
+
+#[tokio::test]
+async fn notification_email_retention_clamps_future_cutoff_to_one_day() {
+    require_db();
+    db::testing::migrate().await;
+    let mut tx = db::testing::owner_tx().await;
+    db::testing::become_platform(&mut tx).await;
+    let (tenant, member) = tenant_and_member(&mut tx).await;
+    let recent = email_delivery(&mut tx, tenant, member, "sent", "1 hour").await;
+    let old = email_delivery(&mut tx, tenant, member, "sent", "2 days").await;
+
+    db::testing::become_runtime(&mut tx).await;
+    sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
+        .bind(tenant.to_string())
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let deleted: i64 = sqlx::query_scalar(
+        "SELECT xtenant.notification_email_retention(now() + interval '1 year')",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    assert_eq!(
+        deleted, 1,
+        "only the row older than one day should be deleted"
+    );
+
+    db::testing::become_platform(&mut tx).await;
+    for (id, expected) in [(recent, 1), (old, 0)] {
+        let count: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM notification_email_deliveries WHERE id = $1")
+                .bind(id)
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap();
+        assert_eq!(count, expected, "delivery {id}");
+    }
+    cleanup(tx, &[(tenant, member)]).await;
+}
+
+#[tokio::test]
+async fn notification_email_claim_clamps_delivery_and_digest_leases() {
+    require_db();
+    db::testing::migrate().await;
+    let mut tx = db::testing::owner_tx().await;
+    db::testing::become_platform(&mut tx).await;
+    let (tenant, member) = tenant_and_member(&mut tx).await;
+    let long_delivery =
+        delivery_with_claim_state(&mut tx, tenant, member, "pending", 0, "none").await;
+    let long_digest = digest_ready(&mut tx, tenant, member).await;
+
+    db::testing::become_runtime(&mut tx).await;
+    let long_claims: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM xtenant.notification_email_claim(interval '10 years')",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    assert_eq!(long_claims, 2);
+    db::testing::become_platform(&mut tx).await;
+    for (table, id) in [
+        ("notification_email_deliveries", long_delivery),
+        ("notification_email_digests", long_digest),
+    ] {
+        let within_lease: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT claimed_until > clock_timestamp() + interval '14 minutes' \
+             AND claimed_until <= clock_timestamp() + interval '15 minutes' FROM {table} WHERE id = $1"
+        )))
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert!(
+            within_lease,
+            "long lease for {table} row {id} must be capped at 15 minutes"
+        );
+    }
+
+    let short_delivery =
+        delivery_with_claim_state(&mut tx, tenant, member, "pending", 0, "none").await;
+    let short_digest = digest_ready(&mut tx, tenant, member).await;
+    db::testing::become_runtime(&mut tx).await;
+    let short_claims: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM xtenant.notification_email_claim(interval '0')")
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+    assert_eq!(short_claims, 2);
+    db::testing::become_platform(&mut tx).await;
+    for (table, id) in [
+        ("notification_email_deliveries", short_delivery),
+        ("notification_email_digests", short_digest),
+    ] {
+        let at_least_minimum: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT claimed_until >= clock_timestamp() + interval '29 seconds' \
+             FROM {table} WHERE id = $1"
+        )))
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert!(
+            at_least_minimum,
+            "short lease for {table} row {id} must be at least 30 seconds"
+        );
+    }
+    cleanup(tx, &[(tenant, member)]).await;
 }
