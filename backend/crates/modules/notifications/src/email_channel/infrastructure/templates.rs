@@ -41,6 +41,25 @@ pub struct Rendered {
     pub headers: Vec<(String, String)>,
 }
 
+/// One notification included in a digest. The title is untrusted notification content.
+pub struct DigestItem<'a> {
+    /// The notification category.
+    pub kind: EmailKind,
+    /// The notification title, which may include customer supplied text.
+    pub title: &'a str,
+    /// The conversation opened by the email.
+    pub subject_id: Uuid,
+}
+
+/// Dashboard links and one signed unsubscribe token per digest kind.
+pub struct DigestLinks<'a> {
+    /// The configured dashboard origin or base path.
+    pub dashboard_base: &'a str,
+    /// Signed unsubscribe tokens for the kinds in this digest. The first token signs the headers.
+    /// Callers should provide at least one token; an empty list produces no unsubscribe headers.
+    pub tokens: &'a [(EmailKind, String)],
+}
+
 /// English copy for one notification kind.
 pub struct Catalog {
     /// Kind-specific subject prefix.
@@ -243,6 +262,114 @@ pub fn render_notification(content: &NotificationContent<'_>, links: &Links<'_>)
     }
 }
 
+/// Renders a grouped digest with at most fifty notification links.
+///
+/// `links.tokens` should contain a signed token for every kind present in `items`; this function
+/// tolerates an empty token list and omits unsubscribe headers and links in that case.
+pub fn render_digest(items: &[DigestItem<'_>], links: &DigestLinks<'_>) -> Rendered {
+    const MAX_LISTED_ITEMS: usize = 50;
+
+    let total = items.len();
+    let listed = total.min(MAX_LISTED_ITEMS);
+    let summary = if total == 1 {
+        format!("Daily summary: {total} notification needs your attention")
+    } else {
+        format!("Daily summary: {total} notifications need your attention")
+    };
+    let mut text = format!("{summary}\n\n");
+    let mut html = format!(
+        "<div style=\"font-family:Arial,sans-serif;color:#202124;line-height:1.5;max-width:640px;margin:0 auto;padding:24px\"><h1 style=\"font-size:22px;margin:0 0 20px\">{}</h1>",
+        escape_html(&summary)
+    );
+
+    if total == 0 {
+        const EMPTY_STATE: &str = "You're all caught up.";
+        text.push_str(EMPTY_STATE);
+        html.push_str(&format!("<p>{}</p>", escape_html(EMPTY_STATE)));
+    } else {
+        let mut remaining = listed;
+        for kind in EmailKind::ALL {
+            let group = items.iter().filter(|item| item.kind == kind);
+            let group_items = group.take(remaining).collect::<Vec<_>>();
+            if group_items.is_empty() {
+                continue;
+            }
+            remaining -= group_items.len();
+            let label = catalog(kind, "en").label;
+            text.push_str(label);
+            text.push('\n');
+            html.push_str(&format!(
+                "<h2 style=\"font-size:18px;margin:20px 0 8px\">{}</h2><ul style=\"margin:0;padding-left:24px\">",
+                escape_html(label)
+            ));
+
+            for item in group_items {
+                let title = clean_untrusted(item.title, TITLE_MAX_CHARS);
+                let open_url = open_link(links.dashboard_base, item.subject_id);
+                text.push_str(&format!("- {title}: {open_url}\n"));
+                html.push_str(&format!(
+                    "<li><bdi dir=\"auto\">{}</bdi>: <a href=\"{}\" style=\"color:#2457c5\">Open conversation</a></li>",
+                    escape_html(&title),
+                    escape_html(&open_url)
+                ));
+            }
+            html.push_str("</ul>");
+            text.push('\n');
+        }
+
+        if total > listed {
+            let more = total - listed;
+            let notifications_url = format!(
+                "{}/tenant/notifications",
+                normalized_base(links.dashboard_base)
+            );
+            text.push_str(&format!("and {more} more: {notifications_url}\n\n"));
+            html.push_str(&format!(
+                "<p><a href=\"{}\" style=\"color:#2457c5\">and {more} more</a></p>",
+                escape_html(&notifications_url)
+            ));
+        }
+    }
+
+    for kind in EmailKind::ALL {
+        if !items.iter().any(|item| item.kind == kind) {
+            continue;
+        }
+        if let Some((_, token)) = links
+            .tokens
+            .iter()
+            .find(|(token_kind, _)| *token_kind == kind)
+        {
+            let label = format!("Stop {} emails", catalog(kind, "en").label);
+            let unsubscribe_url = unsubscribe_page_link(links.dashboard_base, token);
+            text.push_str(&format!("{label}: {unsubscribe_url}\n"));
+            html.push_str(&format!(
+                "<p style=\"font-size:12px;color:#5f6368\"><a href=\"{}\" style=\"color:#5f6368\">{}</a></p>",
+                escape_html(&unsubscribe_url),
+                escape_html(&label)
+            ));
+        }
+    }
+    html.push_str("</div>");
+
+    let mut headers = Vec::new();
+    if let Some((_, first_token)) = links.tokens.first() {
+        let one_click = one_click_url(links.dashboard_base, first_token);
+        headers.push(("List-Unsubscribe".to_owned(), format!("<{one_click}>")));
+        headers.push((
+            "List-Unsubscribe-Post".to_owned(),
+            "List-Unsubscribe=One-Click".to_owned(),
+        ));
+    }
+
+    Rendered {
+        subject: summary,
+        text,
+        html,
+        headers,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -260,6 +387,14 @@ mod tests {
         Links {
             dashboard_base: base,
             unsubscribe_token: token,
+        }
+    }
+
+    fn digest_item(kind: EmailKind, title: &str, id: u128) -> DigestItem<'_> {
+        DigestItem {
+            kind,
+            title,
+            subject_id: Uuid::from_u128(id),
         }
     }
 
@@ -419,5 +554,226 @@ mod tests {
             catalog(EmailKind::EscalationNew, "en").heading
         );
         assert!(first.text.contains("private first body"));
+    }
+
+    #[test]
+    fn digest_groups_in_kind_order_and_adds_one_unsubscribe_link_per_present_kind() {
+        let items = [
+            digest_item(EmailKind::ToolApprovalRequired, "tool item", 1),
+            digest_item(EmailKind::EscalationNew, "first escalation", 2),
+            digest_item(EmailKind::EscalationNew, "second escalation", 3),
+        ];
+        let tokens = [
+            (EmailKind::ToolApprovalRequired, "token-tool".to_owned()),
+            (EmailKind::EscalationNew, "token-escalation".to_owned()),
+        ];
+        let rendered = render_digest(
+            &items,
+            &DigestLinks {
+                dashboard_base: "https://dashboard.example/",
+                tokens: &tokens,
+            },
+        );
+
+        assert_eq!(
+            rendered.subject,
+            "Daily summary: 3 notifications need your attention"
+        );
+        let escalation = rendered.text.find("New escalation").unwrap();
+        let tool = rendered.text.find("Tool approval required").unwrap();
+        assert!(escalation < tool);
+        assert!(rendered.text.contains("first escalation"));
+        assert!(rendered.text.contains("second escalation"));
+        assert!(rendered.text.contains("tool item"));
+        assert_eq!(
+            rendered.text.matches("Stop New escalation emails:").count(),
+            1
+        );
+        assert_eq!(
+            rendered
+                .text
+                .matches("Stop Tool approval required emails:")
+                .count(),
+            1
+        );
+        assert!(!rendered.text.contains("Stop Conversation assigned emails:"));
+        assert!(!rendered.text.contains("Stop AI response failed emails:"));
+        assert_eq!(
+            rendered
+                .html
+                .matches("Stop New escalation emails</a>")
+                .count(),
+            1
+        );
+        assert_eq!(
+            rendered
+                .html
+                .matches("Stop Tool approval required emails</a>")
+                .count(),
+            1
+        );
+        assert!(!rendered.html.contains("Stop Conversation assigned emails"));
+        assert!(!rendered.html.contains("Stop AI response failed emails"));
+        assert_eq!(
+            rendered.headers,
+            vec![
+                (
+                    "List-Unsubscribe".to_owned(),
+                    format!(
+                        "<{}>",
+                        one_click_url("https://dashboard.example/", "token-tool")
+                    )
+                ),
+                (
+                    "List-Unsubscribe-Post".to_owned(),
+                    "List-Unsubscribe=One-Click".to_owned()
+                )
+            ]
+        );
+    }
+
+    #[test]
+    fn digest_lists_at_most_fifty_items_and_reports_the_true_total() {
+        let titles = (0..53)
+            .map(|index| format!("notification {index}"))
+            .collect::<Vec<_>>();
+        let items = titles
+            .iter()
+            .enumerate()
+            .map(|(index, title)| digest_item(EmailKind::EscalationNew, title, index as u128))
+            .collect::<Vec<_>>();
+        let tokens = [(EmailKind::EscalationNew, "token".to_owned())];
+        let rendered = render_digest(
+            &items,
+            &DigestLinks {
+                dashboard_base: "https://dashboard.example",
+                tokens: &tokens,
+            },
+        );
+
+        assert_eq!(
+            rendered.subject,
+            "Daily summary: 53 notifications need your attention"
+        );
+        assert_eq!(rendered.text.matches("- notification ").count(), 50);
+        assert_eq!(rendered.html.matches("<li>").count(), 50);
+        assert!(rendered
+            .text
+            .contains("and 3 more: https://dashboard.example/tenant/notifications"));
+        assert!(rendered.html.contains("and 3 more</a>"));
+        assert!(rendered
+            .html
+            .contains("href=\"https://dashboard.example/tenant/notifications\""));
+        assert!(!rendered.text.contains("notification 50:"));
+    }
+
+    #[test]
+    fn digest_singular_subject_and_empty_state_are_well_formed() {
+        let items = [digest_item(EmailKind::ConversationAssigned, "one item", 1)];
+        let tokens = [(EmailKind::ConversationAssigned, "token".to_owned())];
+        let rendered = render_digest(
+            &items,
+            &DigestLinks {
+                dashboard_base: "https://dashboard.example",
+                tokens: &tokens,
+            },
+        );
+        assert_eq!(
+            rendered.subject,
+            "Daily summary: 1 notification needs your attention"
+        );
+
+        let empty = render_digest(
+            &[],
+            &DigestLinks {
+                dashboard_base: "https://dashboard.example",
+                tokens: &[],
+            },
+        );
+        assert_eq!(
+            empty.subject,
+            "Daily summary: 0 notifications need your attention"
+        );
+        assert!(empty.text.contains("You're all caught up."));
+        assert!(empty.html.contains("You&#39;re all caught up."));
+        assert!(empty.headers.is_empty());
+    }
+
+    #[test]
+    fn digest_cleans_and_escapes_hostile_titles_and_truncates_long_titles() {
+        let long_title = "x".repeat(10_000);
+        let items = [
+            digest_item(EmailKind::EscalationNew, "<script>alert(1)</script>", 1),
+            digest_item(
+                EmailKind::EscalationNew,
+                "first\r\nBcc: evil@example.test",
+                2,
+            ),
+            digest_item(EmailKind::EscalationNew, "left\u{202e}right", 3),
+            digest_item(EmailKind::EscalationNew, &long_title, 4),
+        ];
+        let tokens = [(EmailKind::EscalationNew, "token".to_owned())];
+        let rendered = render_digest(
+            &items,
+            &DigestLinks {
+                dashboard_base: "https://dashboard.example",
+                tokens: &tokens,
+            },
+        );
+        assert!(rendered
+            .html
+            .contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
+        assert!(!rendered.html.contains("<script>alert(1)</script>"));
+        assert!(rendered.text.contains("first Bcc: evil@example.test"));
+        assert!(!rendered.text.contains("first\r\nBcc:"));
+        assert!(rendered.text.contains("leftright"));
+        assert!(!rendered.html.contains('\u{202e}'));
+        let expected_long = format!("{}…", "x".repeat(TITLE_MAX_CHARS));
+        assert!(rendered.text.contains(&expected_long));
+        assert!(rendered.html.contains(&expected_long));
+    }
+
+    #[test]
+    fn digest_calls_do_not_share_titles_and_missing_tokens_do_not_panic() {
+        let first_items = [digest_item(
+            EmailKind::EscalationNew,
+            "private digest title",
+            1,
+        )];
+        let second_items = [digest_item(EmailKind::EscalationNew, "separate title", 2)];
+        let first_token = [(EmailKind::EscalationNew, "first-token".to_owned())];
+        let second_token = [(EmailKind::EscalationNew, "second-token".to_owned())];
+        let first = render_digest(
+            &first_items,
+            &DigestLinks {
+                dashboard_base: "https://dashboard.example",
+                tokens: &first_token,
+            },
+        );
+        let second = render_digest(
+            &second_items,
+            &DigestLinks {
+                dashboard_base: "https://dashboard.example",
+                tokens: &second_token,
+            },
+        );
+        assert!(first.text.contains("private digest title"));
+        assert!(first.html.contains("private digest title"));
+        assert!(first.text.contains("first-token"));
+        assert!(!second.text.contains("private digest title"));
+        assert!(!second.html.contains("private digest title"));
+        assert!(!second.text.contains("first-token"));
+        assert!(!second.html.contains("first-token"));
+
+        let no_tokens = render_digest(
+            &first_items,
+            &DigestLinks {
+                dashboard_base: "https://dashboard.example",
+                tokens: &[],
+            },
+        );
+        assert!(no_tokens.headers.is_empty());
+        assert!(!no_tokens.text.contains("Stop New escalation emails:"));
+        assert!(!no_tokens.html.contains("Stop New escalation emails"));
     }
 }
