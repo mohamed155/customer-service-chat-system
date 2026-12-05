@@ -252,6 +252,51 @@ async fn create_digest(
     id
 }
 
+async fn set_member_preference(
+    pool: &PgPool,
+    tenant: Uuid,
+    member: Uuid,
+    kind: &str,
+    enabled: bool,
+) {
+    let mut uow = db::UnitOfWork::begin_for_tenant(pool, tenant)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO notification_email_preferences (tenant_id, membership_id, kind, enabled, mode) \
+         VALUES ($1, $2, $3, $4, 'digest') \
+         ON CONFLICT (tenant_id, membership_id, kind) DO UPDATE SET enabled = EXCLUDED.enabled",
+    )
+    .bind(tenant)
+    .bind(member)
+    .bind(kind)
+    .bind(enabled)
+    .execute(uow.conn())
+    .await
+    .unwrap();
+    uow.commit().await.unwrap();
+}
+
+async fn set_tenant_default(pool: &PgPool, tenant: Uuid, member: Uuid, kind: &str, enabled: bool) {
+    let mut uow = db::UnitOfWork::begin_for_tenant(pool, tenant)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO notification_email_defaults \
+         (tenant_id, kind, enabled, mode, updated_by_membership_id) \
+         VALUES ($1, $2, $3, 'digest', $4) \
+         ON CONFLICT (tenant_id, kind) DO UPDATE SET enabled = EXCLUDED.enabled",
+    )
+    .bind(tenant)
+    .bind(kind)
+    .bind(enabled)
+    .bind(member)
+    .execute(uow.conn())
+    .await
+    .unwrap();
+    uow.commit().await.unwrap();
+}
+
 #[tokio::test]
 async fn due_digests_are_delayed_idempotent_and_roll_over_by_utc_day() {
     let _guard = TEST_LOCK.lock().await;
@@ -893,5 +938,348 @@ async fn wrong_tenant_and_unknown_claim_type_cannot_process_a_digest() {
         notifications::email_channel::infrastructure::worker::Outcome::NotClaimed
     );
     assert!(sender.messages.lock().await.is_empty());
+    cleanup(tenant, &members).await;
+}
+
+#[tokio::test]
+async fn due_digest_filters_member_preference_before_counting_items() {
+    let _guard = TEST_LOCK.lock().await;
+    let pool = pool().await;
+    let _db_lock = lock(&pool).await;
+    let (tenant, members) = seed(&pool).await;
+    let member = members[0].1;
+    let disabled = add_item(
+        &pool,
+        tenant,
+        member,
+        "Disabled escalation",
+        NotificationKind::EscalationNew,
+    )
+    .await;
+    let included = add_item(
+        &pool,
+        tenant,
+        member,
+        "Included assignment",
+        NotificationKind::ConversationAssigned,
+    )
+    .await;
+    set_member_preference(&pool, tenant, member, "escalation.new", false).await;
+    let now = Utc.with_ymd_and_hms(2026, 12, 5, 8, 0, 0).unwrap();
+    let digest = create_digest(&pool, tenant, member, now).await;
+    let mut uow = db::UnitOfWork::begin_for_tenant(&pool, tenant)
+        .await
+        .unwrap();
+    let count: i32 = sqlx::query_scalar(
+        "SELECT item_count FROM notification_email_digests WHERE tenant_id=$1 AND id=$2",
+    )
+    .bind(tenant)
+    .bind(digest)
+    .fetch_one(uow.conn())
+    .await
+    .unwrap();
+    assert_eq!(count, 1);
+    let (status, reason): (String, Option<String>) = sqlx::query_as(
+        "SELECT status, skip_reason FROM notification_email_deliveries \
+         WHERE tenant_id=$1 AND notification_id=$2",
+    )
+    .bind(tenant)
+    .bind(disabled)
+    .fetch_one(uow.conn())
+    .await
+    .unwrap();
+    assert_eq!(
+        (status.as_str(), reason.as_deref()),
+        ("skipped", Some("preference_off"))
+    );
+    let linked: Uuid = sqlx::query_scalar(
+        "SELECT digest_id FROM notification_email_deliveries \
+         WHERE tenant_id=$1 AND notification_id=$2",
+    )
+    .bind(tenant)
+    .bind(included)
+    .fetch_one(uow.conn())
+    .await
+    .unwrap();
+    assert_eq!(linked, digest);
+    uow.commit().await.unwrap();
+    cleanup(tenant, &members).await;
+}
+
+#[tokio::test]
+async fn digest_rechecks_preferences_changed_after_digest_creation() {
+    let _guard = TEST_LOCK.lock().await;
+    let pool = pool().await;
+    let _db_lock = lock(&pool).await;
+    let (tenant, members) = seed(&pool).await;
+    let member = members[0].1;
+    let disabled = add_item(
+        &pool,
+        tenant,
+        member,
+        "Do not include this title",
+        NotificationKind::EscalationNew,
+    )
+    .await;
+    let included = add_item(
+        &pool,
+        tenant,
+        member,
+        "Keep this title",
+        NotificationKind::ConversationAssigned,
+    )
+    .await;
+    let now = Utc::now();
+    let digest = create_digest(&pool, tenant, member, now).await;
+    set_member_preference(&pool, tenant, member, "escalation.new", false).await;
+    let _claims = notifications::email_channel::infrastructure::worker::claim_batch(&pool)
+        .await
+        .unwrap();
+    let sender = Sender::new(email::EmailDeliveryStatus::Sent);
+    assert_eq!(
+        notifications::email_channel::infrastructure::digest::process_digest(
+            &pool,
+            &sender,
+            &config(),
+            now,
+            tenant,
+            digest,
+        )
+        .await
+        .unwrap(),
+        notifications::email_channel::infrastructure::worker::Outcome::Sent
+    );
+    let messages = sender.messages.lock().await;
+    assert_eq!(messages.len(), 1);
+    assert!(!messages[0].body_text.contains("Do not include this title"));
+    assert!(messages[0].body_text.contains("Keep this title"));
+    drop(messages);
+    let mut uow = db::UnitOfWork::begin_for_tenant(&pool, tenant)
+        .await
+        .unwrap();
+    let disabled_result: (String, Option<String>) = sqlx::query_as(
+        "SELECT status, skip_reason FROM notification_email_deliveries \
+         WHERE tenant_id=$1 AND notification_id=$2",
+    )
+    .bind(tenant)
+    .bind(disabled)
+    .fetch_one(uow.conn())
+    .await
+    .unwrap();
+    assert_eq!(
+        (disabled_result.0.as_str(), disabled_result.1.as_deref()),
+        ("skipped", Some("preference_off"))
+    );
+    let included_status: String = sqlx::query_scalar(
+        "SELECT status FROM notification_email_deliveries WHERE tenant_id=$1 AND notification_id=$2",
+    )
+    .bind(tenant)
+    .bind(included)
+    .fetch_one(uow.conn())
+    .await
+    .unwrap();
+    assert_eq!(included_status, "sent");
+    uow.commit().await.unwrap();
+    cleanup(tenant, &members).await;
+}
+
+#[tokio::test]
+async fn digest_with_all_preferences_off_finishes_empty_without_sending() {
+    let _guard = TEST_LOCK.lock().await;
+    let pool = pool().await;
+    let _db_lock = lock(&pool).await;
+    let (tenant, members) = seed(&pool).await;
+    let member = members[0].1;
+    let first = add_item(
+        &pool,
+        tenant,
+        member,
+        "First disabled title",
+        NotificationKind::EscalationNew,
+    )
+    .await;
+    let second = add_item(
+        &pool,
+        tenant,
+        member,
+        "Second disabled title",
+        NotificationKind::ConversationAssigned,
+    )
+    .await;
+    let now = Utc::now();
+    let digest = create_digest(&pool, tenant, member, now).await;
+    set_member_preference(&pool, tenant, member, "escalation.new", false).await;
+    set_member_preference(&pool, tenant, member, "conversation.assigned", false).await;
+    let _claims = notifications::email_channel::infrastructure::worker::claim_batch(&pool)
+        .await
+        .unwrap();
+    let sender = Sender::new(email::EmailDeliveryStatus::Sent);
+    assert_eq!(
+        notifications::email_channel::infrastructure::digest::process_digest(
+            &pool,
+            &sender,
+            &config(),
+            now,
+            tenant,
+            digest,
+        )
+        .await
+        .unwrap(),
+        notifications::email_channel::infrastructure::worker::Outcome::Skipped(
+            notifications::email_channel::domain::decision::SkipReason::ItemResolved
+        )
+    );
+    assert!(sender.messages.lock().await.is_empty());
+    let mut uow = db::UnitOfWork::begin_for_tenant(&pool, tenant)
+        .await
+        .unwrap();
+    let (status, sent_at): (String, Option<chrono::DateTime<Utc>>) = sqlx::query_as(
+        "SELECT status, sent_at FROM notification_email_digests WHERE tenant_id=$1 AND id=$2",
+    )
+    .bind(tenant)
+    .bind(digest)
+    .fetch_one(uow.conn())
+    .await
+    .unwrap();
+    assert_eq!(status, "sent");
+    assert_eq!(sent_at, Some(now));
+    let skipped: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM notification_email_deliveries \
+         WHERE tenant_id=$1 AND notification_id = ANY($2) AND status='skipped' \
+           AND skip_reason='preference_off'",
+    )
+    .bind(tenant)
+    .bind(vec![first, second])
+    .fetch_one(uow.conn())
+    .await
+    .unwrap();
+    assert_eq!(skipped, 2);
+    uow.commit().await.unwrap();
+    cleanup(tenant, &members).await;
+}
+
+#[tokio::test]
+async fn digest_creation_respects_tenant_default_and_member_override() {
+    let _guard = TEST_LOCK.lock().await;
+    let pool = pool().await;
+    let _db_lock = lock(&pool).await;
+    let (tenant, members) = seed(&pool).await;
+    let member = members[0].1;
+    let tenant_off = add_item(
+        &pool,
+        tenant,
+        member,
+        "Tenant disabled",
+        NotificationKind::EscalationNew,
+    )
+    .await;
+    let member_override = add_item(
+        &pool,
+        tenant,
+        member,
+        "Member override enabled",
+        NotificationKind::ConversationAssigned,
+    )
+    .await;
+    set_tenant_default(&pool, tenant, member, "escalation.new", false).await;
+    set_tenant_default(&pool, tenant, member, "conversation.assigned", false).await;
+    set_member_preference(&pool, tenant, member, "conversation.assigned", true).await;
+    let now = Utc.with_ymd_and_hms(2026, 12, 5, 8, 0, 0).unwrap();
+    let digest = create_digest(&pool, tenant, member, now).await;
+    let mut uow = db::UnitOfWork::begin_for_tenant(&pool, tenant)
+        .await
+        .unwrap();
+    let (status, reason): (String, Option<String>) = sqlx::query_as(
+        "SELECT status, skip_reason FROM notification_email_deliveries \
+         WHERE tenant_id=$1 AND notification_id=$2",
+    )
+    .bind(tenant)
+    .bind(tenant_off)
+    .fetch_one(uow.conn())
+    .await
+    .unwrap();
+    assert_eq!(
+        (status.as_str(), reason.as_deref()),
+        ("skipped", Some("preference_off"))
+    );
+    let linked: Uuid = sqlx::query_scalar(
+        "SELECT digest_id FROM notification_email_deliveries \
+         WHERE tenant_id=$1 AND notification_id=$2",
+    )
+    .bind(tenant)
+    .bind(member_override)
+    .fetch_one(uow.conn())
+    .await
+    .unwrap();
+    assert_eq!(linked, digest);
+    let count: i32 = sqlx::query_scalar(
+        "SELECT item_count FROM notification_email_digests WHERE tenant_id=$1 AND id=$2",
+    )
+    .bind(tenant)
+    .bind(digest)
+    .fetch_one(uow.conn())
+    .await
+    .unwrap();
+    assert_eq!(count, 1);
+    uow.commit().await.unwrap();
+    cleanup(tenant, &members).await;
+}
+
+#[tokio::test]
+async fn unsubscribe_style_preference_update_is_rechecked_before_digest_send() {
+    let _guard = TEST_LOCK.lock().await;
+    let pool = pool().await;
+    let _db_lock = lock(&pool).await;
+    let (tenant, members) = seed(&pool).await;
+    let member = members[0].1;
+    let item = add_item(
+        &pool,
+        tenant,
+        member,
+        "Unsubscribed title",
+        NotificationKind::EscalationNew,
+    )
+    .await;
+    let now = Utc::now();
+    let digest = create_digest(&pool, tenant, member, now).await;
+    // The unsubscribe handler persists its choice directly; simulate that write after queueing.
+    set_member_preference(&pool, tenant, member, "escalation.new", false).await;
+    let _claims = notifications::email_channel::infrastructure::worker::claim_batch(&pool)
+        .await
+        .unwrap();
+    let sender = Sender::new(email::EmailDeliveryStatus::Sent);
+    assert_eq!(
+        notifications::email_channel::infrastructure::digest::process_digest(
+            &pool,
+            &sender,
+            &config(),
+            now,
+            tenant,
+            digest,
+        )
+        .await
+        .unwrap(),
+        notifications::email_channel::infrastructure::worker::Outcome::Skipped(
+            notifications::email_channel::domain::decision::SkipReason::ItemResolved
+        )
+    );
+    assert!(sender.messages.lock().await.is_empty());
+    let mut uow = db::UnitOfWork::begin_for_tenant(&pool, tenant)
+        .await
+        .unwrap();
+    let (status, reason): (String, Option<String>) = sqlx::query_as(
+        "SELECT status, skip_reason FROM notification_email_deliveries \
+         WHERE tenant_id=$1 AND notification_id=$2",
+    )
+    .bind(tenant)
+    .bind(item)
+    .fetch_one(uow.conn())
+    .await
+    .unwrap();
+    assert_eq!(
+        (status.as_str(), reason.as_deref()),
+        ("skipped", Some("preference_off"))
+    );
+    uow.commit().await.unwrap();
     cleanup(tenant, &members).await;
 }

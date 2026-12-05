@@ -7,12 +7,15 @@ use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
 use crate::email_channel::{
+    application::preferences::PreferenceStore,
     domain::{
         decision, digest as digest_domain,
         kind::EmailKind,
+        preference,
         retry::{self, MAX_ATTEMPTS},
     },
     infrastructure::{
+        preferences::PgPreferenceStore,
         templates::{self, DigestItem, DigestLinks},
         unsubscribe_token,
         worker::{DeliveryConfig, Outcome},
@@ -71,6 +74,60 @@ pub async fn create_due_digests(
             .bind(membership_id)
             .execute(uow.conn())
             .await?;
+
+            let (member_choices, tenant_choices) = {
+                let mut store = PgPreferenceStore::new(uow.conn());
+                let member_choices = store
+                    .member_choices(tenant_id, membership_id)
+                    .await
+                    .map_err(|error| sqlx::Error::Protocol(error.to_string()))?;
+                let tenant_choices = store
+                    .tenant_choices(tenant_id)
+                    .await
+                    .map_err(|error| sqlx::Error::Protocol(error.to_string()))?;
+                (member_choices, tenant_choices)
+            };
+            let pending = sqlx::query_as::<_, (Uuid, String)>(
+                "SELECT d.id, d.kind FROM notification_email_deliveries d \
+                 JOIN notifications n ON n.id = d.notification_id AND n.tenant_id = d.tenant_id \
+                 WHERE d.tenant_id = $1 AND d.membership_id = $2 \
+                   AND d.status = 'digest_pending' AND d.digest_id IS NULL AND n.state <> 'resolved'",
+            )
+            .bind(tenant_id)
+            .bind(membership_id)
+            .fetch_all(uow.conn())
+            .await?;
+            for (delivery_id, kind_str) in pending {
+                let kind = EmailKind::parse(&kind_str).ok_or_else(|| {
+                    sqlx::Error::Protocol("unsupported notification email kind".to_owned())
+                })?;
+                let enabled = preference::resolve(
+                    kind,
+                    member_choices
+                        .iter()
+                        .find(|(candidate, _)| *candidate == kind)
+                        .map(|(_, choice)| *choice),
+                    tenant_choices
+                        .iter()
+                        .find(|(candidate, _)| *candidate == kind)
+                        .map(|(_, choice)| *choice),
+                )
+                .0
+                .enabled;
+                if !enabled {
+                    sqlx::query(
+                        "UPDATE notification_email_deliveries \
+                         SET status = 'skipped', skip_reason = 'preference_off', claimed_until = NULL \
+                         WHERE id = $1 AND tenant_id = $2 AND membership_id = $3 \
+                           AND status = 'digest_pending' AND digest_id IS NULL",
+                    )
+                    .bind(delivery_id)
+                    .bind(tenant_id)
+                    .bind(membership_id)
+                    .execute(uow.conn())
+                    .await?;
+                }
+            }
 
             let item_count: i32 = sqlx::query_scalar(
                 "SELECT count(*)::int FROM notification_email_deliveries d \
@@ -195,6 +252,18 @@ pub async fn process_digest(
         .bind(digest_id)
         .fetch_all(uow.conn())
         .await?;
+        let (member_choices, tenant_choices) = {
+            let mut store = PgPreferenceStore::new(uow.conn());
+            let member_choices = store
+                .member_choices(tenant_id, membership_id)
+                .await
+                .map_err(|error| sqlx::Error::Protocol(error.to_string()))?;
+            let tenant_choices = store
+                .tenant_choices(tenant_id)
+                .await
+                .map_err(|error| sqlx::Error::Protocol(error.to_string()))?;
+            (member_choices, tenant_choices)
+        };
         let mut items = Vec::new();
         for row in rows {
             let delivery_id: Uuid = row.try_get("id")?;
@@ -215,6 +284,31 @@ pub async fn process_digest(
             let kind = EmailKind::parse(&kind_str).ok_or_else(|| {
                 sqlx::Error::Protocol("unsupported notification email kind".to_owned())
             })?;
+            let enabled = preference::resolve(
+                kind,
+                member_choices
+                    .iter()
+                    .find(|(candidate, _)| *candidate == kind)
+                    .map(|(_, choice)| *choice),
+                tenant_choices
+                    .iter()
+                    .find(|(candidate, _)| *candidate == kind)
+                    .map(|(_, choice)| *choice),
+            )
+            .0
+            .enabled;
+            if !enabled {
+                sqlx::query(
+                    "UPDATE notification_email_deliveries SET status = 'skipped', \
+                     skip_reason = 'preference_off', claimed_until = NULL \
+                     WHERE id = $1 AND tenant_id = $2 AND status = 'digest_pending'",
+                )
+                .bind(delivery_id)
+                .bind(tenant_id)
+                .execute(uow.conn())
+                .await?;
+                continue;
+            }
             items.push(OwnedDigestItem {
                 kind,
                 title: row.try_get("title")?,
