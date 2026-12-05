@@ -660,7 +660,6 @@ async fn claimed_delivery_sends_once_with_unsubscribe_links_and_preserves_in_app
     assert_eq!(status, "sent");
     assert!(sent_at.is_some());
     assert_eq!(attempts, 1);
-
     let mut uow = db::UnitOfWork::begin_for_tenant(&pool, fixture.tenant_id)
         .await
         .unwrap();
@@ -950,6 +949,16 @@ async fn worker_retries_temporary_failures_and_fails_after_the_attempt_limit() {
             > now
     );
     assert_eq!(attempts, 1);
+    let temporary_suppressions: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM notification_email_suppressions \
+         WHERE tenant_id = $1 AND membership_id = $2 AND lifted_at IS NULL",
+    )
+    .bind(retry_fixture.tenant_id)
+    .bind(retry_fixture.membership_id)
+    .fetch_one(&db::testing::seed_pool())
+    .await
+    .unwrap();
+    assert_eq!(temporary_suppressions, 0);
     cleanup(retry_fixture.tenant_id, &retry_fixture.members).await;
 
     let terminal = one_delivery_fixture(&pool, "terminal-failure").await;
@@ -989,7 +998,241 @@ async fn worker_retries_temporary_failures_and_fails_after_the_attempt_limit() {
             .0,
         "failed"
     );
+
+    let mut uow = db::UnitOfWork::begin_for_tenant(&pool, rejected.tenant_id)
+        .await
+        .unwrap();
+    let suppression_count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM notification_email_suppressions \
+         WHERE tenant_id=$1 AND membership_id=$2 AND address=$3::citext AND lifted_at IS NULL",
+    )
+    .bind(rejected.tenant_id)
+    .bind(rejected.membership_id)
+    .bind(&rejected.address)
+    .fetch_one(uow.conn())
+    .await
+    .unwrap();
+    assert_eq!(suppression_count, 1);
+    let audit = sqlx::query(
+        "SELECT actor_user_id, resource_type, details FROM audit_logs \
+         WHERE tenant_id=$1 AND action='notification_email.suppressed' \
+         ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(rejected.tenant_id)
+    .fetch_one(uow.conn())
+    .await
+    .unwrap();
+    assert_eq!(audit.get::<Option<Uuid>, _>("actor_user_id"), None);
+    assert_eq!(
+        audit.get::<String, _>("resource_type"),
+        "notification_email_suppression"
+    );
+    let details: serde_json::Value = audit.get("details");
+    assert_eq!(details, serde_json::json!({"kind": "escalation.new"}));
+    assert!(!details.to_string().contains(&rejected.address));
+    drop(uow);
+
+    let (_, next_delivery) = create_delivery(
+        &pool,
+        rejected.tenant_id,
+        rejected.membership_id,
+        &format!("after-rejection-{}", Uuid::new_v4()),
+        NotificationKind::ConversationAssigned,
+        "After rejection",
+        "After rejection",
+    )
+    .await;
+    let claim = claim_delivery(&pool, next_delivery).await;
+    let skipped_sender = CapturingSender::with_status(email::EmailDeliveryStatus::Sent);
+    assert_eq!(
+        process_claimed(&pool, &skipped_sender, &cfg, chrono::Utc::now(), &claim).await,
+        notifications::email_channel::infrastructure::worker::Outcome::Skipped(
+            notifications::email_channel::domain::decision::SkipReason::AddressSuppressed
+        )
+    );
+    assert!(skipped_sender.messages().await.is_empty());
     cleanup(rejected.tenant_id, &rejected.members).await;
+}
+
+#[derive(Clone)]
+struct BarrierRejectSender {
+    barrier: std::sync::Arc<tokio::sync::Barrier>,
+}
+
+#[async_trait::async_trait]
+impl email::EmailSender for BarrierRejectSender {
+    fn is_configured(&self) -> bool {
+        true
+    }
+
+    async fn send(&self, _message: email::EmailMessage) -> email::EmailDeliveryStatus {
+        self.barrier.wait().await;
+        email::EmailDeliveryStatus::Rejected("private provider detail".to_owned())
+    }
+}
+
+#[tokio::test]
+async fn simultaneous_rejections_insert_one_suppression_and_one_address_free_audit() {
+    let _guard = EMAIL_TEST_LOCK.lock().await;
+    let pool = pool().await;
+    let _db_guard = database_test_lock(&pool).await;
+    let fixture = one_delivery_fixture(&pool, "simultaneous-rejections").await;
+    let (_, second_delivery) = create_delivery(
+        &pool,
+        fixture.tenant_id,
+        fixture.membership_id,
+        &format!("simultaneous-rejection-{}", Uuid::new_v4()),
+        NotificationKind::ConversationAssigned,
+        "Second rejection",
+        "Second rejection",
+    )
+    .await;
+    let claims = notifications::email_channel::infrastructure::worker::claim_batch(&pool)
+        .await
+        .unwrap();
+    let first_claim = claims
+        .iter()
+        .find(|claim| claim.id == fixture.delivery_id)
+        .unwrap();
+    let second_claim = claims
+        .iter()
+        .find(|claim| claim.id == second_delivery)
+        .unwrap();
+    let sender = BarrierRejectSender {
+        barrier: std::sync::Arc::new(tokio::sync::Barrier::new(2)),
+    };
+    let cfg = delivery_config();
+    let first = process_claimed(&pool, &sender, &cfg, chrono::Utc::now(), first_claim);
+    let second = process_claimed(&pool, &sender, &cfg, chrono::Utc::now(), second_claim);
+    let (first, second) = tokio::join!(first, second);
+    assert_eq!(
+        first,
+        notifications::email_channel::infrastructure::worker::Outcome::Failed
+    );
+    assert_eq!(
+        second,
+        notifications::email_channel::infrastructure::worker::Outcome::Failed
+    );
+    let mut uow = db::UnitOfWork::begin_for_tenant(&pool, fixture.tenant_id)
+        .await
+        .unwrap();
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM notification_email_suppressions WHERE tenant_id=$1 AND membership_id=$2 AND address=$3::citext AND lifted_at IS NULL")
+        .bind(fixture.tenant_id).bind(fixture.membership_id).bind(&fixture.address).fetch_one(uow.conn()).await.unwrap();
+    let audits: i64 = sqlx::query_scalar("SELECT count(*) FROM audit_logs WHERE tenant_id=$1 AND action='notification_email.suppressed' AND resource_type='notification_email_suppression'")
+        .bind(fixture.tenant_id).fetch_one(uow.conn()).await.unwrap();
+    assert_eq!(count, 1);
+    assert_eq!(audits, 1);
+    drop(uow);
+
+    let seed = db::testing::seed_pool();
+    let other_user: Uuid = sqlx::query_scalar(
+        "INSERT INTO users (email, display_name) VALUES ($1, 'Other Suppression Test') RETURNING id",
+    )
+    .bind(format!("other-suppression-{}@example.test", Uuid::new_v4()))
+    .fetch_one(&seed)
+    .await
+    .unwrap();
+    let other_membership: Uuid = sqlx::query_scalar(
+        "INSERT INTO tenant_memberships (tenant_id,user_id,role) VALUES ($1,$2,'agent') RETURNING id",
+    )
+    .bind(fixture.tenant_id)
+    .bind(other_user)
+    .fetch_one(&seed)
+    .await
+    .unwrap();
+    let (_, other_delivery) = create_delivery(
+        &pool,
+        fixture.tenant_id,
+        other_membership,
+        &format!("other-member-{}", Uuid::new_v4()),
+        NotificationKind::EscalationNew,
+        "Other member",
+        "Other member",
+    )
+    .await;
+    let other_claim = claim_delivery(&pool, other_delivery).await;
+    let other_sender = CapturingSender::with_status(email::EmailDeliveryStatus::Sent);
+    assert_eq!(
+        process_claimed(
+            &pool,
+            &other_sender,
+            &delivery_config(),
+            chrono::Utc::now(),
+            &other_claim
+        )
+        .await,
+        notifications::email_channel::infrastructure::worker::Outcome::Sent
+    );
+
+    let tenant_b: Uuid = sqlx::query_scalar(
+        "INSERT INTO tenants (name, slug) VALUES ('Other suppression tenant', $1) RETURNING id",
+    )
+    .bind(format!(
+        "other-suppression-tenant-{}",
+        Uuid::new_v4().simple()
+    ))
+    .fetch_one(&seed)
+    .await
+    .unwrap();
+    let tenant_b_membership: Uuid = sqlx::query_scalar(
+        "INSERT INTO tenant_memberships (tenant_id,user_id,role) VALUES ($1,$2,'agent') RETURNING id",
+    )
+    .bind(tenant_b)
+    .bind(fixture.user_id)
+    .fetch_one(&seed)
+    .await
+    .unwrap();
+    let (_, tenant_b_delivery) = create_delivery(
+        &pool,
+        tenant_b,
+        tenant_b_membership,
+        &format!("other-tenant-{}", Uuid::new_v4()),
+        NotificationKind::EscalationNew,
+        "Same address in another tenant",
+        "Same address in another tenant",
+    )
+    .await;
+    let tenant_b_claim = claim_delivery(&pool, tenant_b_delivery).await;
+    let tenant_b_sender = CapturingSender::with_status(email::EmailDeliveryStatus::Sent);
+    assert_eq!(
+        process_claimed(
+            &pool,
+            &tenant_b_sender,
+            &delivery_config(),
+            chrono::Utc::now(),
+            &tenant_b_claim
+        )
+        .await,
+        notifications::email_channel::infrastructure::worker::Outcome::Sent
+    );
+    assert_eq!(tenant_b_sender.messages().await[0].to, fixture.address);
+
+    sqlx::query("DELETE FROM notification_email_deliveries WHERE tenant_id=$1")
+        .bind(tenant_b)
+        .execute(&seed)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM notifications WHERE tenant_id=$1")
+        .bind(tenant_b)
+        .execute(&seed)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM tenant_memberships WHERE tenant_id=$1")
+        .bind(tenant_b)
+        .execute(&seed)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM tenants WHERE id=$1")
+        .bind(tenant_b)
+        .execute(&seed)
+        .await
+        .unwrap();
+    cleanup(fixture.tenant_id, &fixture.members).await;
+    sqlx::query("DELETE FROM users WHERE id=$1")
+        .bind(other_user)
+        .execute(&seed)
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
@@ -1326,7 +1569,7 @@ async fn hourly_cap_is_independent_per_member_and_tenant() {
 }
 
 #[tokio::test]
-async fn failed_and_rejected_sends_release_the_reserved_cap_slot() {
+async fn temporary_failures_release_the_cap_but_rejections_suppress_the_address() {
     let _guard = EMAIL_TEST_LOCK.lock().await;
     let pool = pool().await;
     let _db_guard = database_test_lock(&pool).await;
@@ -1439,9 +1682,11 @@ async fn failed_and_rejected_sends_release_the_reserved_cap_slot() {
             after_rejected_claim,
         )
         .await,
-        notifications::email_channel::infrastructure::worker::Outcome::Sent
+        notifications::email_channel::infrastructure::worker::Outcome::Skipped(
+            notifications::email_channel::domain::decision::SkipReason::AddressSuppressed
+        )
     );
-    assert_eq!(sent_sender.messages().await.len(), 2);
+    assert_eq!(sent_sender.messages().await.len(), 1);
     cleanup(permanent.tenant_id, &permanent.members).await;
 }
 

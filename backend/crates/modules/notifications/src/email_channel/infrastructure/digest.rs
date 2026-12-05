@@ -275,7 +275,7 @@ pub async fn process_digest(
     );
     let result = sender
         .send(email::EmailMessage {
-            to: address,
+            to: address.clone(),
             extra_headers: rendered.headers,
             subject: rendered.subject,
             body_text: rendered.text,
@@ -328,6 +328,32 @@ pub async fn process_digest(
             } else {
                 sqlx::query("UPDATE notification_email_deliveries SET status = 'failed', claimed_until = NULL WHERE tenant_id = $1 AND digest_id = $2 AND status = 'digest_pending'")
                     .bind(tenant_id).bind(digest_id).execute(uow.conn()).await?;
+                let suppression_id = sqlx::query_scalar::<_, Uuid>(
+                    "INSERT INTO notification_email_suppressions \
+                     (tenant_id, membership_id, address, reason) \
+                     VALUES ($1, $2, $3, 'permanent_failure') \
+                     ON CONFLICT (tenant_id, membership_id, address) WHERE lifted_at IS NULL \
+                     DO NOTHING RETURNING id",
+                )
+                .bind(tenant_id)
+                .bind(membership_id)
+                .bind(&address)
+                .fetch_optional(uow.conn())
+                .await?;
+                if let Some(suppression_id) = suppression_id {
+                    let resource_id = suppression_id.to_string();
+                    let details = serde_json::json!({ "kind": "digest" });
+                    audit_log::record_in_tx(
+                        uow.conn(),
+                        "notification_email.suppressed",
+                        None,
+                        Some(tenant_id),
+                        "notification_email_suppression",
+                        Some(&resource_id),
+                        &details,
+                    )
+                    .await?;
+                }
                 Outcome::Failed
             }
         }

@@ -9221,6 +9221,68 @@
         ]
       }
     },
+    "/notification-preferences/email/reenable": {
+      "post": {
+        "operationId": "reenable_notification_email",
+        "responses": {
+          "204": {
+            "description": "Email re-enabled."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                },
+                "x-deprecated": true
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Unauthenticated."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                },
+                "x-deprecated": true
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "The principal has no active membership."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                },
+                "x-deprecated": true
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Internal server error."
+          }
+        },
+        "summary": "Re-enables email by lifting the authenticated member's own open address suppressions.",
+        "tags": [
+          "notifications"
+        ]
+      }
+    },
     "/platform/access-session": {
       "get": {
         "description": "Returns the current sign-in's open access session. Requires permission: platform.tenants.switch",

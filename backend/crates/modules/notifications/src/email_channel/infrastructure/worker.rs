@@ -301,7 +301,7 @@ pub async fn process_delivery(
     );
     let result = sender
         .send(email::EmailMessage {
-            to: address,
+            to: address.clone(),
             extra_headers: rendered.headers,
             subject: rendered.subject,
             body_text: rendered.text,
@@ -377,10 +377,37 @@ pub async fn process_delivery(
             .bind(tenant_id)
             .execute(uow.conn())
             .await?;
-            uow.commit().await?;
             if updated.rows_affected() > 0 {
+                let suppression_id = sqlx::query_scalar::<_, Uuid>(
+                    "INSERT INTO notification_email_suppressions \
+                     (tenant_id, membership_id, address, reason) \
+                     VALUES ($1, $2, $3, 'permanent_failure') \
+                     ON CONFLICT (tenant_id, membership_id, address) WHERE lifted_at IS NULL \
+                     DO NOTHING RETURNING id",
+                )
+                .bind(tenant_id)
+                .bind(membership_id)
+                .bind(&address)
+                .fetch_optional(uow.conn())
+                .await?;
+                if let Some(suppression_id) = suppression_id {
+                    let resource_id = suppression_id.to_string();
+                    let details = serde_json::json!({ "kind": kind.as_str() });
+                    audit_log::record_in_tx(
+                        uow.conn(),
+                        "notification_email.suppressed",
+                        None,
+                        Some(tenant_id),
+                        "notification_email_suppression",
+                        Some(&resource_id),
+                        &details,
+                    )
+                    .await?;
+                }
+                uow.commit().await?;
                 Outcome::Failed
             } else {
+                uow.commit().await?;
                 Outcome::NotClaimed
             }
         }

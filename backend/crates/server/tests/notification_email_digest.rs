@@ -518,6 +518,15 @@ async fn send_failure_retries_then_terminally_fails_and_rejection_fails() {
     assert_eq!(attempts, 1);
     assert!(available_at >= now + chrono::Duration::seconds(24));
     assert!(available_at <= now + chrono::Duration::seconds(36));
+    let retry_suppressions: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM notification_email_suppressions WHERE tenant_id=$1 AND membership_id=$2",
+    )
+    .bind(tenant)
+    .bind(member)
+    .fetch_one(&db::testing::seed_pool())
+    .await
+    .unwrap();
+    assert_eq!(retry_suppressions, 0);
     sqlx::query("UPDATE notification_email_digests SET status='sending', claimed_until=now()+interval '1 minute', attempts=5 WHERE tenant_id=$1 AND id=$2").bind(tenant).bind(digest).execute(uow.conn()).await.unwrap();
     uow.commit().await.unwrap();
     let terminal = notifications::email_channel::infrastructure::digest::process_digest(
@@ -585,6 +594,27 @@ async fn rejected_email_fails_digest_and_member_or_suppressed_address_skips_with
         notifications::email_channel::infrastructure::worker::Outcome::Failed
     );
     assert_eq!(rejected.messages.lock().await.len(), 1);
+    let mut uow = db::UnitOfWork::begin_for_tenant(&pool, tenant)
+        .await
+        .unwrap();
+    let suppression_count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM notification_email_suppressions WHERE tenant_id=$1 AND membership_id=$2 AND lifted_at IS NULL",
+    )
+    .bind(tenant)
+    .bind(member)
+    .fetch_one(uow.conn())
+    .await
+    .unwrap();
+    let details: serde_json::Value = sqlx::query_scalar(
+        "SELECT details FROM audit_logs WHERE tenant_id=$1 AND action='notification_email.suppressed' ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(tenant)
+    .fetch_one(uow.conn())
+    .await
+    .unwrap();
+    assert_eq!(suppression_count, 1);
+    assert_eq!(details, serde_json::json!({"kind": "digest"}));
+    drop(uow);
 
     let (inactive_tenant, inactive_members) = seed(&pool).await;
     let inactive_member = inactive_members[0].1;
@@ -674,6 +704,24 @@ async fn rejected_email_fails_digest_and_member_or_suppressed_address_skips_with
         )
     );
     assert!(suppressed_sender.messages.lock().await.is_empty());
+    let mut uow = db::UnitOfWork::begin_for_tenant(&pool, suppressed_tenant)
+        .await
+        .unwrap();
+    let (digest_status, delivery_status, skip_reason): (String, String, Option<String>) =
+        sqlx::query_as(
+            "SELECT g.status, d.status, d.skip_reason FROM notification_email_digests g \
+             JOIN notification_email_deliveries d ON d.tenant_id=g.tenant_id AND d.digest_id=g.id \
+             WHERE g.tenant_id=$1 AND g.id=$2",
+        )
+        .bind(suppressed_tenant)
+        .bind(suppressed_digest)
+        .fetch_one(uow.conn())
+        .await
+        .unwrap();
+    assert_eq!(digest_status, "failed");
+    assert_eq!(delivery_status, "skipped");
+    assert_eq!(skip_reason.as_deref(), Some("address_suppressed"));
+    drop(uow);
     cleanup(tenant, &members).await;
     cleanup(inactive_tenant, &inactive_members).await;
     cleanup(suppressed_tenant, &suppressed_members).await;
