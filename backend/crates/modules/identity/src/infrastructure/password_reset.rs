@@ -329,6 +329,7 @@ async fn prepare_delivery(
         .map_err(DeliveryError::DashboardUrl)?;
     issue(conn, user, request, &domain::sha256(&token)).await?;
     Ok(Some(EmailMessage {
+        extra_headers: Vec::new(),
         to,
         subject: "Reset your password".into(),
         body_text: format!(

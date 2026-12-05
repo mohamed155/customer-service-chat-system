@@ -25,6 +25,7 @@ use serde::Serialize;
 #[derive(Debug, Clone)]
 pub struct EmailMessage {
     pub to: String,
+    pub extra_headers: Vec<(String, String)>,
     pub subject: String,
     pub body_text: String,
     pub body_html: Option<String>,
@@ -58,6 +59,7 @@ pub enum EmailDeliveryStatus {
     Queued,
     Sent,
     Failed(String),
+    Rejected(String),
 }
 
 impl Serialize for EmailDeliveryStatus {
@@ -73,14 +75,14 @@ impl EmailDeliveryStatus {
             Self::Unconfigured => "unconfigured",
             Self::Queued => "queued",
             Self::Sent => "sent",
-            Self::Failed(_) => "failed",
+            Self::Failed(_) | Self::Rejected(_) => "failed",
         }
     }
 
     /// The error message carried by `Failed(String)`, if any.
     pub fn error_message(&self) -> Option<&str> {
         match self {
-            Self::Failed(msg) => Some(msg.as_str()),
+            Self::Failed(msg) | Self::Rejected(msg) => Some(msg.as_str()),
             _ => None,
         }
     }
@@ -95,4 +97,16 @@ pub trait EmailSender: Send + Sync {
 
     /// Deliver an email message, returning the delivery outcome.
     async fn send(&self, msg: EmailMessage) -> EmailDeliveryStatus;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::EmailDeliveryStatus;
+
+    #[test]
+    fn permanent_rejection_has_the_existing_failed_wire_status() {
+        let status = EmailDeliveryStatus::Rejected("permanent".into());
+        assert_eq!(status.as_str(), "failed");
+        assert_eq!(status.error_message(), Some("permanent"));
+    }
 }

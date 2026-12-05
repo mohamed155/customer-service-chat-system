@@ -328,6 +328,32 @@ async fn profiles_carry_names_for_this_tenants_members_only() {
 }
 
 #[tokio::test]
+async fn contact_addresses_only_returns_requested_live_users() {
+    let Some((pool, w)) = world().await else {
+        return;
+    };
+    let live = w.owner_a.user_id;
+    let deleted = w.agent_a.user_id;
+    let expected = identity::directory::profiles(&pool, &[live]).await.unwrap()[&live]
+        .email
+        .clone();
+    sqlx::query("UPDATE users SET deleted_at = now() WHERE id = $1")
+        .bind(deleted)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let addresses = identity::directory::contact_addresses(&pool, &[live, deleted, Uuid::new_v4()])
+        .await
+        .unwrap();
+    assert_eq!(addresses.len(), 1);
+    assert_eq!(addresses[&live], expected);
+    assert!(identity::directory::contact_addresses(&pool, &[])
+        .await
+        .unwrap()
+        .is_empty());
+}
+
+#[tokio::test]
 async fn the_identity_directory_answers_only_for_the_ids_it_is_given() {
     let Some((pool, w)) = world().await else {
         return;

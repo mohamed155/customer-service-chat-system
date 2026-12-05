@@ -239,6 +239,7 @@ pub async fn process_notification_once(
         .map_err(NotificationError::DashboardUrl)?;
     let locked_until_text = locked_until.format("%Y-%m-%d %H:%M:%S");
     let message = EmailMessage {
+        extra_headers: Vec::new(),
         to: recipient,
         subject: "Your account was temporarily locked".into(),
         body_text: format!(

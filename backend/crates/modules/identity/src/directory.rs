@@ -80,6 +80,23 @@ pub async fn display_names<'e>(
         .collect())
 }
 
+/// Email addresses of the requested live accounts; deleted and unknown IDs are omitted.
+pub async fn contact_addresses<'e>(
+    executor: impl PgExecutor<'e>,
+    user_ids: &[Uuid],
+) -> sqlx::Result<HashMap<Uuid, String>> {
+    if user_ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let rows = sqlx::query_as::<_, (Uuid, String)>(
+        "SELECT id, email FROM users WHERE id = ANY($1) AND deleted_at IS NULL",
+    )
+    .bind(user_ids)
+    .fetch_all(executor)
+    .await?;
+    Ok(rows.into_iter().collect())
+}
+
 /// Which of `candidates` have a display name or an email that matches the `ILIKE` `pattern` (the
 /// caller adds the `%`). `candidates` is how a caller keeps a search inside one tenant: it passes
 /// that tenant's member user IDs, so a search never reads the rest of the user table.
