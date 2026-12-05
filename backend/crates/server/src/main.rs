@@ -286,9 +286,41 @@ fn spawn_workers(
     let login_lockout_notification_worker =
         tokio::spawn(identity::login_lockout::run_notification_worker(
             state.db.clone(),
-            email_sender,
+            email_sender.clone(),
             state.config.public_dashboard_url.clone(),
         ));
+    let (unsubscribe_keys, ephemeral_keys) =
+        notifications::email_channel::infrastructure::unsubscribe_token::configured_or_ephemeral(
+            &state.config.email.unsubscribe_keys,
+        )
+        .expect("email unsubscribe keys must be valid");
+    if ephemeral_keys {
+        tracing::warn!(
+            "email unsubscribe links use a process-local key and will stop working after a restart"
+        );
+    }
+    let email_delivery_config = Arc::new(
+        notifications::email_channel::infrastructure::worker::DeliveryConfig {
+            hourly_cap: state.config.email.hourly_cap,
+            dashboard_base: state.config.public_dashboard_url.clone(),
+            unsubscribe_keys,
+            unsubscribe_ttl_days: state.config.email.unsubscribe_ttl_days,
+        },
+    );
+    let notification_email_sender: Arc<dyn email::EmailSender> = if email_sender.is_configured() {
+        email_sender
+    } else {
+        Arc::new(email::noop::NotificationEmailFallback)
+    };
+    let notification_email_worker = tokio::spawn(
+        notifications::email_channel::infrastructure::runner::run_email_worker(
+            state.db.clone(),
+            notification_email_sender,
+            email_delivery_config,
+            state.config.email.digest_hour_utc,
+            state.config.email.delivery_retention_days,
+        ),
+    );
     let escalation_worker = tokio::spawn(escalations::events::run_escalation_outbox_worker(
         state.db.clone(),
         state.escalations.clone(),
@@ -503,6 +535,10 @@ fn spawn_workers(
     workers.spawn(async move {
         let _ = login_lockout_notification_worker.await;
         "login lockout notification worker"
+    });
+    workers.spawn(async move {
+        let _ = notification_email_worker.await;
+        "notification email worker"
     });
     workers.spawn(async move {
         let _ = escalation_worker.await;

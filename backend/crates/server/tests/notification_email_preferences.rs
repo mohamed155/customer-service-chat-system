@@ -10,6 +10,11 @@ use axum::{
 use cache::Cache;
 use config::{AppConfig, Environment, LogFormat};
 use http_body_util::BodyExt;
+use notifications::{
+    emit::NotificationRequest,
+    model::{NotificationKind, SubjectType},
+    queries,
+};
 use serde_json::{json, Value};
 use server::{router, state::AppState};
 use sqlx::PgPool;
@@ -17,6 +22,7 @@ use tower::ServiceExt;
 use uuid::Uuid;
 
 const MEMBER_PATH: &str = "/api/v1/notification-preferences";
+const REENABLE_PATH: &str = "/api/v1/notification-preferences/email/reenable";
 const DEFAULTS_PATH: &str = "/api/v1/tenant/notification-defaults";
 static MIGRATIONS: tokio::sync::OnceCell<()> = tokio::sync::OnceCell::const_new();
 
@@ -146,6 +152,26 @@ async fn seed_tenant(_pool: &PgPool) -> Uuid {
         .unwrap()
 }
 
+async fn seed_conversation(tenant_id: Uuid) -> Uuid {
+    let seed = db::testing::seed_pool();
+    let customer: Uuid = sqlx::query_scalar(
+        "INSERT INTO customers (tenant_id, display_name) VALUES ($1, 'Preferences test') RETURNING id",
+    )
+    .bind(tenant_id)
+    .fetch_one(&seed)
+    .await
+    .unwrap();
+    sqlx::query_scalar(
+        "INSERT INTO conversations (tenant_id, customer_id, channel, status) \
+         VALUES ($1, $2, 'web_chat', 'open') RETURNING id",
+    )
+    .bind(tenant_id)
+    .bind(customer)
+    .fetch_one(&seed)
+    .await
+    .unwrap()
+}
+
 async fn seed_member(_pool: &PgPool, tenant_id: Uuid, role: &str, email: &str) -> (Uuid, Uuid) {
     let user_id: Uuid = sqlx::query_scalar(
         "INSERT INTO users (email, display_name) VALUES ($1, 'Preference Test') RETURNING id",
@@ -204,6 +230,8 @@ async fn cleanup(tenant_ids: &[Uuid]) {
             "notification_email_deliveries",
             "notification_email_digests",
             "notifications",
+            "conversations",
+            "customers",
         ] {
             let query = format!("DELETE FROM {table} WHERE tenant_id = $1");
             sqlx::query(sqlx::AssertSqlSafe(query))
@@ -585,4 +613,196 @@ async fn malformed_preference_updates_return_422_without_mutating_rows() {
         "empty updates are valid no-ops"
     );
     cleanup(&[tenant]).await;
+}
+
+#[derive(Clone)]
+struct ReenableSender {
+    messages: Arc<tokio::sync::Mutex<Vec<email::EmailMessage>>>,
+}
+
+#[async_trait::async_trait]
+impl email::EmailSender for ReenableSender {
+    fn is_configured(&self) -> bool {
+        true
+    }
+
+    async fn send(&self, message: email::EmailMessage) -> email::EmailDeliveryStatus {
+        self.messages.lock().await.push(message);
+        email::EmailDeliveryStatus::Sent
+    }
+}
+
+#[tokio::test]
+async fn reenable_lifts_only_the_callers_suppressions_audits_once_and_allows_delivery() {
+    let pool = pool().await;
+    let tenant_id = seed_tenant(&pool).await;
+    let (caller, caller_membership) = seed_member(
+        &pool,
+        tenant_id,
+        "agent",
+        &format!("{}@example.test", Uuid::new_v4()),
+    )
+    .await;
+    let (_, other_membership) = seed_member(
+        &pool,
+        tenant_id,
+        "agent",
+        &format!("{}@example.test", Uuid::new_v4()),
+    )
+    .await;
+    let seed = db::testing::seed_pool();
+    sqlx::query(
+        "INSERT INTO notification_email_suppressions (tenant_id,membership_id,address,reason) \
+         SELECT $1, $2, email, 'permanent_failure' FROM users WHERE id=$3",
+    )
+    .bind(tenant_id)
+    .bind(caller_membership)
+    .bind(caller)
+    .execute(&seed)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO notification_email_suppressions (tenant_id,membership_id,address,reason) \
+         SELECT $1, $2, email, 'permanent_failure' FROM users WHERE id=(SELECT user_id FROM tenant_memberships WHERE id=$3)",
+    )
+    .bind(tenant_id)
+    .bind(other_membership)
+    .bind(other_membership)
+    .execute(&seed)
+    .await
+    .unwrap();
+
+    let app = state(pool.clone());
+    let before = send(
+        &app,
+        request(Method::GET, MEMBER_PATH, Some((caller, tenant_id)), None),
+    )
+    .await;
+    assert_eq!(
+        json_body(before).await["data"]["emailStatus"]["suppressed"],
+        true
+    );
+    let unauthorized = send(&app, request(Method::POST, REENABLE_PATH, None, None)).await;
+    assert_eq!(unauthorized.status(), StatusCode::UNAUTHORIZED);
+
+    let response = send(
+        &app,
+        request(Method::POST, REENABLE_PATH, Some((caller, tenant_id)), None),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    let response = send(
+        &app,
+        request(Method::GET, MEMBER_PATH, Some((caller, tenant_id)), None),
+    )
+    .await;
+    assert_eq!(
+        json_body(response).await["data"]["emailStatus"]["suppressed"],
+        false
+    );
+    let response = send(
+        &app,
+        request(Method::POST, REENABLE_PATH, Some((caller, tenant_id)), None),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+
+    let caller_row: (Option<chrono::DateTime<chrono::Utc>>, Option<Uuid>) = sqlx::query_as(
+        "SELECT lifted_at, lifted_by_membership_id FROM notification_email_suppressions \
+         WHERE tenant_id=$1 AND membership_id=$2",
+    )
+    .bind(tenant_id)
+    .bind(caller_membership)
+    .fetch_one(&seed)
+    .await
+    .unwrap();
+    assert!(caller_row.0.is_some());
+    assert_eq!(caller_row.1, Some(caller_membership));
+    let other_lifted: Option<chrono::DateTime<chrono::Utc>> = sqlx::query_scalar(
+        "SELECT lifted_at FROM notification_email_suppressions WHERE tenant_id=$1 AND membership_id=$2",
+    )
+    .bind(tenant_id)
+    .bind(other_membership)
+    .fetch_one(&seed)
+    .await
+    .unwrap();
+    assert_eq!(other_lifted, None);
+    let (audit_count, audit_details, audit_actor): (i64, Value, Option<Uuid>) = sqlx::query_as(
+        "SELECT count(*) OVER(), details, actor_user_id FROM audit_logs \
+         WHERE tenant_id=$1 AND action='notification_email.reenabled' \
+         ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(tenant_id)
+    .fetch_one(&seed)
+    .await
+    .unwrap();
+    assert_eq!(audit_count, 1);
+    assert_eq!(audit_details, json!({"count": 1}));
+    assert_eq!(audit_actor, Some(caller));
+
+    let conversation_id = seed_conversation(tenant_id).await;
+    let notification = queries::fan_out(
+        &pool,
+        &NotificationRequest {
+            tenant_id,
+            kind: NotificationKind::EscalationNew,
+            subject_type: SubjectType::Conversation,
+            subject_id: conversation_id,
+            actor_membership_id: None,
+            target_membership_id: None,
+            dedupe_key: format!("reenabled-{}", Uuid::new_v4()),
+            title: "After re-enable".to_owned(),
+            body: Some("Delivery should resume".to_owned()),
+        },
+        &[caller_membership],
+    )
+    .await
+    .unwrap()[0]
+        .0;
+    let mut uow = db::UnitOfWork::begin_for_tenant(&pool, tenant_id)
+        .await
+        .unwrap();
+    let delivery_id: Uuid = sqlx::query_scalar(
+        "SELECT id FROM notification_email_deliveries WHERE tenant_id=$1 AND notification_id=$2",
+    )
+    .bind(tenant_id)
+    .bind(notification)
+    .fetch_one(uow.conn())
+    .await
+    .unwrap();
+    drop(uow);
+    let claim = notifications::email_channel::infrastructure::worker::claim_batch(&pool)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|claim| claim.id == delivery_id)
+        .unwrap();
+    let sender = ReenableSender {
+        messages: Arc::default(),
+    };
+    let cfg = notifications::email_channel::infrastructure::worker::DeliveryConfig {
+        hourly_cap: 20,
+        dashboard_base: "https://dashboard.example.test".to_owned(),
+        unsubscribe_keys:
+            notifications::email_channel::infrastructure::unsubscribe_token::TokenKeys::new(&[(
+                "test".into(),
+                "test-only-secret".into(),
+            )])
+            .unwrap(),
+        unsubscribe_ttl_days: 30,
+    };
+    assert_eq!(
+        notifications::email_channel::infrastructure::worker::process_claimed(
+            &pool,
+            &sender,
+            &cfg,
+            chrono::Utc::now(),
+            &claim
+        )
+        .await
+        .unwrap(),
+        notifications::email_channel::infrastructure::worker::Outcome::Sent
+    );
+    assert_eq!(sender.messages.lock().await.len(), 1);
+    cleanup(&[tenant_id]).await;
 }

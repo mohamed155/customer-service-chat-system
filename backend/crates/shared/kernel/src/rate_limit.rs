@@ -41,6 +41,8 @@ pub enum Scope {
     /// What one user may add to the frontend error counter (MOH-168).
     ClientErrorsCounted,
     WidgetSession,
+    /// Public notification email unsubscription requests, per source address.
+    NotificationEmailUnsubscribe,
     WidgetMessage,
     Webhook,
     TenantGlobal,
@@ -59,6 +61,7 @@ impl Scope {
             Self::ClientErrors => "client_errors",
             Self::ClientErrorsCounted => "client_errors_counted",
             Self::WidgetSession => "widget_session",
+            Self::NotificationEmailUnsubscribe => "notification_email_unsubscribe",
             Self::WidgetMessage => "widget_message",
             Self::Webhook => "webhook",
             Self::TenantGlobal => "tenant_global",

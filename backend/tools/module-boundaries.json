@@ -198,10 +198,12 @@
     "notifications": {
       "dependsOn": [
         "authz",
+        "conversations",
         "email",
         "escalations",
         "identity",
-        "tenancy"
+        "tenancy",
+        "tools"
       ],
       "tables": [
         "notifications",
@@ -213,7 +215,9 @@
       ],
       "_dependencyReasons": {
         "email": "Notification email delivery uses the email port.",
-        "identity": "Recipient contact addresses are obtained through the identity directory."
+        "conversations": "Conversation notification subjects are validated through the conversations public query interface.",
+        "identity": "Recipient contact addresses are obtained through the identity directory.",
+        "tools": "Notification email resolves tool-request subjects through the tools public query interface."
       }
     },
     "platform": {

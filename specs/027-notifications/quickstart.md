@@ -27,8 +27,9 @@ cargo test --workspace
 # Run with database integration (full coverage):
 REQUIRE_DB_TESTS=1 DATABASE_URL="postgres://customer_service:customer_service_dev@localhost:5432/customer_service" cargo test -p server --test notifications
 
-# Performance test (SC-004) — run separately, expects empty notifications table:
-REQUIRE_DB_TESTS=1 DATABASE_URL="..." cargo test -p server --test notifications list_under_one_second_with_one_thousand_notifications -- --ignored
+# Performance test (SC-004) — no longer ignored: it runs with the rest of the file and in CI.
+# It seeds its own tenant, so it does not need an empty database.
+REQUIRE_DB_TESTS=1 DATABASE_URL="postgres://customer_service:customer_service_dev@localhost:5432/customer_service" cargo test -p server --test notifications list_under_one_second_with_one_thousand_notifications
 ```
 
 ### Frontend

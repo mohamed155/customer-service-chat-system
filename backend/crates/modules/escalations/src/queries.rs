@@ -49,6 +49,20 @@ pub async fn escalation_row_in_tx(
     .await
 }
 
+/// Resolves the conversation behind a notification's escalation subject in the caller's tenant
+/// Unit of Work. Returns `None` for an unknown or wrong-tenant escalation.
+pub async fn conversation_id_for_notification(
+    conn: &mut sqlx::PgConnection,
+    tenant_id: Uuid,
+    escalation_id: Uuid,
+) -> sqlx::Result<Option<Uuid>> {
+    sqlx::query_scalar("SELECT conversation_id FROM escalations WHERE tenant_id = $1 AND id = $2")
+        .bind(tenant_id)
+        .bind(escalation_id)
+        .fetch_optional(conn)
+        .await
+}
+
 pub async fn active_escalation_for_conversation_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: Uuid,

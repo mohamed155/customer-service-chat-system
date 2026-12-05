@@ -8,7 +8,9 @@ edition.workspace = true
 db = { path = "../../shared/db" }
 async-trait.workspace = true
 axum.workspace = true
+base64.workspace = true
 chrono = { workspace = true, features = ["serde"] }
+hmac.workspace = true
 hex.workspace = true
 kernel = { path = "../../shared/kernel" }
 serde.workspace = true
@@ -17,14 +19,23 @@ sqlx = { workspace = true, features = ["postgres", "uuid", "chrono"] }
 tokio.workspace = true
 tracing.workspace = true
 utoipa.workspace = true
+unicode-segmentation.workspace = true
 uuid.workspace = true
+sha2.workspace = true
+rand.workspace = true
+config = { path = "../../shared/config" }
+url.workspace = true
 
 # Path dependencies
 authz = { path = "../authz" }
 identity = { path = "../identity" }
 email = { path = "../email" }
+futures.workspace = true
+metrics.workspace = true
 tenancy = { path = "../tenancy" }
 escalations = { path = "../escalations" }
+tools = { path = "../tools" }
+conversations = { path = "../conversations" }
 audit-log = { path = "../../shared/audit-log" }
 
 [lints]

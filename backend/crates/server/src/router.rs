@@ -596,6 +596,11 @@ fn public_routes() -> OpenApiRouter<sqlx::PgPool> {
                 .layer(middleware::from_fn(crate::password_reset::reset_ip_limit))
                 .layer(middleware::from_fn(csrf_password_reset_middleware)),
         )
+        .routes(
+            routes!(notifications::email_channel::api::unsubscribe::unsubscribe_email).layer(
+                middleware::from_fn(crate::rate_limit::notification_email_unsubscribe_limit),
+            ),
+        )
         .routes(routes!(identity::routes::logout))
         .routes(routes!(tenancy::invitations::preview_invitation))
         .routes(routes!(tenancy::invitations::accept_invitation))
@@ -1324,10 +1329,11 @@ fn tenant_routes(include_test_routes: bool) -> OpenApiRouter<sqlx::PgPool> {
         ))
         .routes(routes!(notifications::routes::mark_notification_read))
         .routes(routes!(notifications::routes::mark_all_notifications_read))
-        // Email preferences are own-data; tenant defaults are readable by active members.
+        // Email preferences are own-data and need no permission gate; tenant defaults are readable by active members.
         .routes(routes!(
             notifications::email_channel::api::preferences::get_member_preferences,
             notifications::email_channel::api::preferences::put_member_preferences,
+            notifications::email_channel::api::preferences::reenable_email,
         ))
         .routes(routes!(
             notifications::email_channel::api::preferences::get_tenant_defaults,

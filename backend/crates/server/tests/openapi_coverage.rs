@@ -231,6 +231,8 @@ const EXPECTED: &[(&str, &str)] = &[
     // Notification email preferences (037)
     ("GET", "/notification-preferences"),
     ("PUT", "/notification-preferences"),
+    ("POST", "/notification-preferences/email/reenable"),
+    ("POST", "/notification-emails/unsubscribe"),
     ("GET", "/tenant/notification-defaults"),
     ("PUT", "/tenant/notification-defaults"),
     // Integrations (028)

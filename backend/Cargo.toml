@@ -55,6 +55,7 @@ aws-config = { version = "1", default-features = false, features = ["behavior-ve
 aws-sdk-s3 = { version = "1", default-features = false, features = ["default-https-client", "rt-tokio"] }
 strum = { version = "0.28", default-features = false, features = ["derive"] }
 regex = "1"
+unicode-segmentation = "1.13"
 metrics = "0.24"
 metrics-exporter-prometheus = "0.18"
 opentelemetry = { version = "0.33", features = ["metrics", "trace"] }

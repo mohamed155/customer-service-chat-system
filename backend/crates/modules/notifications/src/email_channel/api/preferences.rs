@@ -212,6 +212,75 @@ async fn new_uow(pool: &PgPool, tenant_id: Uuid) -> Result<db::UnitOfWork, Respo
         })
 }
 
+/// Re-enables email by lifting the authenticated member's own open address suppressions.
+#[utoipa::path(
+    post,
+    path = "/notification-preferences/email/reenable",
+    tag = "notifications",
+    operation_id = "reenable_notification_email",
+    responses(
+        (status = 204, description = "Email re-enabled."),
+        (status = 401, description = "Unauthenticated.", body = ErrorEnvelope),
+        (status = 422, description = "The principal has no active membership.", body = ErrorEnvelope),
+        (status = 500, description = "Internal server error.", body = ErrorEnvelope),
+    ),
+)]
+pub async fn reenable_email(
+    State(pool): State<PgPool>,
+    ctx: TenantContext,
+    Extension(principal): Extension<Principal>,
+) -> Response {
+    let membership_id = match caller_membership(&pool, ctx.tenant_id, principal.user_id).await {
+        Ok(id) => id,
+        Err(response) => return response,
+    };
+    let mut uow = match new_uow(&pool, ctx.tenant_id).await {
+        Ok(uow) => uow,
+        Err(response) => return response,
+    };
+    let lifted = match sqlx::query(
+        "UPDATE notification_email_suppressions \
+         SET lifted_at = now(), lifted_by_membership_id = $2 \
+         WHERE tenant_id = $1 AND membership_id = $2 AND lifted_at IS NULL",
+    )
+    .bind(ctx.tenant_id)
+    .bind(membership_id)
+    .execute(uow.conn())
+    .await
+    {
+        Ok(result) => result.rows_affected(),
+        Err(error) => {
+            tracing::error!(%error, "lift notification email suppression failed");
+            return ApiError::internal_error("Failed to re-enable notification email")
+                .into_response();
+        }
+    };
+    if lifted > 0 {
+        let details = serde_json::json!({ "count": lifted });
+        let resource_id = membership_id.to_string();
+        if let Err(error) = audit_log::record_in_tx(
+            uow.conn(),
+            "notification_email.reenabled",
+            Some(principal.user_id),
+            Some(ctx.tenant_id),
+            "notification_email_suppression",
+            Some(&resource_id),
+            &details,
+        )
+        .await
+        {
+            tracing::error!(%error, "audit notification email re-enable failed");
+            return ApiError::internal_error("Failed to audit notification email re-enable")
+                .into_response();
+        }
+    }
+    if let Err(error) = uow.commit().await {
+        tracing::error!(%error, "commit notification email re-enable failed");
+        return ApiError::internal_error("Failed to re-enable notification email").into_response();
+    }
+    StatusCode::NO_CONTENT.into_response()
+}
+
 /// Returns effective preferences and suppression status for the authenticated member.
 #[utoipa::path(
     get,

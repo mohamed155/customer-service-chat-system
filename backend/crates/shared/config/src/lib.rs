@@ -511,6 +511,10 @@ impl EmailConfig {
                 })?;
                 if id.trim().is_empty()
                     || id != id.trim()
+                    || id.len() > 380
+                    || !id
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
                     || secret.trim().is_empty()
                     || secret.len() < 32
                     || keys.iter().any(|(existing, _)| existing == id)

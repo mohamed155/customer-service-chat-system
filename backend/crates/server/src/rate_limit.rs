@@ -247,6 +247,44 @@ pub async fn per_ip_creation_limit(
     next.run(request).await
 }
 
+/// Per-source limit for public notification email unsubscribe links: 30 requests per minute.
+pub async fn notification_email_unsubscribe_limit(
+    Extension(store): Extension<Arc<dyn RateLimiter>>,
+    Extension(config): Extension<Arc<AppConfig>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    if !config.rate_limit_enabled {
+        return next.run(request).await;
+    }
+    let client_ip = client_ip(&request, config.trusted_proxy)
+        .map(|ip| ip.to_string())
+        .unwrap_or_else(|| "unknown".to_owned());
+    let decision = store
+        .check(
+            Scope::NotificationEmailUnsubscribe,
+            &client_ip,
+            Budget {
+                max_requests: 30,
+                window: Duration::from_secs(60),
+            },
+        )
+        .await;
+    let decision = match decision {
+        Decision::Degraded { local_decision } => *local_decision,
+        decision => decision,
+    };
+    match decision {
+        Decision::Refused { retry_after } => {
+            ApiError::rate_limited("Too many requests", retry_after).into_response()
+        }
+        Decision::Unavailable { retry_after } => {
+            ApiError::service_unavailable("Rate limiter unavailable", retry_after).into_response()
+        }
+        _ => next.run(request).await,
+    }
+}
+
 async fn fetch_override(
     pool: &sqlx::PgPool,
     tenant_id: String,

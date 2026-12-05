@@ -49,10 +49,24 @@ pub async fn fan_out(
     .fetch_all(uow.conn())
     .await?;
 
-    Ok(rows
+    let inserted: Vec<(Uuid, Uuid)> = rows
         .into_iter()
         .map(|r| (r.get("id"), r.get("recipient_membership_id")))
-        .collect())
+        .collect();
+
+    if let Some(email_kind) =
+        crate::email_channel::domain::kind::EmailKind::parse(req.kind.as_str())
+    {
+        crate::email_channel::infrastructure::intent::insert_email_intents(
+            uow.conn(),
+            req.tenant_id,
+            &inserted,
+            email_kind,
+        )
+        .await?;
+    }
+
+    Ok(inserted)
     }
     .await;
     if result.is_ok() {

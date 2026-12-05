@@ -388,6 +388,23 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/notification-emails/unsubscribe': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Publicly disables email for the kind named by a valid signed unsubscribe token. */
+    post: operations['unsubscribe_notification_email'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/notification-preferences': {
     parameters: {
       query?: never;
@@ -400,6 +417,23 @@ export interface paths {
     /** Updates only the submitted kinds for the authenticated member. */
     put: operations['put_notification_email_preferences'];
     post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/notification-preferences/email/reenable': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Re-enables email by lifting the authenticated member's own open address suppressions. */
+    post: operations['reenable_notification_email'];
     delete?: never;
     options?: never;
     head?: never;
@@ -4623,6 +4657,9 @@ export interface components {
       /** Format: int64 */
       count: number;
     };
+    UnsubscribeBody: {
+      token: string;
+    };
     UpdateConfigPayload: {
       config: {
         [key: string]: unknown;
@@ -5989,6 +6026,48 @@ export interface operations {
       };
     };
   };
+  unsubscribe_notification_email: {
+    parameters: {
+      query?: {
+        /** @description Signed unsubscribe token from the email link. */
+        token?: string;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json': components['schemas']['UnsubscribeBody'] | null;
+      };
+    };
+    responses: {
+      /** @description Unsubscribe request accepted. */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description Too many requests. */
+      429: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description Internal server error. */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorEnvelope'];
+          'application/problem+json': components['schemas']['ProblemDetails'];
+        };
+      };
+    };
+  };
   get_notification_email_preferences: {
     parameters: {
       query?: never;
@@ -6072,6 +6151,54 @@ export interface operations {
         };
       };
       /** @description Invalid preference input. */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorEnvelope'];
+          'application/problem+json': components['schemas']['ProblemDetails'];
+        };
+      };
+      /** @description Internal server error. */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorEnvelope'];
+          'application/problem+json': components['schemas']['ProblemDetails'];
+        };
+      };
+    };
+  };
+  reenable_notification_email: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Email re-enabled. */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description Unauthenticated. */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorEnvelope'];
+          'application/problem+json': components['schemas']['ProblemDetails'];
+        };
+      };
+      /** @description The principal has no active membership. */
       422: {
         headers: {
           [name: string]: unknown;
