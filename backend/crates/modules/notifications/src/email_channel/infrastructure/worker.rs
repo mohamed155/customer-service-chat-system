@@ -27,6 +27,18 @@ pub struct DeliveryConfig {
     pub unsubscribe_ttl_days: u32,
 }
 
+impl std::fmt::Debug for DeliveryConfig {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("DeliveryConfig")
+            .field("hourly_cap", &self.hourly_cap)
+            .field("dashboard_base", &self.dashboard_base)
+            .field("unsubscribe_keys", &self.unsubscribe_keys)
+            .field("unsubscribe_ttl_days", &self.unsubscribe_ttl_days)
+            .finish()
+    }
+}
+
 /// A row returned by the cross-tenant notification email claim function.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Claimed {

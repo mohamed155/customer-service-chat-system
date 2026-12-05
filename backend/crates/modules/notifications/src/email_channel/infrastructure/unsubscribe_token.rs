@@ -5,6 +5,7 @@ use std::fmt;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use chrono::{DateTime, Duration, Utc};
 use hmac::{Hmac, KeyInit, Mac};
+use rand::Rng;
 use sha2::Sha256;
 use uuid::Uuid;
 
@@ -48,6 +49,20 @@ impl TokenKeys {
 
         Ok(Self { keys: parsed })
     }
+}
+
+/// Uses configured signing keys, or creates a process-local signing key when SMTP is absent.
+/// The boolean reports whether unsubscribe links are ephemeral so the caller can warn once.
+pub fn configured_or_ephemeral(
+    configured: &[(String, String)],
+) -> Result<(TokenKeys, bool), TokenError> {
+    if !configured.is_empty() {
+        return TokenKeys::new(configured).map(|keys| (keys, false));
+    }
+    let mut bytes = [0_u8; 32];
+    rand::rng().fill_bytes(&mut bytes);
+    let key = ("ephemeral".to_owned(), hex::encode(bytes));
+    TokenKeys::new(&[key]).map(|keys| (keys, true))
 }
 
 impl fmt::Debug for TokenKeys {
@@ -382,5 +397,15 @@ mod tests {
             7,
         );
         assert_eq!(claims.expires_at, now() + Duration::days(7));
+    }
+
+    #[test]
+    fn empty_configuration_builds_a_working_ephemeral_key() {
+        let (keys, ephemeral) = configured_or_ephemeral(&[]).expect("ephemeral key is valid");
+        assert!(ephemeral);
+        let claims = claims(EmailKind::EscalationNew);
+        let token = sign(&keys, &claims);
+        assert_eq!(verify(&keys, &token, now()), Ok(claims));
+        assert!(format!("{keys:?}").contains("ephemeral"));
     }
 }

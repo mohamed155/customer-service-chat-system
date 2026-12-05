@@ -28,6 +28,8 @@ rand.workspace = true
 authz = { path = "../authz" }
 identity = { path = "../identity" }
 email = { path = "../email" }
+futures.workspace = true
+metrics.workspace = true
 tenancy = { path = "../tenancy" }
 escalations = { path = "../escalations" }
 audit-log = { path = "../../shared/audit-log" }
