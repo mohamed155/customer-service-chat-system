@@ -56,5 +56,6 @@ ADR with **ADR-NNN**. Its §22 holds the Phase 0 backlog, which this index track
 | [ADR-021](0021-paddle-billing.md) | Paddle Billing for self-serve payments: webhooks as truth, isolated checkout, no customer portal (MOH-140) | Accepted |
 | [ADR-022](0022-untrusted-content-envelope.md) | Tagged envelopes for untrusted model input (MOH-115) | Accepted |
 | [ADR-023](0023-guarded-outbound-http.md) | Pin checked addresses for untrusted outbound HTTP (MOH-128) | Accepted |
+| [ADR-024](0024-notification-email-channel.md) | Email as a second notification channel with preferences, cap and unsubscribe (MOH-141) | Accepted |
 
 Related: the [v1 STRIDE threat model](../security/threat-model.md) maps each module's threats to controls and to the ADR gaps above.
