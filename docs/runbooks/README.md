@@ -9,6 +9,7 @@ call are in [`ops/`](../../ops/).
 | [Backup and restore](backup-restore.md) | The backup schedule, what is captured, RPO and RTO, restoring, and the restore drill |
 | [Operations](operations.md) | Everyday tasks: promote a release, roll back, restore a backup, rotate a credential, investigate a reported error, rotate the session signing keys, and more |
 | [Paddle billing](paddle-billing.md) | Investigate delayed Paddle notifications, review unresolved provider events, and manage process-specific credentials |
+| [Notification email](notification-email.md) | Configure delivery, rotate unsubscribe keys, investigate suppressions, monitor the queue, and understand retention |
 
 Every environment variable these procedures mention is described in the
 [configuration reference](../configuration.md). For local development, see the

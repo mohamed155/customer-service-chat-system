@@ -192,6 +192,12 @@ describe('Dashboard shell acceptance', () => {
   });
 
   describe('SC-005/SC-006: Light/dark theme on shell surfaces', () => {
+    // The stub below is a vi.fn(): left in place, a later vi.resetAllMocks() in the same worker makes
+    // window.matchMedia return undefined and Taiga's dark-mode token throws (flaky CI, MOH-141).
+    afterEach(() => {
+      vi.unstubAllGlobals();
+    });
+
     it('sets data-theme="dark" and tuiTheme="dark" when themeMode is dark', async () => {
       const media = new EventTarget() as MediaQueryList;
       Object.assign(media, {

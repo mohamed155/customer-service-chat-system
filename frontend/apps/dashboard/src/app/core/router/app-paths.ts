@@ -41,6 +41,7 @@ export const APP_PATHS = {
     auditLogs: 'audit-logs',
     billing: 'billing',
     settings: 'settings',
+    settingsNotifications: 'settings/notifications',
     settingsTools: 'settings/tools',
     team: 'team',
     escalations: 'escalations',
@@ -49,5 +50,6 @@ export const APP_PATHS = {
   },
   invite: 'invite',
   resetPassword: 'reset-password',
+  unsubscribe: 'unsubscribe',
   notFound: '**',
 } as const;

@@ -20,6 +20,8 @@ export const ENGLISH_SCOPES: Readonly<Record<string, () => Promise<Translation>>
   platform: () => import('../../../../public/i18n/platform/en.json').then((m) => m.default),
   integrations: () => import('../../../../public/i18n/integrations/en.json').then((m) => m.default),
   settings: () => import('../../../../public/i18n/settings/en.json').then((m) => m.default),
+  notifications: () =>
+    import('../../../../public/i18n/notifications/en.json').then((m) => m.default),
   'knowledge-base': () =>
     import('../../../../public/i18n/knowledge-base/en.json').then((m) => m.default),
   'ai-agent': () => import('../../../../public/i18n/ai-agent/en.json').then((m) => m.default),

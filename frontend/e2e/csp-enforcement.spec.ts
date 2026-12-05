@@ -38,6 +38,7 @@ const tenantRoutes = [
   '/tenant/audit-logs',
   '/tenant/billing',
   '/tenant/settings',
+  '/tenant/settings/notifications',
   '/tenant/settings/tools',
   '/tenant/team',
   '/tenant/escalations',
@@ -103,6 +104,18 @@ async function mockSignedIn(page: Page, me: unknown = identity) {
     if (path === '/me') return json(route, me);
     if (path === '/tenant/routing/capacity' && route.request().method() === 'GET')
       return json(route, routingCapacity());
+    if (path === '/notification-preferences')
+      return json(route, {
+        data: {
+          preferences: [
+            'escalation.new',
+            'conversation.assigned',
+            'ai.response_failed',
+            'tool.approval_required',
+          ].map((kind) => ({ kind, enabled: true, mode: 'immediate', source: 'platform' })),
+          emailStatus: { suppressed: false },
+        },
+      });
     if (path === '/platform/access-session') return noPlatformAccess(route);
     if (path === '/platform/analytics/ai-costs')
       return json(route, {
@@ -366,6 +379,7 @@ test.describe('Content-Security-Policy enforcement', () => {
     '/auth/login',
     '/auth/signup',
     '/auth/forgot-password',
+    '/unsubscribe',
     '/auth/mfa',
     '/no/such/page',
   ]) {

@@ -216,6 +216,15 @@ export const TENANT_ROUTES: Routes = [
     title: PAGE_TITLES.toolsSettings.title,
   },
   {
+    path: APP_PATHS.tenant.settingsNotifications,
+    loadComponent: () =>
+      import('./settings/notification-preferences/notification-preferences.component').then(
+        (m) => m.NotificationPreferencesComponent,
+      ),
+    data: { pageTitle: 'notificationPreferences' },
+    title: PAGE_TITLES.notificationPreferences.title,
+  },
+  {
     path: APP_PATHS.tenant.settings,
     canMatch: [permissionGuard],
     data: {

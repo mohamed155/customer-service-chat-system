@@ -1,0 +1,72 @@
+{
+  "page": {
+    "title": "Email notification preferences",
+    "description": "Choose which notification emails you receive and when they arrive."
+  },
+  "kind": {
+    "escalationNew": "New escalation",
+    "conversationAssigned": "Conversation assigned",
+    "aiResponseFailed": "AI response failed",
+    "toolApprovalRequired": "Tool approval required"
+  },
+  "mode": {
+    "immediate": "Immediately",
+    "digest": "In a daily digest"
+  },
+  "source": {
+    "label": "Value comes from:",
+    "you": "your choice",
+    "workspace": "workspace default",
+    "platform": "platform default"
+  },
+  "member": {
+    "title": "Email notifications",
+    "subtitle": "Choose which email notifications you receive and how often.",
+    "allDisabled": "No notification email will be sent. In-app notifications will still arrive."
+  },
+  "defaults": {
+    "title": "Workspace defaults",
+    "subtitle": "Set the starting email preferences for your workspace.",
+    "inheritance": "Members who have never chosen a preference inherit these defaults."
+  },
+  "control": {
+    "enabled": "Email enabled",
+    "mode": "Delivery timing",
+    "modeFor": "Delivery timing for {kind}"
+  },
+  "suppressed": {
+    "message": "Email to your address is paused because it could not receive messages. Fix the address issue, then re-enable email here."
+  },
+  "state": {
+    "loading": "Loading email preferences…",
+    "loadingDefaults": "Loading workspace defaults…",
+    "saved": "Your changes have been saved."
+  },
+  "action": {
+    "retry": "Try again",
+    "save": "Save preferences",
+    "saveDefaults": "Save workspace defaults",
+    "saving": "Saving…",
+    "reenable": "Re-enable email",
+    "reenabling": "Re-enabling…"
+  },
+  "unsubscribe": {
+    "title": "Email preferences",
+    "confirmHeading": "Stop these emails?",
+    "confirmMessage": "Unsubscribe from these notification emails? You can change this any time in your notification settings.",
+    "confirmAction": "Unsubscribe",
+    "signInManage": "Sign in to manage notification settings",
+    "working": "Updating your email preferences…",
+    "submitting": "Unsubscribing…",
+    "doneHeading": "Email preferences updated",
+    "success": "You will no longer get these emails. You can change this any time in your notification settings.",
+    "missingToken": "This unsubscribe link is incomplete. You can manage your email preferences in notification settings.",
+    "missingHeading": "Incomplete unsubscribe link",
+    "rateLimitedHeading": "Please try again shortly",
+    "errorHeading": "Could not update email preferences",
+    "rateLimited": "Please try again shortly.",
+    "error": "We could not update your email preferences. Please try again.",
+    "retry": "Try again",
+    "manage": "Manage notification settings"
+  }
+}

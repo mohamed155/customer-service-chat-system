@@ -1,0 +1,64 @@
+<app-auth-card [title]="title | transloco" subtitle="">
+  <section aria-labelledby="unsubscribe-result-heading">
+    <h2 #resultHeading id="unsubscribe-result-heading" tabindex="-1" class="sr-only">
+      {{ headingKey() | transloco }}
+    </h2>
+    @switch (state()) {
+      @case ('confirm') {
+        <p class="state">{{ 'notifications.unsubscribe.confirmMessage' | transloco }}</p>
+        <div class="actions">
+          <button class="primary" type="button" (click)="requestUnsubscribe()">
+            {{ 'notifications.unsubscribe.confirmAction' | transloco }}
+          </button>
+          <a [href]="preferencesUrl">{{ 'notifications.unsubscribe.signInManage' | transloco }}</a>
+        </div>
+      }
+      @case ('working') {
+        <p class="state" role="status" aria-live="polite">
+          <span class="spinner" aria-hidden="true"></span>
+          {{ 'notifications.unsubscribe.working' | transloco }}
+        </p>
+        <div class="actions">
+          <button type="button" disabled aria-busy="true">
+            {{ 'notifications.unsubscribe.submitting' | transloco }}
+          </button>
+        </div>
+      }
+      @case ('done') {
+        <p class="state" role="status" aria-live="polite">
+          {{ 'notifications.unsubscribe.success' | transloco }}
+        </p>
+        <div class="actions">
+          <a [href]="preferencesUrl">{{ 'notifications.unsubscribe.manage' | transloco }}</a>
+        </div>
+      }
+      @case ('missing-token') {
+        <p class="state" role="status" aria-live="polite">
+          {{ 'notifications.unsubscribe.missingToken' | transloco }}
+        </p>
+        <div class="actions">
+          <a [href]="preferencesUrl">{{ 'notifications.unsubscribe.manage' | transloco }}</a>
+        </div>
+      }
+      @case ('rate-limited') {
+        <p class="state" role="alert">{{ 'notifications.unsubscribe.rateLimited' | transloco }}</p>
+        <div class="actions">
+          <button type="button" [disabled]="state() === 'working'" (click)="requestUnsubscribe()">
+            {{ 'notifications.unsubscribe.retry' | transloco }}
+          </button>
+        </div>
+      }
+      @case ('error') {
+        <p class="state" role="alert">{{ 'notifications.unsubscribe.error' | transloco }}</p>
+        @if (error()?.requestId; as requestId) {
+          <span class="reference"><app-error-reference [requestId]="requestId" /></span>
+        }
+        <div class="actions">
+          <button type="button" [disabled]="state() === 'working'" (click)="requestUnsubscribe()">
+            {{ 'notifications.unsubscribe.retry' | transloco }}
+          </button>
+        </div>
+      }
+    }
+  </section>
+</app-auth-card>

@@ -90,7 +90,11 @@ describe('SettingsComponent', () => {
     const hrefs = Array.from((fixture.nativeElement as HTMLElement).querySelectorAll('li a')).map(
       (a) => a.getAttribute('href'),
     );
-    expect(hrefs).toEqual(['/tenant/team', '/tenant/settings/tools']);
+    expect(hrefs).toEqual([
+      '/tenant/team',
+      '/tenant/settings/tools',
+      '/tenant/settings/notifications',
+    ]);
   });
 
   it('shows and saves the tenant default only for members who can manage the team', async () => {

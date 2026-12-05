@@ -36,6 +36,14 @@ export const routes: Routes = [
     title: marker('titles.resetPassword'),
   },
   {
+    path: APP_PATHS.unsubscribe,
+    loadComponent: () =>
+      import('./features/auth/unsubscribe/unsubscribe.component').then(
+        (m) => m.UnsubscribeComponent,
+      ),
+    title: marker('titles.unsubscribe'),
+  },
+  {
     // Reached by a signed-in user whose account needs a second factor; outside the shell and the
     // guest-only auth routes.
     path: APP_PATHS.mfaSetup,

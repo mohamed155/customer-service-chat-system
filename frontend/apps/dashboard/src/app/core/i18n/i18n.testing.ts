@@ -20,6 +20,7 @@ import teamEnglish from '../../../../public/i18n/team/en.json';
 import aiAgentEnglish from '../../../../public/i18n/ai-agent/en.json';
 import knowledgeBaseEnglish from '../../../../public/i18n/knowledge-base/en.json';
 import settingsEnglish from '../../../../public/i18n/settings/en.json';
+import notificationsEnglish from '../../../../public/i18n/notifications/en.json';
 import integrationsEnglish from '../../../../public/i18n/integrations/en.json';
 import platformEnglish from '../../../../public/i18n/platform/en.json';
 import insightsEnglish from '../../../../public/i18n/insights/en.json';
@@ -41,6 +42,7 @@ const TEST_SCOPES: Readonly<Record<string, Translation>> = {
   'ai-agent': aiAgentEnglish,
   'knowledge-base': knowledgeBaseEnglish,
   settings: settingsEnglish,
+  notifications: notificationsEnglish,
   integrations: integrationsEnglish,
   platform: platformEnglish,
   insights: insightsEnglish,

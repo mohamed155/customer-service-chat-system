@@ -33,7 +33,7 @@ Mailpit shows sent mail at `http://localhost:8025`. Set `APP_EMAIL_UNSUBSCRIBE_K
 
 ## 3. Unsubscribe (US3)
 
-1. Open the link from an email: the page confirms and the kind is off in the preferences page.
+1. Open the link from an email and confirm the action: the kind is off in the preferences page.
 2. Open the same link again: same result, no error.
 3. Fetch the link with plain `GET /api/v1/notification-emails/unsubscribe?token=...`: nothing changes.
 4. Edit one character of the token and post it: `204`, nothing changes.

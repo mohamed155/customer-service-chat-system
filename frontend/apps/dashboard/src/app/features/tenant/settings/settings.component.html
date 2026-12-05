@@ -124,6 +124,12 @@
           <a [routerLink]="toolsLink">{{ 'settings.manage.tools' | transloco }}</a>
           <small>{{ 'settings.manage.toolsHint' | transloco }}</small>
         </li>
+        <li>
+          <a [routerLink]="notificationPreferencesLink">{{
+            'settings.manage.notifications' | transloco
+          }}</a>
+          <small>{{ 'settings.manage.notificationsHint' | transloco }}</small>
+        </li>
       </ul>
     </app-dashboard-card>
   </section>

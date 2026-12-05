@@ -10,6 +10,8 @@ import {
   ViewChildren,
 } from '@angular/core';
 import { TuiIcon } from '@taiga-ui/core';
+import { RouterLink } from '@angular/router';
+import { APP_PATHS } from '../../core/router/app-paths';
 import { AuthService } from '../../core/auth/auth.service';
 import { roleLine } from '../../core/identity/role-display';
 import { CurrentUserService } from '../../core/tenant/current-user.service';
@@ -19,7 +21,7 @@ import { TranslocoPipe } from '@jsverse/transloco';
 
 @Component({
   selector: 'app-user-menu',
-  imports: [AvatarComponent, TuiIcon, TranslocoPipe],
+  imports: [AvatarComponent, RouterLink, TuiIcon, TranslocoPipe],
   templateUrl: './user-menu.component.html',
   styles: [
     `
@@ -104,6 +106,19 @@ import { TranslocoPipe } from '@jsverse/transloco';
       .sign-out:hover {
         background: var(--app-fill-hover);
       }
+      .menu-link {
+        width: 100%;
+        display: inline-flex;
+        align-items: center;
+        gap: var(--app-space-2);
+        padding: var(--app-space-2) var(--app-space-3);
+        color: var(--app-text);
+        text-decoration: none;
+        font-size: var(--app-font-sm);
+      }
+      .menu-link:hover {
+        background: var(--app-fill-hover);
+      }
       .sign-out:focus-visible {
         outline: 3px solid var(--app-accent-soft);
         outline-offset: -3px;
@@ -126,6 +141,7 @@ export class UserMenuComponent {
 
   protected readonly currentUser = this.currentUserService.currentUser;
   protected readonly open = signal(false);
+  protected readonly appPaths = APP_PATHS;
 
   @ViewChild('trigger', { read: ElementRef })
   protected triggerButton?: ElementRef<HTMLElement>;

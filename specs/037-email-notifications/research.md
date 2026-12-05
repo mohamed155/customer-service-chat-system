@@ -65,8 +65,8 @@ Each entry is Decision, Rationale and Alternatives considered. Facts about the c
 
 ## R8. POST-only unsubscribe
 
-- **Decision**: only `POST` changes state. The email link opens a dashboard page that posts the token; the
-  one-click header posts to the same endpoint.
+- **Decision**: only `POST` changes state. The email link opens a dashboard page that asks for a
+  confirmation click before posting the token; the one-click header posts to the same endpoint.
 - **Rationale**: mail scanners fetch links with GET; a GET that unsubscribed would unsubscribe people who
   never clicked. RFC 8058 one-click already uses POST.
 - **Alternatives**: GET with a confirmation button (an extra step for every unsubscribe).
