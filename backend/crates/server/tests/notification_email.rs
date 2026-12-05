@@ -1154,3 +1154,329 @@ async fn worker_keeps_tenant_content_separate_and_rejects_a_foreign_delivery_id(
     cleanup(tenant_a.tenant_id, &tenant_a.members).await;
     cleanup(tenant_b.tenant_id, &tenant_b.members).await;
 }
+
+#[tokio::test]
+async fn worker_concurrent_deliveries_reserve_no_more_than_the_hourly_cap() {
+    let _guard = EMAIL_TEST_LOCK.lock().await;
+    let pool = pool().await;
+    let _db_guard = database_test_lock(&pool).await;
+    let cfg = std::sync::Arc::new({
+        let mut cfg = delivery_config();
+        cfg.hourly_cap = 3;
+        cfg
+    });
+    let sender = CapturingSender::with_status(email::EmailDeliveryStatus::Sent);
+
+    for repeat in 0..3 {
+        let (tenant_id, members) = seed_tenant_and_memberships(&pool, 1).await;
+        let mut deliveries = Vec::with_capacity(10);
+        for index in 0..10 {
+            let (_, delivery_id) = create_delivery(
+                &pool,
+                tenant_id,
+                members[0].1,
+                &format!("email-cap-concurrent-{repeat}-{index}-{}", Uuid::new_v4()),
+                NotificationKind::EscalationNew,
+                "Concurrent cap test",
+                "Concurrent cap body",
+            )
+            .await;
+            deliveries.push(delivery_id);
+        }
+        let claimed = notifications::email_channel::infrastructure::worker::claim_batch(&pool)
+            .await
+            .unwrap();
+        let claimed = claimed
+            .into_iter()
+            .filter(|claim| deliveries.contains(&claim.id) && claim.row_type == "delivery")
+            .collect::<Vec<_>>();
+        assert_eq!(claimed.len(), 10);
+        let now = chrono::Utc::now();
+        let handles = claimed.into_iter().map(|claim| {
+            let pool = pool.clone();
+            let sender = sender.clone();
+            let cfg = cfg.clone();
+            tokio::spawn(async move {
+                notifications::email_channel::infrastructure::worker::process_delivery(
+                    &pool,
+                    &sender,
+                    &cfg,
+                    now,
+                    claim.tenant_id,
+                    claim.id,
+                )
+                .await
+                .unwrap()
+            })
+        });
+        let outcomes = futures::future::join_all(handles).await;
+        assert_eq!(outcomes.len(), 10);
+
+        let mut uow = db::UnitOfWork::begin_for_tenant(&pool, tenant_id)
+            .await
+            .unwrap();
+        let (sent, digest_pending): (i64, i64) = sqlx::query_as(
+            "SELECT count(*) FILTER (WHERE status = 'sent'), \
+                    count(*) FILTER (WHERE status = 'digest_pending') \
+             FROM notification_email_deliveries WHERE tenant_id = $1 AND id = ANY($2)",
+        )
+        .bind(tenant_id)
+        .bind(&deliveries)
+        .fetch_one(uow.conn())
+        .await
+        .unwrap();
+        drop(uow);
+        assert_eq!(sent, 3, "repeat {repeat}");
+        assert_eq!(digest_pending, 7, "repeat {repeat}");
+        assert_eq!(sender.messages().await.len(), ((repeat + 1) * 3) as usize);
+        cleanup(tenant_id, &members).await;
+    }
+}
+
+#[tokio::test]
+async fn hourly_cap_is_independent_per_member_and_tenant() {
+    let _guard = EMAIL_TEST_LOCK.lock().await;
+    let pool = pool().await;
+    let _db_guard = database_test_lock(&pool).await;
+    let (tenant_a, members_a) = seed_tenant_and_memberships(&pool, 2).await;
+    let (tenant_b, members_b) = seed_tenant_and_memberships(&pool, 1).await;
+    let seed = db::testing::seed_pool();
+    sqlx::query("UPDATE tenant_memberships SET user_id = $3 WHERE tenant_id = $1 AND id = $2")
+        .bind(tenant_b)
+        .bind(members_b[0].1)
+        .bind(members_a[0].0)
+        .execute(&seed)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM users WHERE id = $1")
+        .bind(members_b[0].0)
+        .execute(&seed)
+        .await
+        .unwrap();
+
+    let (_, first_member_delivery) = create_delivery(
+        &pool,
+        tenant_a,
+        members_a[0].1,
+        &format!("email-cap-member-one-{}", Uuid::new_v4()),
+        NotificationKind::EscalationNew,
+        "member one",
+        "member one",
+    )
+    .await;
+    let (_, second_member_delivery) = create_delivery(
+        &pool,
+        tenant_a,
+        members_a[1].1,
+        &format!("email-cap-member-two-{}", Uuid::new_v4()),
+        NotificationKind::EscalationNew,
+        "member two",
+        "member two",
+    )
+    .await;
+    let (_, other_tenant_delivery) = create_delivery(
+        &pool,
+        tenant_b,
+        members_b[0].1,
+        &format!("email-cap-other-tenant-{}", Uuid::new_v4()),
+        NotificationKind::EscalationNew,
+        "other tenant",
+        "other tenant",
+    )
+    .await;
+    let claims = notifications::email_channel::infrastructure::worker::claim_batch(&pool)
+        .await
+        .unwrap();
+    let claimed_by_id = |id| claims.iter().find(|claim| claim.id == id).unwrap();
+    let mut cfg = delivery_config();
+    cfg.hourly_cap = 1;
+    let sender = CapturingSender::with_status(email::EmailDeliveryStatus::Sent);
+    for id in [
+        first_member_delivery,
+        second_member_delivery,
+        other_tenant_delivery,
+    ] {
+        let claim = claimed_by_id(id);
+        assert_eq!(
+            process_claimed(&pool, &sender, &cfg, chrono::Utc::now(), claim).await,
+            notifications::email_channel::infrastructure::worker::Outcome::Sent
+        );
+    }
+    assert_eq!(sender.messages().await.len(), 3);
+    assert_eq!(
+        delivery_state(&pool, tenant_a, first_member_delivery)
+            .await
+            .0,
+        "sent"
+    );
+    assert_eq!(
+        delivery_state(&pool, tenant_a, second_member_delivery)
+            .await
+            .0,
+        "sent"
+    );
+    assert_eq!(
+        delivery_state(&pool, tenant_b, other_tenant_delivery)
+            .await
+            .0,
+        "sent"
+    );
+    cleanup(tenant_b, &members_b).await;
+    cleanup(tenant_a, &members_a).await;
+}
+
+#[tokio::test]
+async fn failed_and_rejected_sends_release_the_reserved_cap_slot() {
+    let _guard = EMAIL_TEST_LOCK.lock().await;
+    let pool = pool().await;
+    let _db_guard = database_test_lock(&pool).await;
+    let cfg = {
+        let mut cfg = delivery_config();
+        cfg.hourly_cap = 1;
+        cfg
+    };
+    let temporary = one_delivery_fixture(&pool, "cap-failed-release").await;
+    let (_, after_temporary_id) = create_delivery(
+        &pool,
+        temporary.tenant_id,
+        temporary.membership_id,
+        &format!("email-after-temporary-{}", Uuid::new_v4()),
+        NotificationKind::ConversationAssigned,
+        "after temporary failure",
+        "after temporary failure",
+    )
+    .await;
+    let claims = notifications::email_channel::infrastructure::worker::claim_batch(&pool)
+        .await
+        .unwrap();
+    let temporary_claim = claims
+        .iter()
+        .find(|claim| claim.id == temporary.delivery_id)
+        .unwrap();
+    let after_temporary_claim = claims
+        .iter()
+        .find(|claim| claim.id == after_temporary_id)
+        .unwrap();
+    let fail_sender = CapturingSender::with_status(email::EmailDeliveryStatus::Failed(
+        "temporary failure".to_owned(),
+    ));
+    assert_eq!(
+        process_claimed(
+            &pool,
+            &fail_sender,
+            &cfg,
+            chrono::Utc::now(),
+            temporary_claim,
+        )
+        .await,
+        notifications::email_channel::infrastructure::worker::Outcome::Retried
+    );
+    let (status, _, sent_at, _) =
+        delivery_state(&pool, temporary.tenant_id, temporary.delivery_id).await;
+    assert_eq!(status, "retry");
+    assert_eq!(sent_at, None);
+    let sent_sender = CapturingSender::with_status(email::EmailDeliveryStatus::Sent);
+    assert_eq!(
+        process_claimed(
+            &pool,
+            &sent_sender,
+            &cfg,
+            chrono::Utc::now(),
+            after_temporary_claim,
+        )
+        .await,
+        notifications::email_channel::infrastructure::worker::Outcome::Sent
+    );
+    assert_eq!(sent_sender.messages().await.len(), 1);
+    cleanup(temporary.tenant_id, &temporary.members).await;
+
+    let permanent = one_delivery_fixture(&pool, "cap-rejected-release").await;
+    let (_, after_rejected_id) = create_delivery(
+        &pool,
+        permanent.tenant_id,
+        permanent.membership_id,
+        &format!("email-after-rejected-{}", Uuid::new_v4()),
+        NotificationKind::ConversationAssigned,
+        "after permanent rejection",
+        "after permanent rejection",
+    )
+    .await;
+    let claims = notifications::email_channel::infrastructure::worker::claim_batch(&pool)
+        .await
+        .unwrap();
+    let rejected_claim = claims
+        .iter()
+        .find(|claim| claim.id == permanent.delivery_id)
+        .unwrap();
+    let after_rejected_claim = claims
+        .iter()
+        .find(|claim| claim.id == after_rejected_id)
+        .unwrap();
+    let reject_sender = CapturingSender::with_status(email::EmailDeliveryStatus::Rejected(
+        "permanent failure".to_owned(),
+    ));
+    assert_eq!(
+        process_claimed(
+            &pool,
+            &reject_sender,
+            &cfg,
+            chrono::Utc::now(),
+            rejected_claim,
+        )
+        .await,
+        notifications::email_channel::infrastructure::worker::Outcome::Failed
+    );
+    let (status, _, sent_at, _) =
+        delivery_state(&pool, permanent.tenant_id, permanent.delivery_id).await;
+    assert_eq!(status, "failed");
+    assert_eq!(sent_at, None);
+    assert_eq!(
+        process_claimed(
+            &pool,
+            &sent_sender,
+            &cfg,
+            chrono::Utc::now(),
+            after_rejected_claim,
+        )
+        .await,
+        notifications::email_channel::infrastructure::worker::Outcome::Sent
+    );
+    assert_eq!(sent_sender.messages().await.len(), 2);
+    cleanup(permanent.tenant_id, &permanent.members).await;
+}
+
+#[tokio::test]
+async fn reclaimed_delivery_excludes_its_existing_reservation_from_the_cap() {
+    let _guard = EMAIL_TEST_LOCK.lock().await;
+    let pool = pool().await;
+    let _db_guard = database_test_lock(&pool).await;
+    let fixture = one_delivery_fixture(&pool, "reserved-reclaim").await;
+    let initial_claim = claim_delivery(&pool, fixture.delivery_id).await;
+    assert_eq!(initial_claim.id, fixture.delivery_id);
+    sqlx::query(
+        "UPDATE notification_email_deliveries \
+         SET sent_at = now(), claimed_until = now() - interval '1 second' \
+         WHERE tenant_id = $1 AND id = $2 AND status = 'sending'",
+    )
+    .bind(fixture.tenant_id)
+    .bind(fixture.delivery_id)
+    .execute(&db::testing::seed_pool())
+    .await
+    .unwrap();
+
+    let reclaimed = claim_delivery(&pool, fixture.delivery_id).await;
+    let sender = CapturingSender::with_status(email::EmailDeliveryStatus::Sent);
+    let mut cfg = delivery_config();
+    cfg.hourly_cap = 1;
+    assert_eq!(
+        process_claimed(&pool, &sender, &cfg, chrono::Utc::now(), &reclaimed).await,
+        notifications::email_channel::infrastructure::worker::Outcome::Sent
+    );
+    let (status, _, sent_at, attempts) =
+        delivery_state(&pool, fixture.tenant_id, fixture.delivery_id).await;
+    assert_eq!(status, "sent");
+    assert!(sent_at.is_some());
+    assert_eq!(attempts, 2);
+    assert_eq!(sender.messages().await.len(), 1);
+    cleanup(fixture.tenant_id, &fixture.members).await;
+}

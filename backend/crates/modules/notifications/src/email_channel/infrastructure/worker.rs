@@ -182,11 +182,12 @@ pub async fn process_delivery(
 
         let sent_in_last_hour: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM notification_email_deliveries \
-             WHERE tenant_id = $1 AND membership_id = $2 AND sent_at > $3",
+             WHERE tenant_id = $1 AND membership_id = $2 AND sent_at > $3 AND id <> $4",
         )
         .bind(tenant_id)
         .bind(membership_id)
         .bind(now - Duration::hours(1))
+        .bind(delivery_id)
         .fetch_one(uow.conn())
         .await?;
         let result = decision::decide(&DecisionInput {
@@ -231,6 +232,15 @@ pub async fn process_delivery(
             }
             Decision::SendNow => {}
         }
+        sqlx::query(
+            "UPDATE notification_email_deliveries SET sent_at = $3 \
+             WHERE id = $1 AND tenant_id = $2 AND status = 'sending'",
+        )
+        .bind(delivery_id)
+        .bind(tenant_id)
+        .bind(now)
+        .execute(uow.conn())
+        .await?;
         uow.commit().await?;
         (
             kind_str,
@@ -306,7 +316,7 @@ pub async fn process_delivery(
             let updated = if terminal {
                 sqlx::query(
                     "UPDATE notification_email_deliveries \
-                     SET status = 'failed', claimed_until = NULL \
+                     SET status = 'failed', sent_at = NULL, claimed_until = NULL \
                      WHERE id = $1 AND tenant_id = $2 AND status = 'sending'",
                 )
                 .bind(delivery_id)
@@ -317,7 +327,7 @@ pub async fn process_delivery(
                 let available_at = now + retry::backoff(attempts, rand::random::<f64>());
                 sqlx::query(
                     "UPDATE notification_email_deliveries \
-                     SET status = 'retry', available_at = $3, claimed_until = NULL \
+                     SET status = 'retry', sent_at = NULL, available_at = $3, claimed_until = NULL \
                      WHERE id = $1 AND tenant_id = $2 AND status = 'sending'",
                 )
                 .bind(delivery_id)
@@ -339,7 +349,7 @@ pub async fn process_delivery(
             let mut uow = db::UnitOfWork::begin_for_tenant(pool, tenant_id).await?;
             let updated = sqlx::query(
                 "UPDATE notification_email_deliveries \
-                 SET status = 'failed', claimed_until = NULL \
+                 SET status = 'failed', sent_at = NULL, claimed_until = NULL \
                  WHERE id = $1 AND tenant_id = $2 AND status = 'sending'",
             )
             .bind(delivery_id)
