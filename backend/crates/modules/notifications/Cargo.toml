@@ -19,6 +19,7 @@ sqlx = { workspace = true, features = ["postgres", "uuid", "chrono"] }
 tokio.workspace = true
 tracing.workspace = true
 utoipa.workspace = true
+unicode-segmentation.workspace = true
 uuid.workspace = true
 sha2.workspace = true
 
