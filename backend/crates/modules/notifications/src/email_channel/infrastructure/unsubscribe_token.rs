@@ -15,6 +15,9 @@ use crate::email_channel::domain::{kind::EmailKind, unsubscribe::UnsubscribeClai
 type HmacSha256 = Hmac<Sha256>;
 const VERSION: &str = "v1";
 const MAX_TOKEN_BYTES: usize = 512;
+// `v1.` + base64url(max payload) + `.` + key id + `.` + base64url(HMAC-SHA256).
+// The longest fixed email-kind payload is 63 bytes => 84 bytes base64url; HMAC is 43.
+const MAX_KEY_ID_BYTES: usize = MAX_TOKEN_BYTES - (3 + 84 + 1 + 1 + 43);
 const UUID_BYTES: usize = 16;
 const EXPIRY_BYTES: usize = 8;
 
@@ -107,6 +110,7 @@ impl std::error::Error for TokenError {}
 
 fn is_valid_key_id(id: &str) -> bool {
     !id.is_empty()
+        && id.len() <= MAX_KEY_ID_BYTES
         && id
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
@@ -394,6 +398,18 @@ mod tests {
         assert!(matches!(TokenKeys::new(&[]), Err(TokenError::EmptyKeyList)));
         assert!(matches!(
             TokenKeys::new(&pairs(&[("bad.id", "super-secret")])),
+            Err(TokenError::InvalidKeyId)
+        ));
+
+        let longest_id = "k".repeat(MAX_KEY_ID_BYTES);
+        let longest =
+            TokenKeys::new(&pairs(&[(&longest_id, "secret")])).expect("maximum id is accepted");
+        let token = sign(&longest, &claims(EmailKind::ToolApprovalRequired));
+        assert!(token.len() <= MAX_TOKEN_BYTES);
+        assert!(verify(&longest, &token, now()).is_ok());
+        let rejected_id = "k".repeat(MAX_KEY_ID_BYTES + 1);
+        assert!(matches!(
+            TokenKeys::new(&pairs(&[(&rejected_id, "secret")])),
             Err(TokenError::InvalidKeyId)
         ));
 

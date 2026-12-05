@@ -60,6 +60,10 @@ with no application records. The `xtenant` schema contains privileged functions.
 | `notification_email_digests` | notifications | None attributed | None | RETAIN | Daily email digest state per staff member. No customer link. [Migration 0116](../../backend/migrations/0116_notification_email.sql#L36) |
 | `notification_email_preferences` | notifications | None attributed | None | RETAIN | A staff member's own email choice per notification kind. No customer link. [Migration 0116](../../backend/migrations/0116_notification_email.sql#L6) |
 | `notification_email_suppressions` | notifications | email address | None | RETAIN | Staff email address that permanently rejected mail. Not customer data. No customer link. [Migration 0116](../../backend/migrations/0116_notification_email.sql#L94) |
+
+The audited cross-tenant functions `xtenant.notification_email_claim`, `xtenant.notification_email_retention`,
+and `xtenant.notification_email_queue_stats` process or aggregate only the notification email tables above.
+The queue statistics function returns the count and oldest due timestamp only, never recipient or row content.
 | `notifications` | notifications | title, body, dedupe_key if derived from personal values | Typed subject_id plus conversation, escalation or tool references | ANONYMIZE | Preserve recipient state. Resolve subject types before scrubbing and fence deferred notification events. [Migration 0054](../../backend/migrations/0054_notifications.sql#L3) |
 | `outbox_events` | Shared outbox | payload, last_error, aggregate_id if externally supplied | Event-type-specific aggregate or payload keys and tenant | ANONYMIZE | Scrub attributed payloads and retire events from delivery, including processed and dead-letter records. Keep unrelated tenant events. [Migration 0002](../../backend/migrations/0002_outbox.sql#L1) |
 | `password_reset_requests` | identity | email, ip | Global sign-in identifier, no customer FK | RETAIN | Identity workflow stores submitted email even without a user. A shared email requires a separate scope decision. [Migration 0081](../../backend/migrations/0081_password_reset_tokens.sql#L5) |

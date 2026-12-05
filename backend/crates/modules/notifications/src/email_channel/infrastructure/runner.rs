@@ -35,11 +35,22 @@ pub async fn run_once(
     digest_hour_utc: u8,
     now: DateTime<Utc>,
 ) -> RunSummary {
+    run_once_with_digest_scan(pool, sender, cfg, digest_hour_utc, now, true).await
+}
+
+async fn run_once_with_digest_scan(
+    pool: &PgPool,
+    sender: &dyn email::EmailSender,
+    cfg: &DeliveryConfig,
+    digest_hour_utc: u8,
+    now: DateTime<Utc>,
+    scan_digests: bool,
+) -> RunSummary {
     let claims = match worker::claim_batch(pool).await {
         Ok(claims) => claims,
         Err(error) => {
             tracing::error!(%error, "notification email claim failed");
-            metrics::record_claimed_queue(0, 0.0);
+            metrics::record_claimed_queue(0);
             return RunSummary::default();
         }
     };
@@ -47,7 +58,12 @@ pub async fn run_once(
     let mut oldest_age = claimed_oldest_age(pool, &claims, now).await;
     let mut summary = process_batch(pool, sender, cfg, now, claims).await;
 
-    match digest::create_due_digests(pool, now, digest_hour_utc).await {
+    let digest_scan = if scan_digests {
+        digest::create_due_digests(pool, now, digest_hour_utc).await
+    } else {
+        Ok(0)
+    };
+    match digest_scan {
         Ok(created) => {
             summary.created_digests = created;
             metrics::record_digests_created(created);
@@ -77,7 +93,10 @@ pub async fn run_once(
     // Includes both claim calls; this is deliberately an estimate, not a tenant-wide count.
     summary.claimed = last_claim_count;
     summary.oldest_due_age_seconds = oldest_age;
-    metrics::record_claimed_queue(summary.claimed as usize, oldest_age);
+    metrics::record_claimed_queue(summary.claimed as usize);
+    if let Err(error) = metrics::refresh_queue_stats(pool, now).await {
+        tracing::warn!(%error, "notification email queue metrics refresh failed");
+    }
     summary
 }
 
@@ -172,16 +191,26 @@ pub async fn run_email_worker(
     let mut retention = interval_at(Instant::now() + first_sweep, RETENTION_INTERVAL);
     retention.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut last_depth = 0;
-    let mut last_age = 0.0;
+    let mut last_digest_scan = Instant::now() - Duration::from_secs(60);
 
     loop {
         tokio::select! {
             _ = ticks.tick() => {
-                let summary = run_once(&pool, sender.as_ref(), &cfg, digest_hour_utc, Utc::now()).await;
+                let scan_digests = last_digest_scan.elapsed() >= Duration::from_secs(60);
+                if scan_digests {
+                    last_digest_scan = Instant::now();
+                }
+                let summary = run_once_with_digest_scan(
+                    &pool, sender.as_ref(), &cfg, digest_hour_utc, Utc::now(), scan_digests,
+                ).await;
                 last_depth = summary.claimed as usize;
-                last_age = summary.oldest_due_age_seconds;
             }
-            _ = queue_metrics.tick() => metrics::record_claimed_queue(last_depth, last_age),
+            _ = queue_metrics.tick() => {
+                metrics::record_claimed_queue(last_depth);
+                if let Err(error) = metrics::refresh_queue_stats(&pool, Utc::now()).await {
+                    tracing::warn!(%error, "notification email queue metrics refresh failed");
+                }
+            },
             _ = retention.tick() => {
                 let cutoff = Utc::now() - chrono::Duration::days(i64::from(retention_days));
                 match sqlx::query_scalar::<_, i64>("SELECT xtenant.notification_email_retention($1)")

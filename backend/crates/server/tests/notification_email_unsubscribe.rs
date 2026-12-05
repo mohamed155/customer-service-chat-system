@@ -127,6 +127,26 @@ async fn seed_tenant() -> Uuid {
     .unwrap()
 }
 
+async fn seed_conversation(tenant_id: Uuid) -> Uuid {
+    let seed = db::testing::seed_pool();
+    let customer: Uuid = sqlx::query_scalar(
+        "INSERT INTO customers (tenant_id, display_name) VALUES ($1, 'Unsubscribe test') RETURNING id",
+    )
+    .bind(tenant_id)
+    .fetch_one(&seed)
+    .await
+    .unwrap();
+    sqlx::query_scalar(
+        "INSERT INTO conversations (tenant_id, customer_id, channel, status) \
+         VALUES ($1, $2, 'web_chat', 'open') RETURNING id",
+    )
+    .bind(tenant_id)
+    .bind(customer)
+    .fetch_one(&seed)
+    .await
+    .unwrap()
+}
+
 async fn seed_member(tenant: Uuid, active: bool) -> (Uuid, Uuid) {
     let user: Uuid = sqlx::query_scalar(
         "INSERT INTO users(email, display_name) VALUES ($1, 'Unsubscribe test') RETURNING id",
@@ -156,6 +176,8 @@ async fn cleanup(tenant: Uuid) {
         "notification_email_deliveries",
         "notification_email_digests",
         "notifications",
+        "conversations",
+        "customers",
     ] {
         sqlx::query(sqlx::AssertSqlSafe(format!(
             "DELETE FROM {table} WHERE tenant_id = $1"
@@ -301,14 +323,14 @@ async fn signed_query_and_json_unsubscribe_are_idempotent_and_keep_mode() {
         enabled(&pool, tenant, member, "ai.response_failed").await,
         Some((false, "immediate".into()))
     );
-    assert_eq!(audit_count(tenant, "ai.response_failed").await, 0);
+    assert_eq!(audit_count(tenant, "ai.response_failed").await, 1);
     sqlx::query("UPDATE notification_email_preferences SET enabled=true WHERE tenant_id=$1 AND membership_id=$2 AND kind='ai.response_failed'")
         .bind(tenant).bind(member).execute(&db::testing::seed_pool()).await.unwrap();
     assert_eq!(
         post(&app, &format!("{PATH}?token={absent_default_off}"), None).await,
         StatusCode::NO_CONTENT
     );
-    assert_eq!(audit_count(tenant, "ai.response_failed").await, 1);
+    assert_eq!(audit_count(tenant, "ai.response_failed").await, 2);
     cleanup(tenant).await;
 }
 
@@ -441,11 +463,12 @@ async fn unsubscribe_is_honored_by_worker_and_rendered_email_link_round_trips() 
         StatusCode::NO_CONTENT
     );
 
+    let conversation_id = seed_conversation(tenant).await;
     let add_notification = |membership_id, key: String| NotificationRequest {
         tenant_id: tenant,
         kind: NotificationKind::EscalationNew,
         subject_type: SubjectType::Conversation,
-        subject_id: Uuid::new_v4(),
+        subject_id: conversation_id,
         actor_membership_id: None,
         target_membership_id: Some(membership_id),
         dedupe_key: key,

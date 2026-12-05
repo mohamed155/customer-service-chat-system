@@ -95,8 +95,9 @@ rejection suppresses the address.
 ## Phase 6: US3 Stop the emails without logging in (PR 3)
 
 **Goal**: a signed link and the one-click header turn a kind off without a session.
-**Independent test**: use the link from a sent email signed out; the kind is off; tampered, expired,
-cross-tenant and reused links change nothing.
+**Independent test**: use the link from a sent email signed out; the kind is off; tampered, expired and
+cross-tenant links change nothing. A repeated valid link is idempotent while off and turns the kind off
+again if the member explicitly re-enables it first.
 
 - [x] T050 [US3] Token signer and verifier in `ec/infrastructure/unsubscribe_token.rs` (HMAC-SHA256, key
   ids, rotation overlap, expiry) with unit tests including a rotated key and a changed byte

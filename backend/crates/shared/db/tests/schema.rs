@@ -158,6 +158,7 @@ async fn run_migrations_succeeds() {
         (114, "paddle tenant lifecycle"),
         (115, "validate paddle tenant lifecycle"),
         (116, "notification email"),
+        (117, "notification email claim fixes"),
     ];
     assert_eq!(
         rows.len(),

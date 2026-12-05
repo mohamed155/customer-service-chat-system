@@ -152,6 +152,26 @@ async fn seed_tenant(_pool: &PgPool) -> Uuid {
         .unwrap()
 }
 
+async fn seed_conversation(tenant_id: Uuid) -> Uuid {
+    let seed = db::testing::seed_pool();
+    let customer: Uuid = sqlx::query_scalar(
+        "INSERT INTO customers (tenant_id, display_name) VALUES ($1, 'Preferences test') RETURNING id",
+    )
+    .bind(tenant_id)
+    .fetch_one(&seed)
+    .await
+    .unwrap();
+    sqlx::query_scalar(
+        "INSERT INTO conversations (tenant_id, customer_id, channel, status) \
+         VALUES ($1, $2, 'web_chat', 'open') RETURNING id",
+    )
+    .bind(tenant_id)
+    .bind(customer)
+    .fetch_one(&seed)
+    .await
+    .unwrap()
+}
+
 async fn seed_member(_pool: &PgPool, tenant_id: Uuid, role: &str, email: &str) -> (Uuid, Uuid) {
     let user_id: Uuid = sqlx::query_scalar(
         "INSERT INTO users (email, display_name) VALUES ($1, 'Preference Test') RETURNING id",
@@ -210,6 +230,8 @@ async fn cleanup(tenant_ids: &[Uuid]) {
             "notification_email_deliveries",
             "notification_email_digests",
             "notifications",
+            "conversations",
+            "customers",
         ] {
             let query = format!("DELETE FROM {table} WHERE tenant_id = $1");
             sqlx::query(sqlx::AssertSqlSafe(query))
@@ -718,13 +740,14 @@ async fn reenable_lifts_only_the_callers_suppressions_audits_once_and_allows_del
     assert_eq!(audit_details, json!({"count": 1}));
     assert_eq!(audit_actor, Some(caller));
 
+    let conversation_id = seed_conversation(tenant_id).await;
     let notification = queries::fan_out(
         &pool,
         &NotificationRequest {
             tenant_id,
             kind: NotificationKind::EscalationNew,
             subject_type: SubjectType::Conversation,
-            subject_id: Uuid::new_v4(),
+            subject_id: conversation_id,
             actor_membership_id: None,
             target_membership_id: None,
             dedupe_key: format!("reenabled-{}", Uuid::new_v4()),

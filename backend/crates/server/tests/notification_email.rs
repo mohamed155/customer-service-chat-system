@@ -14,22 +14,29 @@ static EMAIL_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new((
 
 static MIGRATIONS: tokio::sync::OnceCell<()> = tokio::sync::OnceCell::const_new();
 
-async fn pool() -> PgPool {
-    assert_eq!(
-        std::env::var("REQUIRE_DB_TESTS").as_deref(),
-        Ok("1"),
-        "notification email intent tests require real PostgreSQL"
-    );
-    let url = std::env::var("DATABASE_URL").expect("DATABASE_URL must be configured");
+async fn pool() -> Option<PgPool> {
+    let required = std::env::var("REQUIRE_DB_TESTS").as_deref() == Ok("1");
+    let url = match std::env::var("DATABASE_URL") {
+        Ok(url) => url,
+        Err(_) => {
+            assert!(!required, "REQUIRE_DB_TESTS=1 but DATABASE_URL is not set");
+            eprintln!("skipping notification email test: DATABASE_URL not set");
+            return None;
+        }
+    };
     let pool = db::lazy_pool(&url, 8, Duration::from_secs(10));
-    sqlx::query("SELECT 1")
-        .execute(&pool)
-        .await
-        .expect("test database must be reachable");
+    if sqlx::query("SELECT 1").execute(&pool).await.is_err() {
+        assert!(
+            !required,
+            "REQUIRE_DB_TESTS=1 but DATABASE_URL is unreachable"
+        );
+        eprintln!("skipping notification email test: DATABASE_URL unreachable");
+        return None;
+    }
     MIGRATIONS
         .get_or_init(|| async { db::testing::migrate().await })
         .await;
-    pool
+    Some(pool)
 }
 
 async fn database_test_lock(pool: &PgPool) -> Transaction<'static, Postgres> {
@@ -77,12 +84,37 @@ async fn seed_tenant_and_memberships(
     (tenant_id, members)
 }
 
-fn request(tenant_id: Uuid, dedupe_key: &str, kind: NotificationKind) -> NotificationRequest {
+async fn seed_conversation(tenant_id: Uuid) -> Uuid {
+    let seed = db::testing::seed_pool();
+    let customer: Uuid = sqlx::query_scalar(
+        "INSERT INTO customers (tenant_id, display_name) VALUES ($1, 'Email test customer') RETURNING id",
+    )
+    .bind(tenant_id)
+    .fetch_one(&seed)
+    .await
+    .unwrap();
+    sqlx::query_scalar(
+        "INSERT INTO conversations (tenant_id, customer_id, channel, status) \
+         VALUES ($1, $2, 'web_chat', 'open') RETURNING id",
+    )
+    .bind(tenant_id)
+    .bind(customer)
+    .fetch_one(&seed)
+    .await
+    .unwrap()
+}
+
+fn request(
+    tenant_id: Uuid,
+    dedupe_key: &str,
+    kind: NotificationKind,
+    conversation_id: Uuid,
+) -> NotificationRequest {
     NotificationRequest {
         tenant_id,
         kind,
         subject_type: SubjectType::Conversation,
-        subject_id: Uuid::new_v4(),
+        subject_id: conversation_id,
         actor_membership_id: None,
         target_membership_id: None,
         dedupe_key: dedupe_key.to_owned(),
@@ -118,6 +150,16 @@ async fn cleanup(tenant_id: Uuid, members: &[(Uuid, Uuid)]) {
         .execute(&seed)
         .await
         .unwrap();
+    sqlx::query("DELETE FROM conversations WHERE tenant_id = $1")
+        .bind(tenant_id)
+        .execute(&seed)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM customers WHERE tenant_id = $1")
+        .bind(tenant_id)
+        .execute(&seed)
+        .await
+        .unwrap();
     sqlx::query("DELETE FROM tenant_memberships WHERE tenant_id = $1")
         .bind(tenant_id)
         .execute(&seed)
@@ -133,19 +175,181 @@ async fn cleanup(tenant_id: Uuid, members: &[(Uuid, Uuid)]) {
 }
 
 #[tokio::test]
+async fn notification_subject_links_resolve_tenant_scoped_conversations() {
+    let _test_lock = EMAIL_TEST_LOCK.lock().await;
+    let Some(pool) = pool().await else {
+        return;
+    };
+    let _db_lock = database_test_lock(&pool).await;
+    let (tenant, members) = seed_tenant_and_memberships(&pool, 1).await;
+    let (other_tenant, other_members) = seed_tenant_and_memberships(&pool, 1).await;
+    let seed = db::testing::seed_pool();
+
+    async fn conversation(seed: &sqlx::PgPool, tenant: Uuid) -> Uuid {
+        let customer: Uuid = sqlx::query_scalar(
+            "INSERT INTO customers (tenant_id, display_name) VALUES ($1, 'Link test') RETURNING id",
+        )
+        .bind(tenant)
+        .fetch_one(seed)
+        .await
+        .unwrap();
+        sqlx::query_scalar(
+            "INSERT INTO conversations (tenant_id, customer_id, channel, status) \
+             VALUES ($1, $2, 'web_chat', 'open') RETURNING id",
+        )
+        .bind(tenant)
+        .bind(customer)
+        .fetch_one(seed)
+        .await
+        .unwrap()
+    }
+
+    async fn escalation(seed: &sqlx::PgPool, tenant: Uuid, conversation: Uuid) -> Uuid {
+        sqlx::query_scalar(
+            "INSERT INTO escalations (tenant_id, conversation_id, reason, status) \
+             VALUES ($1, $2, 'link test', 'queued') RETURNING id",
+        )
+        .bind(tenant)
+        .bind(conversation)
+        .fetch_one(seed)
+        .await
+        .unwrap()
+    }
+
+    async fn tool_request(seed: &sqlx::PgPool, tenant: Uuid, conversation: Uuid) -> Uuid {
+        let message: Uuid = sqlx::query_scalar(
+            "INSERT INTO messages (tenant_id, conversation_id, kind, body) \
+             VALUES ($1, $2, 'customer', 'link test') RETURNING id",
+        )
+        .bind(tenant)
+        .bind(conversation)
+        .fetch_one(seed)
+        .await
+        .unwrap();
+        let generation: Uuid = sqlx::query_scalar(
+            "INSERT INTO ai_generations (tenant_id, conversation_id, trigger_message_id, outcome, latency_ms) \
+             VALUES ($1, $2, $3, 'awaiting_tool_approval', 1) RETURNING id",
+        )
+        .bind(tenant)
+        .bind(conversation)
+        .bind(message)
+        .fetch_one(seed)
+        .await
+        .unwrap();
+        sqlx::query_scalar(
+            "INSERT INTO tool_requests (tenant_id, conversation_id, generation_id, tool_name, \
+             tool_source, arguments, status, approval_required, chain_index) \
+             VALUES ($1, $2, $3, 'link_test', 'builtin', '{}', 'awaiting_approval', true, 0) RETURNING id",
+        )
+        .bind(tenant)
+        .bind(conversation)
+        .bind(generation)
+        .fetch_one(seed)
+        .await
+        .unwrap()
+    }
+
+    let conversation_id = conversation(&seed, tenant).await;
+    let escalation_id = escalation(&seed, tenant, conversation_id).await;
+    let tool_request_id = tool_request(&seed, tenant, conversation_id).await;
+    let foreign_conversation = conversation(&seed, other_tenant).await;
+    let foreign_escalation = escalation(&seed, other_tenant, foreign_conversation).await;
+    let foreign_tool_request = tool_request(&seed, other_tenant, foreign_conversation).await;
+
+    let mut uow = db::UnitOfWork::begin_for_tenant(&pool, tenant)
+        .await
+        .unwrap();
+    for kind in [
+        "escalation.new",
+        "conversation.assigned",
+        "ai.response_failed",
+        "tool.approval_required",
+    ] {
+        let subject = if kind == "tool.approval_required" {
+            ("tool_request", tool_request_id)
+        } else if kind == "escalation.new" {
+            ("escalation", escalation_id)
+        } else {
+            ("conversation", conversation_id)
+        };
+        let resolved =
+            notifications::email_channel::infrastructure::worker::resolve_conversation_id(
+                uow.conn(),
+                tenant,
+                subject.0,
+                subject.1,
+            )
+            .await
+            .unwrap();
+        assert_eq!(resolved, Some(conversation_id), "{kind}");
+        assert_eq!(
+            notifications::email_channel::infrastructure::templates::open_link(
+                "https://dashboard.example.test",
+                resolved.unwrap(),
+            ),
+            format!("https://dashboard.example.test/tenant/conversations/{conversation_id}"),
+            "{kind}"
+        );
+    }
+    for (subject_type, subject_id) in [
+        ("conversation", foreign_conversation),
+        ("escalation", foreign_escalation),
+        ("tool_request", foreign_tool_request),
+    ] {
+        assert_eq!(
+            notifications::email_channel::infrastructure::worker::resolve_conversation_id(
+                uow.conn(),
+                tenant,
+                subject_type,
+                subject_id,
+            )
+            .await
+            .unwrap(),
+            None,
+            "foreign {subject_type} must never resolve for another tenant"
+        );
+    }
+    uow.commit().await.unwrap();
+    for fixture_tenant in [tenant, other_tenant] {
+        for table in [
+            "tool_requests",
+            "ai_generations",
+            "messages",
+            "escalations",
+            "conversations",
+            "customers",
+        ] {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "DELETE FROM {table} WHERE tenant_id = $1"
+            )))
+            .bind(fixture_tenant)
+            .execute(&seed)
+            .await
+            .unwrap();
+        }
+    }
+    cleanup(tenant, &members).await;
+    cleanup(other_tenant, &other_members).await;
+}
+
+#[tokio::test]
 async fn new_notifications_create_pending_delivery_intents_without_changing_in_app_rows() {
     let _guard = EMAIL_TEST_LOCK.lock().await;
-    let pool = pool().await;
+    let Some(pool) = pool().await else {
+        return;
+    };
     let _db_guard = database_test_lock(&pool).await;
     let (tenant_id, members) = seed_tenant_and_memberships(&pool, 2).await;
     let recipients = members
         .iter()
         .map(|(_, membership_id)| *membership_id)
         .collect::<Vec<_>>();
+    let conversation_id = seed_conversation(tenant_id).await;
     let req = request(
         tenant_id,
         &format!("email-intent-two-{}", Uuid::new_v4()),
         NotificationKind::EscalationNew,
+        conversation_id,
     );
 
     let inserted = queries::fan_out(&pool, &req, &recipients).await.unwrap();
@@ -195,13 +399,17 @@ async fn new_notifications_create_pending_delivery_intents_without_changing_in_a
 #[tokio::test]
 async fn replaying_the_same_dedupe_key_creates_no_second_notification_or_intent() {
     let _guard = EMAIL_TEST_LOCK.lock().await;
-    let pool = pool().await;
+    let Some(pool) = pool().await else {
+        return;
+    };
     let _db_guard = database_test_lock(&pool).await;
     let (tenant_id, members) = seed_tenant_and_memberships(&pool, 1).await;
+    let conversation_id = seed_conversation(tenant_id).await;
     let req = request(
         tenant_id,
         &format!("email-intent-replay-{}", Uuid::new_v4()),
         NotificationKind::ConversationAssigned,
+        conversation_id,
     );
     let recipients = [members[0].1];
 
@@ -236,11 +444,19 @@ async fn replaying_the_same_dedupe_key_creates_no_second_notification_or_intent(
 #[tokio::test]
 async fn intent_insert_failure_rolls_back_notification_and_delivery() {
     let _guard = EMAIL_TEST_LOCK.lock().await;
-    let pool = pool().await;
+    let Some(pool) = pool().await else {
+        return;
+    };
     let _db_guard = database_test_lock(&pool).await;
     let (tenant_id, members) = seed_tenant_and_memberships(&pool, 1).await;
     let dedupe_key = "force-email-intent-failure";
-    let req = request(tenant_id, dedupe_key, NotificationKind::EscalationNew);
+    let conversation_id = seed_conversation(tenant_id).await;
+    let req = request(
+        tenant_id,
+        dedupe_key,
+        NotificationKind::EscalationNew,
+        conversation_id,
+    );
     let recipients = [members[0].1];
     let owner = db::testing::owner_pool();
 
@@ -277,7 +493,13 @@ async fn intent_insert_failure_rolls_back_notification_and_delivery() {
         .execute(&owner)
         .await
         .unwrap();
-    assert!(result.is_err());
+    match result {
+        Err(error) => assert!(
+            error.to_string().contains("forced email intent failure"),
+            "expected the intent trigger error, got {error}"
+        ),
+        Ok(_) => panic!("test_fail_email_intent trigger must reject the insert"),
+    }
 
     let seed = db::testing::seed_pool();
     let notification_count: i64 = sqlx::query_scalar(
@@ -303,14 +525,18 @@ async fn intent_insert_failure_rolls_back_notification_and_delivery() {
 #[tokio::test]
 async fn delivery_intents_are_isolated_by_tenant_unit_of_work() {
     let _guard = EMAIL_TEST_LOCK.lock().await;
-    let pool = pool().await;
+    let Some(pool) = pool().await else {
+        return;
+    };
     let _db_guard = database_test_lock(&pool).await;
     let (tenant_a, members_a) = seed_tenant_and_memberships(&pool, 1).await;
     let (tenant_b, members_b) = seed_tenant_and_memberships(&pool, 1).await;
+    let conversation_id = seed_conversation(tenant_a).await;
     let req = request(
         tenant_a,
         &format!("email-intent-isolation-{}", Uuid::new_v4()),
         NotificationKind::AiResponseFailed,
+        conversation_id,
     );
     queries::fan_out(&pool, &req, &[members_a[0].1])
         .await
@@ -348,7 +574,9 @@ async fn delivery_intents_are_isolated_by_tenant_unit_of_work() {
 #[tokio::test]
 async fn all_supported_notification_kinds_create_email_intents() {
     let _guard = EMAIL_TEST_LOCK.lock().await;
-    let pool = pool().await;
+    let Some(pool) = pool().await else {
+        return;
+    };
     let _db_guard = database_test_lock(&pool).await;
     let (tenant_id, members) = seed_tenant_and_memberships(&pool, 1).await;
     let kinds = [
@@ -358,10 +586,12 @@ async fn all_supported_notification_kinds_create_email_intents() {
         NotificationKind::ToolApprovalRequired,
     ];
     for kind in kinds {
+        let conversation_id = seed_conversation(tenant_id).await;
         let req = request(
             tenant_id,
             &format!("email-intent-{}-{}", kind.as_str(), Uuid::new_v4()),
             kind,
+            conversation_id,
         );
         let inserted = queries::fan_out(&pool, &req, &[members[0].1])
             .await
@@ -442,7 +672,8 @@ async fn create_delivery(
     title: &str,
     body: &str,
 ) -> (Uuid, Uuid) {
-    let mut req = request(tenant_id, dedupe_key, kind);
+    let conversation_id = seed_conversation(tenant_id).await;
+    let mut req = request(tenant_id, dedupe_key, kind, conversation_id);
     req.title = title.to_owned();
     req.body = Some(body.to_owned());
     let inserted = queries::fan_out(pool, &req, &[membership_id])
@@ -587,6 +818,7 @@ async fn process_claimed(
         now,
         claim.tenant_id,
         claim.id,
+        claim.attempts,
     )
     .await
     .unwrap()
@@ -595,7 +827,9 @@ async fn process_claimed(
 #[tokio::test]
 async fn claimed_delivery_sends_once_with_unsubscribe_links_and_preserves_in_app_notification() {
     let _guard = EMAIL_TEST_LOCK.lock().await;
-    let pool = pool().await;
+    let Some(pool) = pool().await else {
+        return;
+    };
     let _db_guard = database_test_lock(&pool).await;
     let fixture = one_delivery_fixture(&pool, "send").await;
     let sender = CapturingSender::with_status(email::EmailDeliveryStatus::Sent);
@@ -694,6 +928,7 @@ async fn claimed_delivery_sends_once_with_unsubscribe_links_and_preserves_in_app
             now,
             fixture.tenant_id,
             fixture.delivery_id,
+            -1,
         )
         .await
         .unwrap(),
@@ -706,7 +941,9 @@ async fn claimed_delivery_sends_once_with_unsubscribe_links_and_preserves_in_app
 #[tokio::test]
 async fn worker_skips_inactive_members_and_invalid_addresses() {
     let _guard = EMAIL_TEST_LOCK.lock().await;
-    let pool = pool().await;
+    let Some(pool) = pool().await else {
+        return;
+    };
     let _db_guard = database_test_lock(&pool).await;
     let cfg = delivery_config();
     let sender = CapturingSender::with_status(email::EmailDeliveryStatus::Sent);
@@ -761,7 +998,9 @@ async fn worker_skips_inactive_members_and_invalid_addresses() {
 #[tokio::test]
 async fn worker_obeys_member_and_tenant_preferences_and_digest_mode() {
     let _guard = EMAIL_TEST_LOCK.lock().await;
-    let pool = pool().await;
+    let Some(pool) = pool().await else {
+        return;
+    };
     let _db_guard = database_test_lock(&pool).await;
     let (tenant_id, members) = seed_tenant_and_memberships(&pool, 1).await;
     let membership_id = members[0].1;
@@ -858,7 +1097,9 @@ async fn worker_obeys_member_and_tenant_preferences_and_digest_mode() {
 #[tokio::test]
 async fn worker_skips_open_suppressions_but_sends_after_suppression_is_lifted() {
     let _guard = EMAIL_TEST_LOCK.lock().await;
-    let pool = pool().await;
+    let Some(pool) = pool().await else {
+        return;
+    };
     let _db_guard = database_test_lock(&pool).await;
     let cfg = delivery_config();
     let sender = CapturingSender::with_status(email::EmailDeliveryStatus::Sent);
@@ -893,7 +1134,9 @@ async fn worker_skips_open_suppressions_but_sends_after_suppression_is_lifted() 
 #[tokio::test]
 async fn worker_skips_resolved_notifications() {
     let _guard = EMAIL_TEST_LOCK.lock().await;
-    let pool = pool().await;
+    let Some(pool) = pool().await else {
+        return;
+    };
     let _db_guard = database_test_lock(&pool).await;
     let fixture = one_delivery_fixture(&pool, "resolved").await;
     let mut uow = db::UnitOfWork::begin_for_tenant(&pool, fixture.tenant_id)
@@ -928,7 +1171,9 @@ async fn worker_skips_resolved_notifications() {
 #[tokio::test]
 async fn worker_retries_temporary_failures_and_fails_after_the_attempt_limit() {
     let _guard = EMAIL_TEST_LOCK.lock().await;
-    let pool = pool().await;
+    let Some(pool) = pool().await else {
+        return;
+    };
     let _db_guard = database_test_lock(&pool).await;
     let cfg = delivery_config();
     let retry_fixture = one_delivery_fixture(&pool, "temporary-failure").await;
@@ -1074,7 +1319,9 @@ impl email::EmailSender for BarrierRejectSender {
 #[tokio::test]
 async fn simultaneous_rejections_insert_one_suppression_and_one_address_free_audit() {
     let _guard = EMAIL_TEST_LOCK.lock().await;
-    let pool = pool().await;
+    let Some(pool) = pool().await else {
+        return;
+    };
     let _db_guard = database_test_lock(&pool).await;
     let fixture = one_delivery_fixture(&pool, "simultaneous-rejections").await;
     let (_, second_delivery) = create_delivery(
@@ -1222,6 +1469,16 @@ async fn simultaneous_rejections_insert_one_suppression_and_one_address_free_aud
         .execute(&seed)
         .await
         .unwrap();
+    sqlx::query("DELETE FROM conversations WHERE tenant_id=$1")
+        .bind(tenant_b)
+        .execute(&seed)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM customers WHERE tenant_id=$1")
+        .bind(tenant_b)
+        .execute(&seed)
+        .await
+        .unwrap();
     sqlx::query("DELETE FROM tenants WHERE id=$1")
         .bind(tenant_b)
         .execute(&seed)
@@ -1238,7 +1495,9 @@ async fn simultaneous_rejections_insert_one_suppression_and_one_address_free_aud
 #[tokio::test]
 async fn worker_reclaims_an_expired_sending_lease_and_sends_once() {
     let _guard = EMAIL_TEST_LOCK.lock().await;
-    let pool = pool().await;
+    let Some(pool) = pool().await else {
+        return;
+    };
     let _db_guard = database_test_lock(&pool).await;
     let fixture = one_delivery_fixture(&pool, "expired-lease").await;
     let first_claim = claim_delivery(&pool, fixture.delivery_id).await;
@@ -1271,7 +1530,9 @@ async fn worker_reclaims_an_expired_sending_lease_and_sends_once() {
 #[tokio::test]
 async fn worker_folds_delivery_into_digest_at_the_hourly_cap() {
     let _guard = EMAIL_TEST_LOCK.lock().await;
-    let pool = pool().await;
+    let Some(pool) = pool().await else {
+        return;
+    };
     let _db_guard = database_test_lock(&pool).await;
     let fixture = one_delivery_fixture(&pool, "hourly-cap").await;
     let now = chrono::Utc::now();
@@ -1320,7 +1581,9 @@ async fn worker_folds_delivery_into_digest_at_the_hourly_cap() {
 #[tokio::test]
 async fn worker_keeps_tenant_content_separate_and_rejects_a_foreign_delivery_id() {
     let _guard = EMAIL_TEST_LOCK.lock().await;
-    let pool = pool().await;
+    let Some(pool) = pool().await else {
+        return;
+    };
     let _db_guard = database_test_lock(&pool).await;
     let tenant_a = one_delivery_fixture(&pool, "tenant-a").await;
     let tenant_b = one_delivery_fixture(&pool, "tenant-b").await;
@@ -1368,6 +1631,7 @@ async fn worker_keeps_tenant_content_separate_and_rejects_a_foreign_delivery_id(
             chrono::Utc::now(),
             tenant_a.tenant_id,
             tenant_b.delivery_id,
+            -1,
         )
         .await
         .unwrap(),
@@ -1401,7 +1665,9 @@ async fn worker_keeps_tenant_content_separate_and_rejects_a_foreign_delivery_id(
 #[tokio::test]
 async fn worker_concurrent_deliveries_reserve_no_more_than_the_hourly_cap() {
     let _guard = EMAIL_TEST_LOCK.lock().await;
-    let pool = pool().await;
+    let Some(pool) = pool().await else {
+        return;
+    };
     let _db_guard = database_test_lock(&pool).await;
     let cfg = std::sync::Arc::new({
         let mut cfg = delivery_config();
@@ -1447,6 +1713,7 @@ async fn worker_concurrent_deliveries_reserve_no_more_than_the_hourly_cap() {
                     now,
                     claim.tenant_id,
                     claim.id,
+                    claim.attempts,
                 )
                 .await
                 .unwrap()
@@ -1479,7 +1746,9 @@ async fn worker_concurrent_deliveries_reserve_no_more_than_the_hourly_cap() {
 #[tokio::test]
 async fn hourly_cap_is_independent_per_member_and_tenant() {
     let _guard = EMAIL_TEST_LOCK.lock().await;
-    let pool = pool().await;
+    let Some(pool) = pool().await else {
+        return;
+    };
     let _db_guard = database_test_lock(&pool).await;
     let (tenant_a, members_a) = seed_tenant_and_memberships(&pool, 2).await;
     let (tenant_b, members_b) = seed_tenant_and_memberships(&pool, 1).await;
@@ -1571,7 +1840,9 @@ async fn hourly_cap_is_independent_per_member_and_tenant() {
 #[tokio::test]
 async fn temporary_failures_release_the_cap_but_rejections_suppress_the_address() {
     let _guard = EMAIL_TEST_LOCK.lock().await;
-    let pool = pool().await;
+    let Some(pool) = pool().await else {
+        return;
+    };
     let _db_guard = database_test_lock(&pool).await;
     let cfg = {
         let mut cfg = delivery_config();
@@ -1693,7 +1964,9 @@ async fn temporary_failures_release_the_cap_but_rejections_suppress_the_address(
 #[tokio::test]
 async fn reclaimed_delivery_excludes_its_existing_reservation_from_the_cap() {
     let _guard = EMAIL_TEST_LOCK.lock().await;
-    let pool = pool().await;
+    let Some(pool) = pool().await else {
+        return;
+    };
     let _db_guard = database_test_lock(&pool).await;
     let fixture = one_delivery_fixture(&pool, "reserved-reclaim").await;
     let initial_claim = claim_delivery(&pool, fixture.delivery_id).await;

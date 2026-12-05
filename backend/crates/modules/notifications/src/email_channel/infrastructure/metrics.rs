@@ -1,5 +1,8 @@
 //! Bounded, tenant-free metrics for notification email delivery.
 
+use chrono::{DateTime, Utc};
+use sqlx::PgPool;
+
 use super::worker::{Claimed, Outcome};
 use crate::email_channel::domain::decision::SkipReason;
 
@@ -22,13 +25,23 @@ pub fn record_digests_created(count: u64) {
     metrics::counter!("notification_email_digests_created_total").increment(count);
 }
 
-/// No safe cross-tenant count function exists. This is therefore the number of rows returned
-/// by the latest audited claim call, not a total queue census. Age is measured only in each
-/// claimed row's tenant Unit of Work and excludes rows the claim function did not return.
-pub fn record_claimed_queue(depth: usize, oldest_due_age_seconds: f64) {
+/// Separates bounded claim volume from the full queue census.
+pub fn record_claimed_queue(depth: usize) {
+    metrics::gauge!("notification_email_claimed_last_batch").set(depth as f64);
+}
+
+pub async fn refresh_queue_stats(pool: &PgPool, now: DateTime<Utc>) -> Result<(), sqlx::Error> {
+    let (depth, oldest): (i64, Option<DateTime<Utc>>) = sqlx::query_as(
+        "SELECT queue_depth, oldest_due_at FROM xtenant.notification_email_queue_stats()",
+    )
+    .fetch_one(pool)
+    .await?;
     metrics::gauge!("notification_email_queue_depth").set(depth as f64);
-    metrics::gauge!("notification_email_oldest_due_age_seconds")
-        .set(oldest_due_age_seconds.max(0.0));
+    let age = oldest
+        .map(|available_at| (now - available_at).num_milliseconds().max(0) as f64 / 1000.0)
+        .unwrap_or(0.0);
+    metrics::gauge!("notification_email_oldest_due_age_seconds").set(age);
+    Ok(())
 }
 
 pub const fn reason_label(reason: SkipReason) -> &'static str {

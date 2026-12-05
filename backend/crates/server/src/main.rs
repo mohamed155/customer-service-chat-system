@@ -307,10 +307,15 @@ fn spawn_workers(
             unsubscribe_ttl_days: state.config.email.unsubscribe_ttl_days,
         },
     );
+    let notification_email_sender: Arc<dyn email::EmailSender> = if email_sender.is_configured() {
+        email_sender
+    } else {
+        Arc::new(email::noop::NotificationEmailFallback)
+    };
     let notification_email_worker = tokio::spawn(
         notifications::email_channel::infrastructure::runner::run_email_worker(
             state.db.clone(),
-            email_sender,
+            notification_email_sender,
             email_delivery_config,
             state.config.email.digest_hour_utc,
             state.config.email.delivery_retention_days,

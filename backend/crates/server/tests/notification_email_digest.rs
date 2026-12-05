@@ -14,23 +14,47 @@ use uuid::Uuid;
 static TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 static MIGRATIONS: tokio::sync::OnceCell<()> = tokio::sync::OnceCell::const_new();
 
-async fn pool() -> PgPool {
-    assert_eq!(std::env::var("REQUIRE_DB_TESTS").as_deref(), Ok("1"));
-    let url = std::env::var("DATABASE_URL").expect("DATABASE_URL must be configured");
+fn pg_now() -> chrono::DateTime<Utc> {
+    chrono::DateTime::from_timestamp_micros(Utc::now().timestamp_micros())
+        .expect("current timestamp is in range")
+}
+
+fn eligible_digest_time() -> chrono::DateTime<Utc> {
+    Utc::now()
+        .date_naive()
+        .and_hms_opt(9, 0, 0)
+        .expect("valid test hour")
+        .and_utc()
+}
+
+async fn pool() -> Option<PgPool> {
+    let required = std::env::var("REQUIRE_DB_TESTS").as_deref() == Ok("1");
+    let url = match std::env::var("DATABASE_URL") {
+        Ok(url) => url,
+        Err(_) => {
+            assert!(!required, "REQUIRE_DB_TESTS=1 but DATABASE_URL is not set");
+            eprintln!("skipping notification email digest test: DATABASE_URL not set");
+            return None;
+        }
+    };
     let pool = db::lazy_pool(&url, 8, Duration::from_secs(10));
-    sqlx::query("SELECT 1")
-        .execute(&pool)
-        .await
-        .expect("PostgreSQL must be reachable");
+    if sqlx::query("SELECT 1").execute(&pool).await.is_err() {
+        assert!(
+            !required,
+            "REQUIRE_DB_TESTS=1 but DATABASE_URL is unreachable"
+        );
+        eprintln!("skipping notification email digest test: DATABASE_URL unreachable");
+        return None;
+    }
     MIGRATIONS
         .get_or_init(|| async { db::testing::migrate().await })
         .await;
-    pool
+    Some(pool)
 }
 
 async fn lock(pool: &PgPool) -> Transaction<'static, Postgres> {
     let mut tx = pool.begin().await.unwrap();
-    sqlx::query("SELECT pg_advisory_xact_lock(141410041)")
+    sqlx::query("SELECT pg_advisory_xact_lock(141410032)")
         .execute(&mut *tx)
         .await
         .unwrap();
@@ -59,12 +83,17 @@ async fn seed(pool: &PgPool) -> (Uuid, Vec<(Uuid, Uuid)>) {
     (tenant, vec![(user, member)])
 }
 
-fn request(tenant: Uuid, title: &str, kind: NotificationKind) -> NotificationRequest {
+fn request(
+    tenant: Uuid,
+    title: &str,
+    kind: NotificationKind,
+    conversation_id: Uuid,
+) -> NotificationRequest {
     NotificationRequest {
         tenant_id: tenant,
         kind,
         subject_type: SubjectType::Conversation,
-        subject_id: Uuid::new_v4(),
+        subject_id: conversation_id,
         actor_membership_id: None,
         target_membership_id: None,
         dedupe_key: format!("digest-{}", Uuid::new_v4()),
@@ -80,9 +109,30 @@ async fn add_item(
     title: &str,
     kind: NotificationKind,
 ) -> Uuid {
-    let rows = queries::fan_out(pool, &request(tenant, title, kind), &[member])
-        .await
-        .unwrap();
+    let seed = db::testing::seed_pool();
+    let customer: Uuid = sqlx::query_scalar(
+        "INSERT INTO customers (tenant_id, display_name) VALUES ($1, 'Digest test customer') RETURNING id",
+    )
+    .bind(tenant)
+    .fetch_one(&seed)
+    .await
+    .unwrap();
+    let conversation_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO conversations (tenant_id, customer_id, channel, status) \
+         VALUES ($1, $2, 'web_chat', 'open') RETURNING id",
+    )
+    .bind(tenant)
+    .bind(customer)
+    .fetch_one(&seed)
+    .await
+    .unwrap();
+    let rows = queries::fan_out(
+        pool,
+        &request(tenant, title, kind, conversation_id),
+        &[member],
+    )
+    .await
+    .unwrap();
     let notification_id = rows[0].0;
     let mut uow = db::UnitOfWork::begin_for_tenant(pool, tenant)
         .await
@@ -100,9 +150,30 @@ async fn add_over_cap_item(
     title: &str,
     kind: NotificationKind,
 ) -> Uuid {
-    let notification_id = queries::fan_out(pool, &request(tenant, title, kind), &[member])
-        .await
-        .unwrap()[0]
+    let seed = db::testing::seed_pool();
+    let customer: Uuid = sqlx::query_scalar(
+        "INSERT INTO customers (tenant_id, display_name) VALUES ($1, 'Digest test customer') RETURNING id",
+    )
+    .bind(tenant)
+    .fetch_one(&seed)
+    .await
+    .unwrap();
+    let conversation_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO conversations (tenant_id, customer_id, channel, status) \
+         VALUES ($1, $2, 'web_chat', 'open') RETURNING id",
+    )
+    .bind(tenant)
+    .bind(customer)
+    .fetch_one(&seed)
+    .await
+    .unwrap();
+    let notification_id = queries::fan_out(
+        pool,
+        &request(tenant, title, kind, conversation_id),
+        &[member],
+    )
+    .await
+    .unwrap()[0]
         .0;
     let mut uow = db::UnitOfWork::begin_for_tenant(pool, tenant)
         .await
@@ -130,7 +201,7 @@ async fn add_over_cap_item(
             pool,
             &sender,
             &cfg,
-            Utc::now(),
+            pg_now(),
             &claim,
         )
         .await
@@ -169,6 +240,16 @@ async fn cleanup(tenant: Uuid, members: &[(Uuid, Uuid)]) {
         .await
         .unwrap();
     sqlx::query("DELETE FROM notifications WHERE tenant_id = $1")
+        .bind(tenant)
+        .execute(&seed)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM conversations WHERE tenant_id = $1")
+        .bind(tenant)
+        .execute(&seed)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM customers WHERE tenant_id = $1")
         .bind(tenant)
         .execute(&seed)
         .await
@@ -229,12 +310,16 @@ async fn create_digest(
     pool: &PgPool,
     tenant: Uuid,
     member: Uuid,
-    now: chrono::DateTime<Utc>,
+    _now: chrono::DateTime<Utc>,
 ) -> Uuid {
     assert_eq!(
-        notifications::email_channel::infrastructure::digest::create_due_digests(pool, now, 8)
-            .await
-            .unwrap(),
+        notifications::email_channel::infrastructure::digest::create_due_digests(
+            pool,
+            eligible_digest_time(),
+            8,
+        )
+        .await
+        .unwrap(),
         1
     );
     let mut uow = db::UnitOfWork::begin_for_tenant(pool, tenant)
@@ -300,7 +385,9 @@ async fn set_tenant_default(pool: &PgPool, tenant: Uuid, member: Uuid, kind: &st
 #[tokio::test]
 async fn due_digests_are_delayed_idempotent_and_roll_over_by_utc_day() {
     let _guard = TEST_LOCK.lock().await;
-    let pool = pool().await;
+    let Some(pool) = pool().await else {
+        return;
+    };
     let _db_lock = lock(&pool).await;
     let (tenant, members) = seed(&pool).await;
     let member = members[0].1;
@@ -362,7 +449,9 @@ async fn due_digests_are_delayed_idempotent_and_roll_over_by_utc_day() {
 #[tokio::test]
 async fn resolved_items_are_skipped_and_empty_digest_is_sent_without_email() {
     let _guard = TEST_LOCK.lock().await;
-    let pool = pool().await;
+    let Some(pool) = pool().await else {
+        return;
+    };
     let _db_lock = lock(&pool).await;
     let (tenant, members) = seed(&pool).await;
     let member = members[0].1;
@@ -404,7 +493,9 @@ async fn resolved_items_are_skipped_and_empty_digest_is_sent_without_email() {
 async fn claimed_digest_sends_grouped_email_with_headers_and_marks_deliveries_without_cap_timestamps(
 ) {
     let _guard = TEST_LOCK.lock().await;
-    let pool = pool().await;
+    let Some(pool) = pool().await else {
+        return;
+    };
     let _db_lock = lock(&pool).await;
     let (tenant, members) = seed(&pool).await;
     let member = members[0].1;
@@ -424,7 +515,7 @@ async fn claimed_digest_sends_grouped_email_with_headers_and_marks_deliveries_wi
         NotificationKind::ConversationAssigned,
     )
     .await;
-    let now = Utc::now();
+    let now = pg_now();
     let digest = create_digest(&pool, tenant, member, now).await;
     let claims = notifications::email_channel::infrastructure::worker::claim_batch(&pool)
         .await
@@ -471,9 +562,31 @@ async fn claimed_digest_sends_grouped_email_with_headers_and_marks_deliveries_wi
     drop(uow);
     drop(messages);
 
+    let seed = db::testing::seed_pool();
+    let customer: Uuid = sqlx::query_scalar(
+        "INSERT INTO customers (tenant_id, display_name) VALUES ($1, 'Digest test customer') RETURNING id",
+    )
+    .bind(tenant)
+    .fetch_one(&seed)
+    .await
+    .unwrap();
+    let conversation_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO conversations (tenant_id, customer_id, channel, status) \
+         VALUES ($1, $2, 'web_chat', 'open') RETURNING id",
+    )
+    .bind(tenant)
+    .bind(customer)
+    .fetch_one(&seed)
+    .await
+    .unwrap();
     let immediate = queries::fan_out(
         &pool,
-        &request(tenant, "After digest", NotificationKind::EscalationNew),
+        &request(
+            tenant,
+            "After digest",
+            NotificationKind::EscalationNew,
+            conversation_id,
+        ),
         &[member],
     )
     .await
@@ -518,7 +631,9 @@ async fn claimed_digest_sends_grouped_email_with_headers_and_marks_deliveries_wi
 #[tokio::test]
 async fn send_failure_retries_then_terminally_fails_and_rejection_fails() {
     let _guard = TEST_LOCK.lock().await;
-    let pool = pool().await;
+    let Some(pool) = pool().await else {
+        return;
+    };
     let _db_lock = lock(&pool).await;
     let (tenant, members) = seed(&pool).await;
     let member = members[0].1;
@@ -530,7 +645,7 @@ async fn send_failure_retries_then_terminally_fails_and_rejection_fails() {
         NotificationKind::EscalationNew,
     )
     .await;
-    let now = Utc::now();
+    let now = pg_now();
     let digest = create_digest(&pool, tenant, member, now).await;
     let claim = notifications::email_channel::infrastructure::worker::claim_batch(&pool)
         .await
@@ -572,10 +687,20 @@ async fn send_failure_retries_then_terminally_fails_and_rejection_fails() {
     .await
     .unwrap();
     assert_eq!(retry_suppressions, 0);
-    sqlx::query("UPDATE notification_email_digests SET status='sending', claimed_until=now()+interval '1 minute', attempts=5 WHERE tenant_id=$1 AND id=$2").bind(tenant).bind(digest).execute(uow.conn()).await.unwrap();
+    sqlx::query("UPDATE notification_email_digests SET status='retry', available_at=now()-interval '1 second', claimed_until=NULL, attempts=4 WHERE tenant_id=$1 AND id=$2").bind(tenant).bind(digest).execute(uow.conn()).await.unwrap();
     uow.commit().await.unwrap();
-    let terminal = notifications::email_channel::infrastructure::digest::process_digest(
-        &pool, &failed, &cfg, now, tenant, digest,
+    let terminal_claim = notifications::email_channel::infrastructure::worker::claim_batch(&pool)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|claim| claim.id == digest && claim.row_type == "digest")
+        .expect("due retry must be reclaimed by the real claim function");
+    let terminal = notifications::email_channel::infrastructure::worker::process_claimed(
+        &pool,
+        &failed,
+        &cfg,
+        now,
+        &terminal_claim,
     )
     .await
     .unwrap();
@@ -602,7 +727,9 @@ async fn send_failure_retries_then_terminally_fails_and_rejection_fails() {
 #[tokio::test]
 async fn rejected_email_fails_digest_and_member_or_suppressed_address_skips_without_sending() {
     let _guard = TEST_LOCK.lock().await;
-    let pool = pool().await;
+    let Some(pool) = pool().await else {
+        return;
+    };
     let _db_lock = lock(&pool).await;
     let (tenant, members) = seed(&pool).await;
     let member = members[0].1;
@@ -614,7 +741,7 @@ async fn rejected_email_fails_digest_and_member_or_suppressed_address_skips_with
         NotificationKind::EscalationNew,
     )
     .await;
-    let now = Utc::now();
+    let now = pg_now();
     let digest = create_digest(&pool, tenant, member, now).await;
     let rejected_claim = notifications::email_channel::infrastructure::worker::claim_batch(&pool)
         .await
@@ -775,7 +902,9 @@ async fn rejected_email_fails_digest_and_member_or_suppressed_address_skips_with
 #[tokio::test]
 async fn a_resolved_after_creation_digest_is_marked_sent_but_never_emailed() {
     let _guard = TEST_LOCK.lock().await;
-    let pool = pool().await;
+    let Some(pool) = pool().await else {
+        return;
+    };
     let _db_lock = lock(&pool).await;
     let (tenant, members) = seed(&pool).await;
     let member = members[0].1;
@@ -787,7 +916,7 @@ async fn a_resolved_after_creation_digest_is_marked_sent_but_never_emailed() {
         NotificationKind::EscalationNew,
     )
     .await;
-    let now = Utc::now();
+    let now = pg_now();
     let digest = create_digest(&pool, tenant, member, now).await;
     let mut uow = db::UnitOfWork::begin_for_tenant(&pool, tenant)
         .await
@@ -841,7 +970,9 @@ async fn a_resolved_after_creation_digest_is_marked_sent_but_never_emailed() {
 #[tokio::test]
 async fn due_digest_run_keeps_two_tenants_separate() {
     let _guard = TEST_LOCK.lock().await;
-    let pool = pool().await;
+    let Some(pool) = pool().await else {
+        return;
+    };
     let _db_lock = lock(&pool).await;
     let (tenant_a, members_a) = seed(&pool).await;
     let (tenant_b, members_b) = seed(&pool).await;
@@ -893,7 +1024,9 @@ async fn due_digest_run_keeps_two_tenants_separate() {
 #[tokio::test]
 async fn wrong_tenant_and_unknown_claim_type_cannot_process_a_digest() {
     let _guard = TEST_LOCK.lock().await;
-    let pool = pool().await;
+    let Some(pool) = pool().await else {
+        return;
+    };
     let _db_lock = lock(&pool).await;
     let (tenant, members) = seed(&pool).await;
     let member = members[0].1;
@@ -905,29 +1038,49 @@ async fn wrong_tenant_and_unknown_claim_type_cannot_process_a_digest() {
         NotificationKind::EscalationNew,
     )
     .await;
-    let now = Utc::now();
+    let now = pg_now();
     let digest = create_digest(&pool, tenant, member, now).await;
+    let claim = notifications::email_channel::infrastructure::worker::claim_batch(&pool)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|claim| claim.id == digest && claim.row_type == "digest")
+        .expect("digest is claimed before tenant validation");
     let sender = Sender::new(email::EmailDeliveryStatus::Sent);
     let cfg = config();
     let wrong_tenant = Uuid::new_v4();
+    let wrong_claim = notifications::email_channel::infrastructure::worker::Claimed {
+        tenant_id: wrong_tenant,
+        ..claim.clone()
+    };
     assert_eq!(
-        notifications::email_channel::infrastructure::digest::process_digest(
+        notifications::email_channel::infrastructure::worker::process_claimed(
             &pool,
             &sender,
             &cfg,
             now,
-            wrong_tenant,
-            digest
+            &wrong_claim,
         )
         .await
         .unwrap(),
         notifications::email_channel::infrastructure::worker::Outcome::NotClaimed
     );
+    assert!(sender.messages.lock().await.is_empty());
+    assert_eq!(
+        notifications::email_channel::infrastructure::worker::process_claimed(
+            &pool, &sender, &cfg, now, &claim,
+        )
+        .await
+        .unwrap(),
+        notifications::email_channel::infrastructure::worker::Outcome::Sent
+    );
+    assert_eq!(sender.messages.lock().await.len(), 1);
     let unknown = notifications::email_channel::infrastructure::worker::Claimed {
         id: digest,
         tenant_id: tenant,
         kind: "unknown".into(),
         row_type: "mystery".into(),
+        attempts: claim.attempts,
     };
     assert_eq!(
         notifications::email_channel::infrastructure::worker::process_claimed(
@@ -937,14 +1090,16 @@ async fn wrong_tenant_and_unknown_claim_type_cannot_process_a_digest() {
         .unwrap(),
         notifications::email_channel::infrastructure::worker::Outcome::NotClaimed
     );
-    assert!(sender.messages.lock().await.is_empty());
+    assert_eq!(sender.messages.lock().await.len(), 1);
     cleanup(tenant, &members).await;
 }
 
 #[tokio::test]
 async fn due_digest_filters_member_preference_before_counting_items() {
     let _guard = TEST_LOCK.lock().await;
-    let pool = pool().await;
+    let Some(pool) = pool().await else {
+        return;
+    };
     let _db_lock = lock(&pool).await;
     let (tenant, members) = seed(&pool).await;
     let member = members[0].1;
@@ -1009,7 +1164,9 @@ async fn due_digest_filters_member_preference_before_counting_items() {
 #[tokio::test]
 async fn digest_rechecks_preferences_changed_after_digest_creation() {
     let _guard = TEST_LOCK.lock().await;
-    let pool = pool().await;
+    let Some(pool) = pool().await else {
+        return;
+    };
     let _db_lock = lock(&pool).await;
     let (tenant, members) = seed(&pool).await;
     let member = members[0].1;
@@ -1029,7 +1186,7 @@ async fn digest_rechecks_preferences_changed_after_digest_creation() {
         NotificationKind::ConversationAssigned,
     )
     .await;
-    let now = Utc::now();
+    let now = pg_now();
     let digest = create_digest(&pool, tenant, member, now).await;
     set_member_preference(&pool, tenant, member, "escalation.new", false).await;
     let _claims = notifications::email_channel::infrastructure::worker::claim_batch(&pool)
@@ -1044,6 +1201,7 @@ async fn digest_rechecks_preferences_changed_after_digest_creation() {
             now,
             tenant,
             digest,
+            1,
         )
         .await
         .unwrap(),
@@ -1086,7 +1244,9 @@ async fn digest_rechecks_preferences_changed_after_digest_creation() {
 #[tokio::test]
 async fn digest_with_all_preferences_off_finishes_empty_without_sending() {
     let _guard = TEST_LOCK.lock().await;
-    let pool = pool().await;
+    let Some(pool) = pool().await else {
+        return;
+    };
     let _db_lock = lock(&pool).await;
     let (tenant, members) = seed(&pool).await;
     let member = members[0].1;
@@ -1106,7 +1266,7 @@ async fn digest_with_all_preferences_off_finishes_empty_without_sending() {
         NotificationKind::ConversationAssigned,
     )
     .await;
-    let now = Utc::now();
+    let now = pg_now();
     let digest = create_digest(&pool, tenant, member, now).await;
     set_member_preference(&pool, tenant, member, "escalation.new", false).await;
     set_member_preference(&pool, tenant, member, "conversation.assigned", false).await;
@@ -1122,6 +1282,7 @@ async fn digest_with_all_preferences_off_finishes_empty_without_sending() {
             now,
             tenant,
             digest,
+            1,
         )
         .await
         .unwrap(),
@@ -1161,7 +1322,9 @@ async fn digest_with_all_preferences_off_finishes_empty_without_sending() {
 #[tokio::test]
 async fn digest_creation_respects_tenant_default_and_member_override() {
     let _guard = TEST_LOCK.lock().await;
-    let pool = pool().await;
+    let Some(pool) = pool().await else {
+        return;
+    };
     let _db_lock = lock(&pool).await;
     let (tenant, members) = seed(&pool).await;
     let member = members[0].1;
@@ -1228,7 +1391,9 @@ async fn digest_creation_respects_tenant_default_and_member_override() {
 #[tokio::test]
 async fn unsubscribe_style_preference_update_is_rechecked_before_digest_send() {
     let _guard = TEST_LOCK.lock().await;
-    let pool = pool().await;
+    let Some(pool) = pool().await else {
+        return;
+    };
     let _db_lock = lock(&pool).await;
     let (tenant, members) = seed(&pool).await;
     let member = members[0].1;
@@ -1240,7 +1405,7 @@ async fn unsubscribe_style_preference_update_is_rechecked_before_digest_send() {
         NotificationKind::EscalationNew,
     )
     .await;
-    let now = Utc::now();
+    let now = pg_now();
     let digest = create_digest(&pool, tenant, member, now).await;
     // The unsubscribe handler persists its choice directly; simulate that write after queueing.
     set_member_preference(&pool, tenant, member, "escalation.new", false).await;
@@ -1256,6 +1421,7 @@ async fn unsubscribe_style_preference_update_is_rechecked_before_digest_send() {
             now,
             tenant,
             digest,
+            1,
         )
         .await
         .unwrap(),

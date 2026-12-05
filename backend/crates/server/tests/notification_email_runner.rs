@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Timelike, Utc};
 use notifications::{
     email_channel::{
         domain::{decision::SkipReason, kind::EmailKind},
@@ -38,7 +38,7 @@ async fn pool() -> PgPool {
 
 async fn lock(pool: &PgPool) -> Transaction<'static, Postgres> {
     let mut tx = pool.begin().await.unwrap();
-    sqlx::query("SELECT pg_advisory_xact_lock(141410033)")
+    sqlx::query("SELECT pg_advisory_xact_lock(141410032)")
         .execute(&mut *tx)
         .await
         .unwrap();
@@ -69,12 +69,17 @@ async fn seed(_pool: &PgPool, n: usize) -> (Uuid, Vec<(Uuid, Uuid)>) {
     (tenant, members)
 }
 
-fn request(tenant: Uuid, key: String, kind: NotificationKind) -> NotificationRequest {
+fn request(
+    tenant: Uuid,
+    key: String,
+    kind: NotificationKind,
+    conversation_id: Uuid,
+) -> NotificationRequest {
     NotificationRequest {
         tenant_id: tenant,
         kind,
         subject_type: SubjectType::Conversation,
-        subject_id: Uuid::new_v4(),
+        subject_id: conversation_id,
         actor_membership_id: None,
         target_membership_id: None,
         dedupe_key: key,
@@ -84,9 +89,30 @@ fn request(tenant: Uuid, key: String, kind: NotificationKind) -> NotificationReq
 }
 
 async fn add(pool: &PgPool, tenant: Uuid, member: Uuid, key: &str, kind: NotificationKind) -> Uuid {
-    queries::fan_out(pool, &request(tenant, key.into(), kind), &[member])
-        .await
-        .unwrap()[0]
+    let seed = db::testing::seed_pool();
+    let customer: Uuid = sqlx::query_scalar(
+        "INSERT INTO customers (tenant_id, display_name) VALUES ($1, 'Runner customer') RETURNING id",
+    )
+    .bind(tenant)
+    .fetch_one(&seed)
+    .await
+    .unwrap();
+    let conversation_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO conversations (tenant_id, customer_id, channel, status) \
+         VALUES ($1, $2, 'web_chat', 'open') RETURNING id",
+    )
+    .bind(tenant)
+    .bind(customer)
+    .fetch_one(&seed)
+    .await
+    .unwrap();
+    queries::fan_out(
+        pool,
+        &request(tenant, key.into(), kind, conversation_id),
+        &[member],
+    )
+    .await
+    .unwrap()[0]
         .0
 }
 
@@ -169,6 +195,16 @@ async fn cleanup(tenant: Uuid, members: &[(Uuid, Uuid)]) {
         .execute(&seed)
         .await
         .unwrap();
+    sqlx::query("DELETE FROM conversations WHERE tenant_id=$1")
+        .bind(tenant)
+        .execute(&seed)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM customers WHERE tenant_id=$1")
+        .bind(tenant)
+        .execute(&seed)
+        .await
+        .unwrap();
     sqlx::query("DELETE FROM tenant_memberships WHERE tenant_id=$1")
         .bind(tenant)
         .execute(&seed)
@@ -181,6 +217,18 @@ async fn cleanup(tenant: Uuid, members: &[(Uuid, Uuid)]) {
             .await
             .unwrap();
     }
+}
+
+async fn clear_email_queue() {
+    let seed = db::testing::seed_pool();
+    sqlx::query("DELETE FROM notification_email_deliveries")
+        .execute(&seed)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM notification_email_digests")
+        .execute(&seed)
+        .await
+        .unwrap();
 }
 
 async fn run(
@@ -198,6 +246,7 @@ async fn run_once_delivers_fanout_once_and_is_idempotent_on_the_next_tick() {
     let _guard = TEST_LOCK.lock().await;
     let pool = pool().await;
     let _db_lock = lock(&pool).await;
+    clear_email_queue().await;
     let (tenant, members) = seed(&pool, 1).await;
     add(
         &pool,
@@ -222,6 +271,7 @@ async fn cap_overflow_is_created_and_sent_as_one_digest_without_a_second_daily_d
     let _guard = TEST_LOCK.lock().await;
     let pool = pool().await;
     let _db_lock = lock(&pool).await;
+    clear_email_queue().await;
     let (tenant, members) = seed(&pool, 1).await;
     for i in 0..3 {
         add(
@@ -235,23 +285,28 @@ async fn cap_overflow_is_created_and_sent_as_one_digest_without_a_second_daily_d
     }
     let sender = Sender::new(vec![]);
     let cfg = config(1);
-    let today = Utc::now().date_naive();
-    let pre_digest =
-        DateTime::from_naive_utc_and_offset(today.and_hms_opt(22, 59, 0).unwrap(), Utc);
-    let first = run(&pool, &sender, &cfg, pre_digest, 23).await;
+    let now = Utc::now();
+    let schedule_hour = now.hour() as u8;
+    let first_hour = schedule_hour.saturating_add(1).min(23);
+    let first = run(&pool, &sender, &cfg, now, first_hour).await;
     assert_eq!(first.processed, 3);
-    assert_eq!(sender.messages().await.len(), 1);
-    let digest_tick =
-        DateTime::from_naive_utc_and_offset(today.and_hms_opt(23, 1, 0).unwrap(), Utc);
-    let second = run(&pool, &sender, &cfg, digest_tick, 23).await;
-    assert_eq!(second.created_digests, 1);
+    if schedule_hour == 23 {
+        assert_eq!(first.created_digests, 1);
+        assert_eq!(sender.messages().await.len(), 2);
+    } else {
+        assert_eq!(first.created_digests, 0);
+        assert_eq!(sender.messages().await.len(), 1);
+    }
+    let digest_tick = now + chrono::Duration::minutes(1);
+    let second = run(&pool, &sender, &cfg, digest_tick, schedule_hour).await;
+    assert_eq!(second.created_digests, u64::from(schedule_hour < 23));
     assert_eq!(sender.messages().await.len(), 2);
     let third = run(
         &pool,
         &sender,
         &cfg,
         digest_tick + chrono::Duration::minutes(1),
-        23,
+        schedule_hour,
     )
     .await;
     assert_eq!(third.created_digests, 0);
@@ -264,6 +319,7 @@ async fn failed_row_does_not_abort_the_tick_and_is_not_retried_before_backoff() 
     let _guard = TEST_LOCK.lock().await;
     let pool = pool().await;
     let _db_lock = lock(&pool).await;
+    clear_email_queue().await;
     let (tenant, members) = seed(&pool, 2).await;
     for (i, (_, member)) in members.iter().enumerate() {
         add(
@@ -307,6 +363,7 @@ async fn retention_deletes_only_terminal_old_rows_and_clamps_recent_cutoffs() {
     let _guard = TEST_LOCK.lock().await;
     let pool = pool().await;
     let _db_lock = lock(&pool).await;
+    clear_email_queue().await;
     let (tenant, members) = seed(&pool, 1).await;
     let member = members[0].1;
     let statuses = [
@@ -429,6 +486,7 @@ async fn log_sender_unconfigured_status_completes_the_delivery_end_to_end() {
     let _guard = TEST_LOCK.lock().await;
     let pool = pool().await;
     let _db_lock = lock(&pool).await;
+    clear_email_queue().await;
     let (tenant, members) = seed(&pool, 1).await;
     add(
         &pool,

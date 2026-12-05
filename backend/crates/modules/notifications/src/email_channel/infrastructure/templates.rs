@@ -167,8 +167,15 @@ fn escape_html(value: &str) -> String {
     escaped
 }
 
-fn normalized_base(base: &str) -> &str {
-    base.trim_end_matches('/')
+fn normalized_base(base: &str) -> String {
+    let Ok(mut parsed) = url::Url::parse(base) else {
+        return base.trim_end_matches('/').to_owned();
+    };
+    parsed.set_query(None);
+    parsed.set_fragment(None);
+    let path = parsed.path().trim_end_matches('/').to_owned();
+    parsed.set_path(&path);
+    parsed.to_string().trim_end_matches('/').to_owned()
 }
 
 /// Builds the conversation page URL for a notification.
@@ -530,7 +537,8 @@ mod tests {
         );
         assert!(escaped_base
             .html
-            .contains("?a=1&amp;b=2/tenant/conversations/"));
+            .contains("https://dashboard.example/tenant/conversations/"));
+        assert!(!escaped_base.html.contains("a=1"));
     }
 
     #[test]

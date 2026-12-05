@@ -13,6 +13,18 @@ fn require_db() {
     );
 }
 
+async fn clear_email_queue() {
+    let seed = db::testing::seed_pool();
+    sqlx::query("DELETE FROM notification_email_deliveries")
+        .execute(&seed)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM notification_email_digests")
+        .execute(&seed)
+        .await
+        .unwrap();
+}
+
 async fn runtime_pool() -> PgPool {
     let url = std::env::var("DATABASE_URL").expect("DATABASE_URL must be configured");
     db::lazy_pool(&url, 4, std::time::Duration::from_secs(10))
@@ -192,6 +204,7 @@ async fn cleanup(mut tx: Tx, tenants: &[(Uuid, Uuid)]) {
 async fn claim_skips_locked_rows_and_tenant_reads_stay_isolated() {
     require_db();
     db::testing::migrate().await;
+    clear_email_queue().await;
     let mut seed_tx = db::testing::owner_tx().await;
     db::testing::become_platform(&mut seed_tx).await;
     let (tenant_a, member_a) = tenant_and_member(&mut seed_tx).await;
@@ -615,6 +628,7 @@ async fn notification_email_retention_clamps_future_cutoff_to_one_day() {
 async fn notification_email_claim_clamps_delivery_and_digest_leases() {
     require_db();
     db::testing::migrate().await;
+    clear_email_queue().await;
     let mut tx = db::testing::owner_tx().await;
     db::testing::become_platform(&mut tx).await;
     let (tenant, member) = tenant_and_member(&mut tx).await;
@@ -677,5 +691,39 @@ async fn notification_email_claim_clamps_delivery_and_digest_leases() {
             "short lease for {table} row {id} must be at least 30 seconds"
         );
     }
+    cleanup(tx, &[(tenant, member)]).await;
+}
+
+#[tokio::test]
+async fn notification_email_queue_stats_returns_due_aggregate_and_is_audited() {
+    require_db();
+    db::testing::migrate().await;
+    clear_email_queue().await;
+    let mut tx = db::testing::owner_tx().await;
+    db::testing::become_platform(&mut tx).await;
+    let (tenant, member) = tenant_and_member(&mut tx).await;
+    delivery_with_claim_state(&mut tx, tenant, member, "pending", 0, "none").await;
+
+    db::testing::become_runtime(&mut tx).await;
+    let (depth, oldest_due_at): (i64, Option<chrono::DateTime<chrono::Utc>>) = sqlx::query_as(
+        "SELECT queue_depth, oldest_due_at FROM xtenant.notification_email_queue_stats()",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    assert!(depth >= 1);
+    assert!(oldest_due_at.is_some_and(|available_at| available_at <= chrono::Utc::now()));
+    db::testing::become_platform(&mut tx).await;
+    let audit_count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit_logs WHERE action='xtenant.notification_email_queue_stats' \
+         AND resource_type='cross_tenant_access' AND resource_id='notification_email_queue'",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    assert!(
+        audit_count >= 1,
+        "queue stats call must leave an audit record"
+    );
     cleanup(tx, &[(tenant, member)]).await;
 }

@@ -239,8 +239,10 @@ skipped, and passes.
 - **FR-009**: Every notification email MUST contain an unsubscribe link and the standard one-click
   unsubscribe headers. The link MUST be signed, scoped to one person, one tenant and one notification kind,
   and work without signing in.
-- **FR-010**: Using an unsubscribe link MUST turn email off for that kind for that person only. A reused,
-  tampered, expired or mismatched link MUST change nothing and MUST NOT reveal whether the person exists.
+- **FR-010**: Using an unsubscribe link MUST turn email off for that kind for that person only. Repeating a
+  link while that preference is already off MUST change nothing; after the person explicitly turns it back
+  on, the same still-valid link MUST turn it off again. Tampered, expired or mismatched links MUST change
+  nothing and MUST NOT reveal whether the person exists.
 - **FR-011**: The system MUST suppress an email address after the mail server reports a permanent failure
   for it while sending (for example, the mailbox does not exist), and MUST NOT attempt further notification
   email to it while suppressed. A temporary failure MUST be retried with backoff for a bounded time and

@@ -46,6 +46,7 @@ pub struct Claimed {
     pub tenant_id: Uuid,
     pub kind: String,
     pub row_type: String,
+    pub attempts: i32,
 }
 
 /// Result of handling a claimed delivery.
@@ -74,18 +75,19 @@ impl Outcome {
 
 /// Claims due delivery and digest rows through the audited cross-tenant function.
 pub async fn claim_batch(pool: &PgPool) -> Result<Vec<Claimed>, sqlx::Error> {
-    sqlx::query_as::<_, (Uuid, Uuid, String, String)>(
-        "SELECT id, tenant_id, kind, row_type FROM xtenant.notification_email_claim()",
+    sqlx::query_as::<_, (Uuid, Uuid, String, String, i32)>(
+        "SELECT id, tenant_id, kind, row_type, attempts FROM xtenant.notification_email_claim()",
     )
     .fetch_all(pool)
     .await
     .map(|rows| {
         rows.into_iter()
-            .map(|(id, tenant_id, kind, row_type)| Claimed {
+            .map(|(id, tenant_id, kind, row_type, attempts)| Claimed {
                 id,
                 tenant_id,
                 kind,
                 row_type,
+                attempts,
             })
             .collect()
     })
@@ -100,15 +102,59 @@ pub async fn process_claimed(
     claimed: &Claimed,
 ) -> Result<Outcome, sqlx::Error> {
     match claimed.row_type.as_str() {
-        "delivery" => process_delivery(pool, sender, cfg, now, claimed.tenant_id, claimed.id).await,
+        "delivery" => {
+            process_delivery(
+                pool,
+                sender,
+                cfg,
+                now,
+                claimed.tenant_id,
+                claimed.id,
+                claimed.attempts,
+            )
+            .await
+        }
         "digest" => {
-            super::digest::process_digest(pool, sender, cfg, now, claimed.tenant_id, claimed.id)
-                .await
+            super::digest::process_digest(
+                pool,
+                sender,
+                cfg,
+                now,
+                claimed.tenant_id,
+                claimed.id,
+                claimed.attempts,
+            )
+            .await
         }
         unknown => {
             tracing::warn!(%unknown, id = %claimed.id, tenant_id = %claimed.tenant_id, "unknown notification email claim type");
             Ok(Outcome::NotClaimed)
         }
+    }
+}
+
+/// Resolves an email link target through the owning module's tenant-scoped query interface.
+pub async fn resolve_conversation_id(
+    conn: &mut sqlx::PgConnection,
+    tenant_id: Uuid,
+    subject_type: &str,
+    subject_id: Uuid,
+) -> Result<Option<Uuid>, sqlx::Error> {
+    match subject_type {
+        "conversation" => {
+            conversations::queries::conversation_id_for_notification(conn, tenant_id, subject_id)
+                .await
+        }
+        "escalation" => {
+            escalations::queries::conversation_id_for_notification(conn, tenant_id, subject_id)
+                .await
+        }
+        "tool_request" => Ok(
+            tools::queries::find_request_in_tx(conn, tenant_id, subject_id)
+                .await?
+                .map(|request| request.conversation_id),
+        ),
+        _ => Ok(None),
     }
 }
 
@@ -120,12 +166,13 @@ pub async fn process_delivery(
     now: DateTime<Utc>,
     tenant_id: Uuid,
     delivery_id: Uuid,
+    claimed_attempts: i32,
 ) -> Result<Outcome, sqlx::Error> {
-    let (kind_str, membership_id, attempts, title, body, subject_id, address) = {
+    let (kind_str, membership_id, attempts, title, body, conversation_id, address) = {
         let mut uow = db::UnitOfWork::begin_for_tenant(pool, tenant_id).await?;
         let row = sqlx::query(
             "SELECT d.status, d.kind, d.membership_id, d.attempts, n.title, n.body, \
-                    n.subject_id, n.state \
+                    n.subject_type, n.subject_id, n.state, d.claimed_until \
              FROM notification_email_deliveries d \
              JOIN notifications n ON n.id = d.notification_id AND n.tenant_id = d.tenant_id \
              WHERE d.id = $1 AND d.tenant_id = $2 \
@@ -139,7 +186,12 @@ pub async fn process_delivery(
             return Ok(Outcome::NotClaimed);
         };
         let status: String = row.try_get("status")?;
-        if status != "sending" {
+        let row_attempts: i32 = row.try_get("attempts")?;
+        let claimed_until: Option<DateTime<Utc>> = row.try_get("claimed_until")?;
+        if status != "sending"
+            || row_attempts != claimed_attempts
+            || claimed_until.is_none_or(|until| until <= now)
+        {
             return Ok(Outcome::NotClaimed);
         }
 
@@ -148,10 +200,16 @@ pub async fn process_delivery(
             sqlx::Error::Protocol("unsupported notification email kind".to_owned())
         })?;
         let membership_id: Uuid = row.try_get("membership_id")?;
-        let attempts: i32 = row.try_get("attempts")?;
+        let attempts: i32 = row_attempts;
         let title: String = row.try_get("title")?;
         let body: Option<String> = row.try_get("body")?;
         let subject_id: Uuid = row.try_get("subject_id")?;
+        let subject_type: String = row.try_get("subject_type")?;
+        let Some(conversation_id) =
+            resolve_conversation_id(uow.conn(), tenant_id, &subject_type, subject_id).await?
+        else {
+            return Ok(Outcome::NotClaimed);
+        };
         let notification_state: String = row.try_get("state")?;
 
         // Serialize policy decisions for one recipient so concurrent claims cannot exceed the cap.
@@ -238,11 +296,13 @@ pub async fn process_delivery(
                 sqlx::query(
                     "UPDATE notification_email_deliveries \
                      SET status = 'skipped', skip_reason = $3, claimed_until = NULL \
-                     WHERE id = $1 AND tenant_id = $2 AND status = 'sending'",
+             WHERE id = $1 AND tenant_id = $2 AND status = 'sending' \
+               AND attempts = $4 AND claimed_until > clock_timestamp()",
                 )
                 .bind(delivery_id)
                 .bind(tenant_id)
                 .bind(reason.as_str())
+                .bind(claimed_attempts)
                 .execute(uow.conn())
                 .await?;
                 uow.commit().await?;
@@ -253,10 +313,12 @@ pub async fn process_delivery(
                 sqlx::query(
                     "UPDATE notification_email_deliveries \
                      SET status = 'digest_pending', claimed_until = NULL \
-                     WHERE id = $1 AND tenant_id = $2 AND status = 'sending'",
+                     WHERE id = $1 AND tenant_id = $2 AND status = 'sending' \
+                       AND attempts = $3 AND claimed_until > clock_timestamp()",
                 )
                 .bind(delivery_id)
                 .bind(tenant_id)
+                .bind(claimed_attempts)
                 .execute(uow.conn())
                 .await?;
                 uow.commit().await?;
@@ -265,15 +327,20 @@ pub async fn process_delivery(
             }
             Decision::SendNow => {}
         }
-        sqlx::query(
+        let reserved = sqlx::query(
             "UPDATE notification_email_deliveries SET sent_at = $3 \
-             WHERE id = $1 AND tenant_id = $2 AND status = 'sending'",
+             WHERE id = $1 AND tenant_id = $2 AND status = 'sending' \
+               AND attempts = $4 AND claimed_until > clock_timestamp()",
         )
         .bind(delivery_id)
         .bind(tenant_id)
         .bind(now)
+        .bind(claimed_attempts)
         .execute(uow.conn())
         .await?;
+        if reserved.rows_affected() == 0 {
+            return Ok(Outcome::NotClaimed);
+        }
         uow.commit().await?;
         (
             kind_str,
@@ -281,7 +348,7 @@ pub async fn process_delivery(
             attempts.max(0) as u32,
             title,
             body.unwrap_or_default(),
-            subject_id,
+            conversation_id,
             address,
         )
     };
@@ -304,22 +371,25 @@ pub async fn process_delivery(
             kind,
             title: &title,
             body: &body,
-            subject_id,
+            subject_id: conversation_id,
         },
         &Links {
             dashboard_base: &cfg.dashboard_base,
             unsubscribe_token: &token,
         },
     );
-    let result = sender
-        .send(email::EmailMessage {
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(10 * 60),
+        sender.send(email::EmailMessage {
             to: address.clone(),
             extra_headers: rendered.headers,
             subject: rendered.subject,
             body_text: rendered.text,
             body_html: Some(rendered.html),
-        })
-        .await;
+        }),
+    )
+    .await
+    .unwrap_or_else(|_| email::EmailDeliveryStatus::Failed("send timeout".to_owned()));
 
     let outcome = match result {
         email::EmailDeliveryStatus::Sent
@@ -329,11 +399,13 @@ pub async fn process_delivery(
             let updated = sqlx::query(
                 "UPDATE notification_email_deliveries \
                  SET status = 'sent', sent_at = $3, claimed_until = NULL \
-                 WHERE id = $1 AND tenant_id = $2 AND status = 'sending'",
+                 WHERE id = $1 AND tenant_id = $2 AND status = 'sending' \
+                   AND attempts = $4 AND claimed_until > clock_timestamp()",
             )
             .bind(delivery_id)
             .bind(tenant_id)
             .bind(now)
+            .bind(claimed_attempts)
             .execute(uow.conn())
             .await?;
             uow.commit().await?;
@@ -350,10 +422,12 @@ pub async fn process_delivery(
                 sqlx::query(
                     "UPDATE notification_email_deliveries \
                      SET status = 'failed', sent_at = NULL, claimed_until = NULL \
-                     WHERE id = $1 AND tenant_id = $2 AND status = 'sending'",
+                     WHERE id = $1 AND tenant_id = $2 AND status = 'sending' \
+                       AND attempts = $3 AND claimed_until > clock_timestamp()",
                 )
                 .bind(delivery_id)
                 .bind(tenant_id)
+                .bind(claimed_attempts)
                 .execute(uow.conn())
                 .await?
             } else {
@@ -361,11 +435,13 @@ pub async fn process_delivery(
                 sqlx::query(
                     "UPDATE notification_email_deliveries \
                      SET status = 'retry', sent_at = NULL, available_at = $3, claimed_until = NULL \
-                     WHERE id = $1 AND tenant_id = $2 AND status = 'sending'",
+                     WHERE id = $1 AND tenant_id = $2 AND status = 'sending' \
+                       AND attempts = $4 AND claimed_until > clock_timestamp()",
                 )
                 .bind(delivery_id)
                 .bind(tenant_id)
                 .bind(available_at)
+                .bind(claimed_attempts)
                 .execute(uow.conn())
                 .await?
             };
@@ -383,10 +459,12 @@ pub async fn process_delivery(
             let updated = sqlx::query(
                 "UPDATE notification_email_deliveries \
                  SET status = 'failed', sent_at = NULL, claimed_until = NULL \
-                 WHERE id = $1 AND tenant_id = $2 AND status = 'sending'",
+                 WHERE id = $1 AND tenant_id = $2 AND status = 'sending' \
+                   AND attempts = $3 AND claimed_until > clock_timestamp()",
             )
             .bind(delivery_id)
             .bind(tenant_id)
+            .bind(claimed_attempts)
             .execute(uow.conn())
             .await?;
             if updated.rows_affected() > 0 {

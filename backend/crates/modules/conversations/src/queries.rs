@@ -48,6 +48,21 @@ pub async fn conversation_row_in_tx(
         .map_err(|error| into_sqlx(error.into()))
 }
 
+/// Returns a live conversation id only when it belongs to the caller's tenant.
+pub async fn conversation_id_for_notification(
+    conn: &mut sqlx::PgConnection,
+    tenant_id: Uuid,
+    id: Uuid,
+) -> sqlx::Result<Option<Uuid>> {
+    sqlx::query_scalar(
+        "SELECT id FROM conversations WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL",
+    )
+    .bind(tenant_id)
+    .bind(id)
+    .fetch_optional(conn)
+    .await
+}
+
 /// A conversation's full detail including customer, assignee, last
 /// message preview, and participants, scoped to `(tenant_id, id)`.
 /// Returns `None` when the conversation is missing or soft-deleted.
