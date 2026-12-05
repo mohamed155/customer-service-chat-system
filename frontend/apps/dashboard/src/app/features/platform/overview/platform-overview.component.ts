@@ -97,7 +97,7 @@ export class PlatformOverviewComponent {
   constructor() {
     effect(() => {
       const summary = this.store.summary();
-      if (summary && !this.fromValue()) {
+      if (summary && !this.fromValue() && !this.toValue()) {
         this.fromValue.set(summary.range.from);
         this.toValue.set(summary.range.to);
       }
