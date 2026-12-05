@@ -148,6 +148,7 @@ export class SettingsComponent {
   protected readonly teamLink = `/${APP_PATHS.tenant.base}/${APP_PATHS.tenant.team}`;
   protected readonly billingLink = `/${APP_PATHS.tenant.base}/${APP_PATHS.tenant.billing}`;
   protected readonly toolsLink = `/${APP_PATHS.tenant.base}/${APP_PATHS.tenant.settingsTools}`;
+  protected readonly notificationPreferencesLink = `/${APP_PATHS.tenant.base}/${APP_PATHS.tenant.settingsNotifications}`;
 
   protected errorKey(error: ApiError | null): string {
     return errorMessageKey(error ?? { code: 'unknown_error', message: '', status: 0 });

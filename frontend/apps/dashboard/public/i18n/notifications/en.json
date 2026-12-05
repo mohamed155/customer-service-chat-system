@@ -1,0 +1,52 @@
+{
+  "page": {
+    "title": "Email notification preferences",
+    "description": "Choose which notification emails you receive and when they arrive."
+  },
+  "kind": {
+    "escalationNew": "New escalation",
+    "conversationAssigned": "Conversation assigned",
+    "aiResponseFailed": "AI response failed",
+    "toolApprovalRequired": "Tool approval required"
+  },
+  "mode": {
+    "immediate": "Immediately",
+    "digest": "In a daily digest"
+  },
+  "source": {
+    "label": "Value comes from:",
+    "you": "your choice",
+    "workspace": "workspace default",
+    "platform": "platform default"
+  },
+  "member": {
+    "title": "Email notifications",
+    "subtitle": "Choose which email notifications you receive and how often."
+  },
+  "defaults": {
+    "title": "Workspace defaults",
+    "subtitle": "Set the starting email preferences for your workspace.",
+    "inheritance": "Members who have never chosen a preference inherit these defaults."
+  },
+  "control": {
+    "enabled": "Email enabled",
+    "mode": "Delivery timing",
+    "modeFor": "Delivery timing for {kind}"
+  },
+  "suppressed": {
+    "message": "Email to your address is paused because it could not receive messages. Fix the address issue, then re-enable email here."
+  },
+  "state": {
+    "loading": "Loading email preferences…",
+    "loadingDefaults": "Loading workspace defaults…",
+    "saved": "Your changes have been saved."
+  },
+  "action": {
+    "retry": "Try again",
+    "save": "Save preferences",
+    "saveDefaults": "Save workspace defaults",
+    "saving": "Saving…",
+    "reenable": "Re-enable email",
+    "reenabling": "Re-enabling…"
+  }
+}

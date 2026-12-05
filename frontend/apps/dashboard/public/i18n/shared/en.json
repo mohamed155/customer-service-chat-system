@@ -195,6 +195,10 @@
       "title": "Settings",
       "subtitle": "Workspace preferences and security"
     },
+    "notificationPreferences": {
+      "title": "Email notification preferences",
+      "subtitle": "Choose which notification emails you receive and when they arrive"
+    },
     "toolsSettings": {
       "title": "AI Tool Settings",
       "subtitle": "Manage built-in and custom AI tools"

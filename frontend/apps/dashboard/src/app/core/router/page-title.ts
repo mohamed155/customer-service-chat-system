@@ -22,6 +22,7 @@ export type PageTitleKey =
   | 'integrations'
   | 'analytics'
   | 'settings'
+  | 'notificationPreferences'
   | 'toolsSettings'
   | 'team'
   | 'inviteAccept'
@@ -112,6 +113,10 @@ export const PAGE_TITLES: Readonly<Record<PageTitleKey, PageTitleEntry>> = {
     subtitle: marker('pages.analytics.subtitle'),
   },
   settings: { title: marker('pages.settings.title'), subtitle: marker('pages.settings.subtitle') },
+  notificationPreferences: {
+    title: marker('pages.notificationPreferences.title'),
+    subtitle: marker('pages.notificationPreferences.subtitle'),
+  },
   toolsSettings: {
     title: marker('pages.toolsSettings.title'),
     subtitle: marker('pages.toolsSettings.subtitle'),

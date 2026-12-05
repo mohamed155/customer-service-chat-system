@@ -34,7 +34,9 @@
     "billing": "Billing",
     "billingHint": "Plan, usage and invoices",
     "tools": "AI tools",
-    "toolsHint": "Which tools the AI agent may use"
+    "toolsHint": "Which tools the AI agent may use",
+    "notifications": "Email notifications",
+    "notificationsHint": "Choose email preferences and delivery timing"
   },
   "tools": {
     "title": "AI Tool Settings",
