@@ -845,7 +845,6 @@ async fn all_five_tenant_roles_can_access_inbox() {
 // ── T021: Performance test (SC-004) ─────────────────────────────────────────
 
 #[tokio::test]
-#[ignore]
 async fn list_under_one_second_with_one_thousand_notifications() {
     let Some(pool) = get_pool().await else { return };
     db::testing::migrate().await;

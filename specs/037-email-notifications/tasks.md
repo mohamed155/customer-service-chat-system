@@ -59,20 +59,20 @@ documented order; another member or tenant cannot be read or written.
 **Independent test**: create a notification for a member whose preferences allow email; exactly one
 email reaches the capturing sender and the in-app notification still exists.
 
-- [ ] T030 [US1] Write the delivery intent inside `queries::fan_out`'s transaction, joined to its
+- [x] T030 [US1] Write the delivery intent inside `queries::fan_out`'s transaction, joined to its
   `RETURNING` rows, in `backend/crates/modules/notifications/src/queries.rs`; tests that a redelivered
   event creates no second intent and that the in-app insert is unchanged
-- [ ] T031 [P] [US1] Templates in `ec/infrastructure/templates.rs`: one per kind, text and HTML, English
+- [x] T031 [P] [US1] Templates in `ec/infrastructure/templates.rs`: one per kind, text and HTML, English
   catalog with fallback, one escaping function, links from `PUBLIC_DASHBOARD_URL` only; tests for markup,
   header injection, long text, right-to-left text and another tenant's text never appearing
-- [ ] T032 [US1] Delivery worker in `ec/infrastructure/worker.rs`: claim through the `xtenant` function
+- [x] T032 [US1] Delivery worker in `ec/infrastructure/worker.rs`: claim through the `xtenant` function
   with a lease, per-row tenant Unit of Work, member active and address checks, preference decision,
   send, record `sent`/`retry`/`failed` with backoff and jitter and a bounded attempt count; started from
   `spawn_workers` in `backend/crates/server/src/main.rs`
-- [ ] T033 [US1] Integration tests in `backend/crates/server/tests/notification_email.rs`: one email per
+- [x] T033 [US1] Integration tests in `backend/crates/server/tests/notification_email.rs`: one email per
   notification, retry safety (at most one repeat after a crash), removed member, no valid address, log
   sender, in-app path unchanged
-- [ ] T034 [US1] Metrics (sent, skipped by reason, failed, queue depth, oldest age) in
+- [x] T034 [US1] Metrics (sent, skipped by reason, failed, queue depth, oldest age) in
   `ec/infrastructure/metrics.rs`, with no address, body or token in any field
 
 ## Phase 5: US4 Protect the inbox and sender reputation (PR 3)
@@ -81,15 +81,15 @@ email reaches the capturing sender and the in-app notification still exists.
 **Independent test**: a burst over the cap sends the cap now and the rest in one digest; a permanent
 rejection suppresses the address.
 
-- [ ] T040 [US4] Hourly cap under a per-member advisory lock in the worker's decision; over-cap items
+- [x] T040 [US4] Hourly cap under a per-member advisory lock in the worker's decision; over-cap items
   become `digest_pending`; tests with concurrent workers never exceed the cap
-- [ ] T041 [US4] Daily digest in `ec/infrastructure/digest.rs`: once per member and UTC day, unresolved
+- [x] T041 [US4] Daily digest in `ec/infrastructure/digest.rs`: once per member and UTC day, unresolved
   items only, grouped by kind, nothing sent when empty, unique per `(membership, day)`; tests including
   an item resolved before the digest
-- [ ] T042 [US4] Suppression: `suppress_address` on a permanent rejection, skip while suppressed, a
+- [x] T042 [US4] Suppression: `suppress_address` on a permanent rejection, skip while suppressed, a
   temporary failure never suppresses; `POST /notification-preferences/email/reenable` with audit
   `notification_email.suppressed` and `.reenabled`; tests including another tenant unaffected
-- [ ] T043 [US4] Retention sweep in the worker using the `xtenant` retention function; test that old rows
+- [x] T043 [US4] Retention sweep in the worker using the `xtenant` retention function; test that old rows
   go and preferences and open suppressions stay
 
 ## Phase 6: US3 Stop the emails without logging in (PR 3)
@@ -98,18 +98,18 @@ rejection suppresses the address.
 **Independent test**: use the link from a sent email signed out; the kind is off; tampered, expired,
 cross-tenant and reused links change nothing.
 
-- [ ] T050 [US3] Token signer and verifier in `ec/infrastructure/unsubscribe_token.rs` (HMAC-SHA256, key
+- [x] T050 [US3] Token signer and verifier in `ec/infrastructure/unsubscribe_token.rs` (HMAC-SHA256, key
   ids, rotation overlap, expiry) with unit tests including a rotated key and a changed byte
-- [ ] T051 [US3] `POST /notification-emails/unsubscribe` in `ec/api/unsubscribe.rs`: public route, rate
+- [x] T051 [US3] `POST /notification-emails/unsubscribe` in `ec/api/unsubscribe.rs`: public route, rate
   limited, uniform `204`, audit `notification_email.unsubscribed`, no `GET` handler; integration tests in
   `backend/crates/server/tests/notification_email_unsubscribe.rs` (valid, reused, tampered, expired,
   wrong tenant, removed member, `GET` changes nothing, rate limit)
-- [ ] T052 [US3] Add `List-Unsubscribe` and `List-Unsubscribe-Post` headers and the visible link to every
+- [x] T052 [US3] Add `List-Unsubscribe` and `List-Unsubscribe-Post` headers and the visible link to every
   template; test that every kind carries them
 
 ## Phase 7: US5 Notification list stays fast (PR 3)
 
-- [ ] T060 [US5] Remove `#[ignore]` from `list_under_one_second_with_one_thousand_notifications` in
+- [x] T060 [US5] Remove `#[ignore]` from `list_under_one_second_with_one_thousand_notifications` in
   `backend/crates/server/tests/notifications.rs`, make it stable under one second in CI, and update
   `specs/027-notifications/tasks.md` (T054) and its quickstart
 
