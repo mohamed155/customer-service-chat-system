@@ -24,7 +24,7 @@
 //! - `queries` — inbox listing, unread count, state transitions.
 //! - `worker` — background jobs (retention, maybe digest).
 //! - `routes` — Axum handlers mounted under `/api/v1/notifications`.
-//! - `email_channel::domain` — pure email preference, delivery decision, digest and unsubscribe claims.
+//! - `email_channel` — email preference API, use cases, PostgreSQL adapter and pure domain rules.
 //!
 //! # Dependencies
 //! - `authz` — authorization checks for notification-scoped endpoints.

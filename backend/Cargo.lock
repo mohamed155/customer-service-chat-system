@@ -3068,6 +3068,7 @@ name = "notifications"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "audit-log",
  "authz",
  "axum",
  "chrono",
