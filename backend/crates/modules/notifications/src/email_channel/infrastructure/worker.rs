@@ -48,7 +48,7 @@ pub enum Outcome {
 }
 
 impl Outcome {
-    const fn as_str(&self) -> &'static str {
+    pub(crate) const fn as_str(&self) -> &'static str {
         match self {
             Self::Sent => "sent",
             Self::Retried => "retried",
@@ -77,6 +77,27 @@ pub async fn claim_batch(pool: &PgPool) -> Result<Vec<Claimed>, sqlx::Error> {
             })
             .collect()
     })
+}
+
+/// Dispatches a claimed email row to its delivery or digest processor.
+pub async fn process_claimed(
+    pool: &PgPool,
+    sender: &dyn email::EmailSender,
+    cfg: &DeliveryConfig,
+    now: DateTime<Utc>,
+    claimed: &Claimed,
+) -> Result<Outcome, sqlx::Error> {
+    match claimed.row_type.as_str() {
+        "delivery" => process_delivery(pool, sender, cfg, now, claimed.tenant_id, claimed.id).await,
+        "digest" => {
+            super::digest::process_digest(pool, sender, cfg, now, claimed.tenant_id, claimed.id)
+                .await
+        }
+        unknown => {
+            tracing::warn!(%unknown, id = %claimed.id, tenant_id = %claimed.tenant_id, "unknown notification email claim type");
+            Ok(Outcome::NotClaimed)
+        }
+    }
 }
 
 /// Processes one delivery row. SMTP runs only after the decision transaction has committed.
