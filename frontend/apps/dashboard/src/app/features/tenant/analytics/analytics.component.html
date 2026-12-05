@@ -36,7 +36,10 @@
   </app-toolbar>
   @if (store.rangeInvalid()) {
     <app-inline-alert tone="error">{{
-      'insights.analytics.rangeInvalid' | transloco
+      (store.rangeIncomplete()
+        ? 'insights.analytics.rangeIncomplete'
+        : 'insights.analytics.rangeInvalid'
+      ) | transloco
     }}</app-inline-alert>
   }
   @if (store.loading()) {

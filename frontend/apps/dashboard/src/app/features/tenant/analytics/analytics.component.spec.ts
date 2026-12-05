@@ -92,6 +92,19 @@ describe('AnalyticsComponent', () => {
     });
   });
 
+  it('announces that both dates are required for a custom range', async () => {
+    getSummary.mockReturnValue(of({ data: MOCK_SUMMARY }));
+    await TestBed.compileComponents();
+    const fixture = TestBed.createComponent(AnalyticsComponent);
+    const store = fixture.componentRef.injector.get(AnalyticsStore);
+    store.setCustomRange('', '2026-03-12');
+    await fixture.whenStable();
+    const alert = (fixture.nativeElement as HTMLElement).querySelector('[role="alert"]');
+    expect(alert?.textContent).toContain('Enter both From and To dates');
+    expect(getSummary).not.toHaveBeenCalled();
+    expect(getTimeseries).not.toHaveBeenCalled();
+  });
+
   it('renders seven metric cards when all values present', async () => {
     getSummary.mockReturnValue(of({ data: MOCK_SUMMARY }));
     await TestBed.compileComponents();

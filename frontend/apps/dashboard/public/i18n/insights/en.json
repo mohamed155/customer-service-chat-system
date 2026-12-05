@@ -36,6 +36,7 @@
     "websiteWidget": "Website widget",
     "errorTitle": "Something went wrong",
     "retry": "Try again",
+    "rangeIncomplete": "Enter both From and To dates",
     "rangeInvalid": "From date must be on or before To date",
     "conversations": "Conversations",
     "aiResolutionRate": "AI resolution rate",
