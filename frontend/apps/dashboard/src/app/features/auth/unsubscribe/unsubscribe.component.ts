@@ -2,6 +2,7 @@ import {
   afterNextRender,
   ChangeDetectionStrategy,
   Component,
+  computed,
   ElementRef,
   effect,
   inject,
@@ -21,7 +22,7 @@ import { APP_PATHS } from '../../../core/router/app-paths';
 import { ErrorReferenceComponent } from '../../../shared/components/error-reference/error-reference.component';
 import { AuthCardComponent } from '../auth-card/auth-card.component';
 
-type UnsubscribeState = 'working' | 'done' | 'missing-token' | 'rate-limited' | 'error';
+type UnsubscribeState = 'confirm' | 'working' | 'done' | 'missing-token' | 'rate-limited' | 'error';
 
 @Component({
   selector: 'app-unsubscribe',
@@ -71,6 +72,12 @@ type UnsubscribeState = 'working' | 'done' | 'missing-token' | 'rate-limited' | 
         font: inherit;
         cursor: pointer;
       }
+      button.primary {
+        border-color: var(--app-accent);
+        background: var(--app-accent);
+        color: var(--app-accent-ink);
+        font-weight: 650;
+      }
       a:focus-visible,
       button:focus-visible {
         outline: 3px solid var(--app-accent-soft);
@@ -97,6 +104,22 @@ export class UnsubscribeComponent {
   protected readonly state = signal<UnsubscribeState>('missing-token');
   protected readonly error = signal<ApiError | null>(null);
   protected readonly title = marker('notifications.unsubscribe.title');
+  protected readonly headingKey = computed(() => {
+    switch (this.state()) {
+      case 'confirm':
+        return marker('notifications.unsubscribe.confirmHeading');
+      case 'working':
+        return marker('notifications.unsubscribe.title');
+      case 'done':
+        return marker('notifications.unsubscribe.doneHeading');
+      case 'missing-token':
+        return marker('notifications.unsubscribe.missingHeading');
+      case 'rate-limited':
+        return marker('notifications.unsubscribe.rateLimitedHeading');
+      case 'error':
+        return marker('notifications.unsubscribe.errorHeading');
+    }
+  });
   protected readonly preferencesUrl = `/${APP_PATHS.tenant.base}/${APP_PATHS.tenant.settingsNotifications}`;
 
   constructor() {
@@ -115,16 +138,16 @@ export class UnsubscribeComponent {
         return;
       }
       this.token = token;
-      void this.removeTokenThenSubmit();
+      void this.removeTokenThenConfirm();
     });
   }
 
-  protected async retry(): Promise<void> {
+  protected async requestUnsubscribe(): Promise<void> {
     if (!this.token || this.requestActive) return;
     await this.submit();
   }
 
-  private async removeTokenThenSubmit(): Promise<void> {
+  private async removeTokenThenConfirm(): Promise<void> {
     try {
       const navigated = await this.router.navigate([], {
         relativeTo: this.route,
@@ -136,7 +159,7 @@ export class UnsubscribeComponent {
     } catch {
       this.removeQueryFromHistory();
     }
-    await this.submit();
+    this.state.set('confirm');
   }
 
   private async submit(): Promise<void> {

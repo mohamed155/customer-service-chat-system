@@ -132,9 +132,10 @@ then try a tampered, expired and reused link.
 
 **Acceptance Scenarios**:
 
-1. **Given** an email with an unsubscribe link, **When** the recipient opens the page, **Then** email for
-   that notification kind is turned off for that person only, and they see a confirmation with a link to
-   the full preferences page. Merely fetching the link without running the page changes nothing.
+1. **Given** an email with an unsubscribe link, **When** the recipient opens the page and confirms,
+   **Then** email for that notification kind is turned off for that person only, and they see a
+   confirmation with a link to the full preferences page. Merely fetching the link or opening the page
+   without confirming changes nothing.
 2. **Given** a mail app that sends the one-click unsubscribe request, **When** it arrives, **Then** the
    same change is made without any page being shown.
 3. **Given** a link whose signature was altered or that names another person or tenant, **When** it is
@@ -327,8 +328,8 @@ skipped, and passes.
   show the inherited value.
 - `POST /api/v1/notification-preferences/email/reenable`: ask to lift the caller's own suppression.
 - `POST /api/v1/notification-emails/unsubscribe`: public, token-authenticated, rate limited, no session.
-  It serves both the one-click header and the dashboard's confirmation page. No `GET` ever changes a
-  preference, so mail scanners that open links cannot unsubscribe anyone.
+  It serves both the one-click header and the dashboard page, which asks for a confirmation click before
+  posting. No `GET` ever changes a preference, so mail scanners that open links cannot unsubscribe anyone.
 - Errors use RFC 9457 Problem Details with no internals. The unsubscribe endpoints return the same
   response for an unknown person and a bad token.
 - The OpenAPI document and the generated client are updated.

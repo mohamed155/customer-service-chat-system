@@ -126,8 +126,8 @@ recipient lands on a working page.
 - [ ] T071 [US2] Tenant-defaults section shown only with `settings.manage`, inheriting values displayed;
   specs including the hidden state
 - [ ] T072 [US3] Public unsubscribe page `/unsubscribe` in
-  `frontend/apps/dashboard/src/app/features/auth/unsubscribe/`: posts the token on load, shows the
-  result, links to preferences; no referrer leak; specs
+  `frontend/apps/dashboard/src/app/features/auth/unsubscribe/`: asks for one click, then posts the
+  token, shows the result, links to preferences; no referrer leak; specs
 - [ ] T073 [P] i18n catalog keys for all new text and `pnpm lint:i18n` clean; route and navigation entry in
   `frontend/apps/dashboard/src/app/core/router/app-paths.ts`
 - [ ] T074 End-to-end journey in `frontend/e2e/`: notification, email in Mailpit, unsubscribe, preference

@@ -58,7 +58,15 @@ test('public unsubscribe removes the token and posts exactly once', async ({ pag
 
   await page.goto('/unsubscribe?token=abc');
   await expect(page).toHaveURL(/\/unsubscribe$/);
-  await expect(page.getByRole('status')).toContainText('Updating your email preferences');
+  await expect(page.getByRole('heading', { name: 'Stop these emails?' })).toBeVisible();
+  await page.waitForLoadState('networkidle');
+  expect(requests).toEqual([]);
+  expect(await page.locator('body').innerText()).not.toContain('abc');
+  await page.getByRole('button', { name: 'Unsubscribe' }).evaluate((button) => {
+    button.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    button.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  });
+  await expect.poll(() => requests.length).toBe(1);
   expect(requests).toEqual([{ method: 'POST', body: { token: 'abc' } }]);
   await finishRequest?.();
   await expect(page.getByRole('status')).toContainText('You will no longer get these emails');
@@ -85,6 +93,9 @@ test('rate limited unsubscribe can be retried successfully', async ({ page }) =>
   });
 
   await page.goto('/unsubscribe?token=retry-token');
+  await expect(page.getByRole('heading', { name: 'Stop these emails?' })).toBeVisible();
+  expect(calls).toBe(0);
+  await page.getByRole('button', { name: 'Unsubscribe' }).click();
   await expect(page.getByRole('alert')).toContainText('Please try again shortly');
   await page.getByRole('button', { name: 'Try again' }).click();
   await expect(page.getByRole('status')).toContainText('You will no longer get these emails');

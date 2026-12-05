@@ -71,7 +71,7 @@ No `GET` on this path changes anything.
 
 Every notification email carries `List-Unsubscribe: <https://{dashboard}/api/v1/notification-emails/unsubscribe?token=...>`
 and `List-Unsubscribe-Post: List-Unsubscribe=One-Click`. The visible link in the body opens the dashboard
-page `/unsubscribe?token=...`, which posts the token.
+page `/unsubscribe?token=...`, which asks for a confirmation click before posting the token.
 
 ## Permissions summary
 

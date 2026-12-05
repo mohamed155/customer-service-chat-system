@@ -39,26 +39,39 @@ describe('UnsubscribeComponent', () => {
     expect(api.unsubscribe).not.toHaveBeenCalled();
   });
 
-  it('removes the token from the URL before the request resolves and posts once', async () => {
+  it('removes the token and waits for confirmation before posting once', async () => {
     const response = new Subject<{ data: undefined }>();
     const fixture = mount(
       { token: 'private-token' },
       vi.fn(() => response),
     );
-    // The navigation promise resolves before the API call begins.
-    await vi.waitFor(() => expect(api.unsubscribe).toHaveBeenCalledOnce());
+    await vi.waitFor(() =>
+      expect((fixture.nativeElement as HTMLElement).textContent).toContain('Stop these emails?'),
+    );
     expect(navigate).toHaveBeenCalledWith([], {
       relativeTo: expect.anything(),
       queryParams: {},
       queryParamsHandling: '',
       replaceUrl: true,
     });
-    expect(api.unsubscribe).toHaveBeenCalledOnce();
+    await Promise.resolve();
+    expect(api.unsubscribe).not.toHaveBeenCalled();
+    const element = fixture.nativeElement as HTMLElement;
+    expect(element.textContent).not.toContain('private-token');
+    expect(document.activeElement?.id).toBe('unsubscribe-result-heading');
+    const unsubscribe = Array.from(element.querySelectorAll('button')).find((button) =>
+      button.textContent?.includes('Unsubscribe'),
+    );
+    unsubscribe?.click();
+    unsubscribe?.click();
+    await vi.waitFor(() => expect(api.unsubscribe).toHaveBeenCalledOnce());
     expect(api.unsubscribe).toHaveBeenCalledWith('private-token');
-    expect((fixture.nativeElement as HTMLElement).textContent).not.toContain('private-token');
     fixture.detectChanges();
     fixture.detectChanges();
     expect(api.unsubscribe).toHaveBeenCalledOnce();
+    const pendingButton = (fixture.nativeElement as HTMLElement).querySelector('button');
+    expect(pendingButton?.disabled).toBe(true);
+    expect(pendingButton?.getAttribute('aria-busy')).toBe('true');
     response.next({ data: undefined });
     response.complete();
     await vi.waitFor(() =>
@@ -81,6 +94,12 @@ describe('UnsubscribeComponent', () => {
       .mockReturnValueOnce(throwError(() => ({ status: 429, code: 'rate_limited' })))
       .mockReturnValueOnce(of({ data: undefined }));
     const fixture = mount({ token: 'private-token' }, unsubscribe);
+    await vi.waitFor(() =>
+      expect((fixture.nativeElement as HTMLElement).textContent).toContain('Stop these emails?'),
+    );
+    Array.from((fixture.nativeElement as HTMLElement).querySelectorAll('button'))
+      .find((button) => button.textContent?.includes('Unsubscribe'))
+      ?.click();
     await vi.waitFor(() =>
       expect((fixture.nativeElement as HTMLElement).textContent).toContain(
         'Please try again shortly.',
@@ -111,6 +130,12 @@ describe('UnsubscribeComponent', () => {
       )
       .mockReturnValueOnce(of({ data: undefined }));
     const fixture = mount({ token: 'private-token' }, unsubscribe);
+    await vi.waitFor(() =>
+      expect((fixture.nativeElement as HTMLElement).textContent).toContain('Stop these emails?'),
+    );
+    Array.from((fixture.nativeElement as HTMLElement).querySelectorAll('button'))
+      .find((button) => button.textContent?.includes('Unsubscribe'))
+      ?.click();
     await vi.waitFor(() =>
       expect((fixture.nativeElement as HTMLElement).textContent).toContain(
         'We could not update your email preferences.',

@@ -58,7 +58,8 @@ email worker --> claim due rows (xtenant function, SKIP LOCKED, lease)
                                               --> permanent rejection: suppress the address
 digest tick (same worker) --> per member with digest_pending items and no digest today:
                  build one digest of the unresolved items --> send --> mark items sent
-browser --> /unsubscribe page --> POST /api/v1/notification-emails/unsubscribe (public, token)
+browser --> /unsubscribe page --> confirmation click
+  --> POST /api/v1/notification-emails/unsubscribe (public, token)
 browser --> preferences page --> /api/v1/notification-preferences and tenant defaults
 ```
 

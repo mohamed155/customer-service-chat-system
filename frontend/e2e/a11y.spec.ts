@@ -318,23 +318,27 @@ for (const theme of ['light', 'dark'] as const) {
   });
 }
 
-test('public email unsubscribe page has no serious or critical accessibility violation', async ({
+test('public email unsubscribe confirmation has no serious or critical accessibility violation', async ({
   page,
 }) => {
+  let unsubscribeRequests = 0;
   await page.route('**/api/v1/**', (route) => {
     const path = new URL(route.request().url()).pathname.replace('/api/v1', '');
-    return path === '/notification-emails/unsubscribe'
-      ? route.fulfill({ status: 204 })
-      : route.fulfill({
-          status: 401,
-          contentType: 'application/json',
-          body: JSON.stringify({
-            error: { code: 'unauthenticated', message: 'Sign in', details: [] },
-          }),
-        });
+    if (path === '/notification-emails/unsubscribe') {
+      unsubscribeRequests += 1;
+      return route.fulfill({ status: 204 });
+    }
+    return route.fulfill({
+      status: 401,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        error: { code: 'unauthenticated', message: 'Sign in', details: [] },
+      }),
+    });
   });
   await page.goto('/unsubscribe?token=axe-token');
-  await expect(page.getByRole('status')).toContainText('You will no longer get these emails');
+  await expect(page.getByRole('heading', { name: 'Stop these emails?' })).toBeVisible();
+  expect(unsubscribeRequests).toBe(0);
 
   const results = await new AxeBuilder({ page }).withTags(TAGS).analyze();
   expect(
