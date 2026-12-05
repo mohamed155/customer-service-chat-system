@@ -16,6 +16,7 @@
     "apply": "Apply",
     "zeroTitle": "No data yet",
     "zeroDescription": "Platform figures will appear once tenants, conversations, and AI usage are recorded.",
+    "rangeInvalid": "From date must be on or before To date",
     "range": "Range: {from} – {to} · Generated at {generated}",
     "systemHealth": "System Health",
     "tenants": "Total Tenants",

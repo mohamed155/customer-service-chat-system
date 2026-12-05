@@ -1,12 +1,48 @@
 <app-page-container>
   <app-page-header [title]="'platform.overview.title' | transloco" />
 
+  <div class="controls">
+    <tui-textfield>
+      <input
+        tuiTextfield
+        type="date"
+        [ngModel]="fromValue()"
+        (ngModelChange)="fromValue.set($event)"
+        [attr.aria-label]="'platform.overview.fromDate' | transloco"
+      />
+    </tui-textfield>
+    <tui-textfield>
+      <input
+        tuiTextfield
+        type="date"
+        [ngModel]="toValue()"
+        (ngModelChange)="toValue.set($event)"
+        [attr.aria-label]="'platform.overview.toDate' | transloco"
+      />
+    </tui-textfield>
+    <app-button variant="primary" size="sm" (pressed)="store.setRange(fromValue(), toValue())">{{
+      'platform.overview.apply' | transloco
+    }}</app-button>
+  </div>
+  @if (store.rangeInvalid()) {
+    <app-inline-alert tone="error">{{
+      'platform.overview.rangeInvalid' | transloco
+    }}</app-inline-alert>
+  }
+
   @if (store.loading() && !store.summary()) {
     <app-loading-state [label]="'platform.overview.loading' | transloco" />
   } @else if (store.error(); as error) {
     <app-inline-alert tone="error" [requestId]="error.requestId">{{
       errorKey(error) | transloco
     }}</app-inline-alert>
+    <app-button
+      variant="secondary"
+      size="sm"
+      (pressed)="store.load({ from: store.from() ?? undefined, to: store.to() ?? undefined })"
+    >
+      {{ 'platform.common.retry' | transloco }}
+    </app-button>
     @if (store.summary(); as summary) {
       <div class="cards">
         @for (card of metricCards(summary); track card.metric.id) {
@@ -20,30 +56,6 @@
       </div>
     }
   } @else if (store.summary(); as summary) {
-    <div class="controls">
-      <tui-textfield>
-        <input
-          tuiTextfield
-          type="date"
-          [ngModel]="fromValue()"
-          (ngModelChange)="fromValue.set($event)"
-          [attr.aria-label]="'platform.overview.fromDate' | transloco"
-        />
-      </tui-textfield>
-      <tui-textfield>
-        <input
-          tuiTextfield
-          type="date"
-          [ngModel]="toValue()"
-          (ngModelChange)="toValue.set($event)"
-          [attr.aria-label]="'platform.overview.toDate' | transloco"
-        />
-      </tui-textfield>
-      <app-button variant="primary" size="sm" (pressed)="store.setRange(fromValue(), toValue())">{{
-        'platform.overview.apply' | transloco
-      }}</app-button>
-    </div>
-
     @if (isZeroState(summary)) {
       <app-empty-state
         icon="@tui.chart-line"

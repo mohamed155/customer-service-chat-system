@@ -14,6 +14,7 @@ describe('PlatformOverviewComponent', () => {
   let storeMock: {
     summary: ReturnType<typeof vi.fn>;
     loading: ReturnType<typeof vi.fn>;
+    rangeInvalid: ReturnType<typeof vi.fn>;
     error: ReturnType<typeof vi.fn>;
     from: ReturnType<typeof vi.fn>;
     to: ReturnType<typeof vi.fn>;
@@ -44,14 +45,20 @@ describe('PlatformOverviewComponent', () => {
   };
 
   async function setup(overrides?: {
-    summary?: typeof populatedSummary;
+    summary?: typeof populatedSummary | null;
+    failed?: boolean;
+    loading?: boolean;
+    rangeInvalid?: boolean;
     hasDiagnostics?: boolean;
   }) {
     permissions = { has: vi.fn() };
     storeMock = {
-      summary: vi.fn(() => overrides?.summary ?? populatedSummary),
-      loading: vi.fn(() => false),
-      error: vi.fn(() => null),
+      summary: vi.fn(() =>
+        overrides?.summary === undefined ? populatedSummary : overrides.summary,
+      ),
+      loading: vi.fn(() => overrides?.loading ?? false),
+      rangeInvalid: vi.fn(() => overrides?.rangeInvalid ?? false),
+      error: vi.fn(() => (overrides?.failed ? { code: 'unknown_error', requestId: null } : null)),
       from: vi.fn(() => null),
       to: vi.fn(() => null),
       load: vi.fn(),
@@ -88,6 +95,32 @@ describe('PlatformOverviewComponent', () => {
     fixture = TestBed.createComponent(PlatformOverviewComponent);
     fixture.detectChanges();
   }
+
+  it('shows labelled date controls while the first request is loading', async () => {
+    await setup({ summary: null, loading: true });
+    const inputs = (fixture.nativeElement as HTMLElement).querySelectorAll('input[type="date"]');
+    expect(inputs).toHaveLength(2);
+    expect(inputs[0].getAttribute('aria-label')).toBeTruthy();
+    expect(inputs[1].getAttribute('aria-label')).toBeTruthy();
+  });
+
+  it('announces an invalid date range', async () => {
+    await setup({ rangeInvalid: true });
+    const alert = (fixture.nativeElement as HTMLElement).querySelector('[role="alert"]');
+    expect(alert?.textContent).toContain('From date must be on or before To date');
+  });
+
+  it('shows date controls and retries after an initial failure', async () => {
+    await setup({ summary: null, failed: true });
+    const element = fixture.nativeElement as HTMLElement;
+    expect(element.querySelectorAll('input[type="date"]')).toHaveLength(2);
+    const retry = Array.from(element.querySelectorAll('button')).find((button) =>
+      button.textContent?.includes('Try again'),
+    );
+    expect(retry).toBeDefined();
+    retry?.click();
+    expect(storeMock.load).toHaveBeenCalledWith({ from: undefined, to: undefined });
+  });
 
   it('renders tenant total and AI sub-texts from a populated summary', async () => {
     await setup();
