@@ -3072,6 +3072,7 @@ dependencies = [
  "axum",
  "chrono",
  "db",
+ "email",
  "escalations",
  "hex",
  "identity",

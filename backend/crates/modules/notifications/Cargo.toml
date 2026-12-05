@@ -22,6 +22,7 @@ uuid.workspace = true
 # Path dependencies
 authz = { path = "../authz" }
 identity = { path = "../identity" }
+email = { path = "../email" }
 tenancy = { path = "../tenancy" }
 escalations = { path = "../escalations" }
 
