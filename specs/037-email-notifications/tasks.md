@@ -119,25 +119,24 @@ again if the member explicitly re-enables it first.
 **Goal**: people can see and change their preferences, administrators the defaults, and an unsubscribed
 recipient lands on a working page.
 
-- [ ] T070 [US2] Preferences store and page in
+- [x] T070 [US2] Preferences store and page in
   `frontend/apps/dashboard/src/app/features/tenant/settings/notification-preferences/` with loading,
   empty, error and permission-denied states, the suppression banner and re-enable, keyboard and
   right-to-left support; specs for each state
-- [ ] T071 [US2] Tenant-defaults section shown only with `settings.manage`, inheriting values displayed;
+- [x] T071 [US2] Tenant-defaults section shown only with `settings.manage`, inheriting values displayed;
   specs including the hidden state
-- [ ] T072 [US3] Public unsubscribe page `/unsubscribe` in
+- [x] T072 [US3] Public unsubscribe page `/unsubscribe` in
   `frontend/apps/dashboard/src/app/features/auth/unsubscribe/`: asks for one click, then posts the
   token, shows the result, links to preferences; no referrer leak; specs
-- [ ] T073 [P] i18n catalog keys for all new text and `pnpm lint:i18n` clean; route and navigation entry in
+- [x] T073 [P] i18n catalog keys for all new text and `pnpm lint:i18n` clean; route and navigation entry in
   `frontend/apps/dashboard/src/app/core/router/app-paths.ts`
-- [ ] T074 End-to-end journey in `frontend/e2e/`: notification, email in Mailpit, unsubscribe, preference
-  off
+- [x] T074 End-to-end journey in `frontend/e2e/`: notification, email, unsubscribe, and preference off (mocked journey); the real-backend Mailpit walk is T082.
 
 ## Phase 9: Polish and cross-cutting
 
-- [ ] T080 [P] Module README for `notifications` (template: `docs/architecture/module-readme-template.md`)
+- [x] T080 [P] Module README for `notifications` (template: `docs/architecture/module-readme-template.md`)
   with endpoints, tables, events and permissions; ADR-024 status check
-- [ ] T081 [P] Runbook `docs/runbooks/notification-email.md`: configuration, key rotation, suppression
+- [x] T081 [P] Runbook `docs/runbooks/notification-email.md`: configuration, key rotation, suppression
   support steps, queue depth alert
 - [ ] T082 Full verification: `cargo fmt --check`, `clippy -D warnings`, `REQUIRE_DB_TESTS=1 cargo nextest
   run --workspace`, module boundaries, frontend lint, i18n, format, build, tests, markdownlint; walk
