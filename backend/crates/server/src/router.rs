@@ -1929,6 +1929,7 @@ mod tests {
             log_format: LogFormat::Pretty,
             smtp_url: None,
             smtp_from: None,
+            email: config::EmailConfig::default(),
             public_dashboard_url: String::new(),
             ai_key_encryption_key: None,
             integration_secrets_key: None,

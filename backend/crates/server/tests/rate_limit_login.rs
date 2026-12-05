@@ -72,6 +72,7 @@ fn test_config_with_fail_mode(redis_url: &str, fail_mode: &str) -> config::AppCo
         log_format: config::LogFormat::Pretty,
         smtp_url: None,
         smtp_from: None,
+        email: config::EmailConfig::default(),
         public_dashboard_url: "http://localhost:4200".into(),
         db_max_connections: 2,
         db_acquire_timeout_ms: 5000,

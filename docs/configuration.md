@@ -95,6 +95,11 @@ openssl rand -base64 32
 | `SHUTDOWN_GRACE_SECONDS` | The shutdown period the platform allows. When the stop signal arrives `/ready` fails at once and the server keeps accepting for half of this value (at most 5 s) so a load balancer can stop routing to it; then it drains the requests in flight. It does not cap the drain: keep the orchestrator's own stop timeout above it. `0` means no delay. | `10` | no |
 | `SMTP_URL` | SMTP connection string (e.g. `smtp://user:pass@smtp.example.com:587`). Unset disables email sending. | — | yes |
 | `SMTP_FROM` | `From` address for outgoing emails. | — | no |
+| `APP_EMAIL_UNSUBSCRIBE_KEYS` | Comma-separated `kid:secret` pairs; first signs and all verify. IDs must be unique and secrets at least 32 bytes. Required with SMTP. | — | yes |
+| `APP_EMAIL_HOURLY_CAP` | Maximum immediate notification emails per member per hour (1–1000). | `20` | no |
+| `APP_EMAIL_DIGEST_HOUR_UTC` | Daily digest hour in UTC (0–23). | `8` | no |
+| `APP_EMAIL_DELIVERY_RETENTION_DAYS` | Retention for terminal delivery records, in days (at least 1). | `90` | no |
+| `APP_EMAIL_UNSUBSCRIBE_TTL_DAYS` | Lifetime of unsubscribe links, in days (at least 1). | `180` | no |
 | `SSE_REVALIDATE_SECS` | Seconds between tenant event stream authorization checks. Accepts integers from 5 to 300. | 15 | no |
 | `PUBLIC_DASHBOARD_URL` | Public-facing dashboard URL used in emails and redirects. Must be `http://` or `https://`. Default is `https://dashboard.example.com` in `production`/`staging` and `http://localhost:4200` in `development`/`test`. | environment-dependent | no |
 | `APP_RUN_MODE` | Which parts of the server this process runs: `api` (dashboard, platform and `/auth` routes, API docs), `gateway` (public widget, integration-hook and channel-webhook routes), `worker` (background workers and sweepers, no routes except probes) or `all`. Every mode serves `/health`, `/ready` and `/metrics`. An unknown value stops the process at startup. **Use `all` until realtime fan-out moves to Redis** (ADR-009 RT1): in a split deployment, events produced in one process are not delivered to clients connected to another. `gateway` doesn't load `APP_AI_KEY_ENCRYPTION_KEY`, so a gateway deployment doesn't need it. A blank or unknown value stops the process. | `all` | no |

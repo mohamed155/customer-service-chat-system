@@ -27,6 +27,7 @@ fn make_state_with(hsts_max_age: u64, adjust: impl FnOnce(&mut config::AppConfig
         log_format: config::LogFormat::Pretty,
         smtp_url: None,
         smtp_from: None,
+        email: config::EmailConfig::default(),
         public_dashboard_url: "http://localhost:4200".into(),
         db_max_connections: 1,
         db_acquire_timeout_ms: 1000,

@@ -467,6 +467,86 @@ fn positive_env<T: std::str::FromStr + PartialOrd + Default>(
     }
 }
 
+/// Settings for notification email delivery and unsubscribe links.
+#[derive(Clone, PartialEq)]
+pub struct EmailConfig {
+    pub unsubscribe_keys: Vec<(String, String)>,
+    pub hourly_cap: u32,
+    pub digest_hour_utc: u8,
+    pub delivery_retention_days: u32,
+    pub unsubscribe_ttl_days: u32,
+}
+
+impl Default for EmailConfig {
+    fn default() -> Self {
+        Self {
+            unsubscribe_keys: Vec::new(),
+            hourly_cap: 20,
+            digest_hour_utc: 8,
+            delivery_retention_days: 90,
+            unsubscribe_ttl_days: 180,
+        }
+    }
+}
+
+impl fmt::Debug for EmailConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("EmailConfig")
+            .field("unsubscribe_keys", &"[REDACTED]")
+            .field("hourly_cap", &self.hourly_cap)
+            .field("digest_hour_utc", &self.digest_hour_utc)
+            .field("delivery_retention_days", &self.delivery_retention_days)
+            .field("unsubscribe_ttl_days", &self.unsubscribe_ttl_days)
+            .finish()
+    }
+}
+
+impl EmailConfig {
+    fn from_env(smtp_configured: bool) -> Result<Self, ConfigError> {
+        let mut keys = Vec::new();
+        if let Ok(value) = env::var("APP_EMAIL_UNSUBSCRIBE_KEYS") {
+            for pair in value.split(',') {
+                let (id, secret) = pair.split_once(':').ok_or_else(|| {
+                    ConfigError("APP_EMAIL_UNSUBSCRIBE_KEYS requires kid:secret pairs".into())
+                })?;
+                if id.trim().is_empty()
+                    || id != id.trim()
+                    || secret.trim().is_empty()
+                    || secret.len() < 32
+                    || keys.iter().any(|(existing, _)| existing == id)
+                {
+                    return Err(ConfigError(
+                        "APP_EMAIL_UNSUBSCRIBE_KEYS has an invalid or duplicate key".into(),
+                    ));
+                }
+                keys.push((id.to_owned(), secret.to_owned()));
+            }
+        }
+        if smtp_configured && keys.is_empty() {
+            return Err(ConfigError(
+                "APP_EMAIL_UNSUBSCRIBE_KEYS is required when SMTP_URL is set".into(),
+            ));
+        }
+        fn number(name: &str, default: u32, min: u32, max: u32) -> Result<u32, ConfigError> {
+            match env::var(name) {
+                Err(env::VarError::NotPresent) => Ok(default),
+                value => value
+                    .ok()
+                    .and_then(|v| v.parse::<u32>().ok())
+                    .filter(|n| (min..=max).contains(n))
+                    .ok_or_else(|| ConfigError(format!("{name} must be between {min} and {max}"))),
+            }
+        }
+        Ok(Self {
+            unsubscribe_keys: keys,
+            hourly_cap: number("APP_EMAIL_HOURLY_CAP", 20, 1, 1000)?,
+            digest_hour_utc: number("APP_EMAIL_DIGEST_HOUR_UTC", 8, 0, 23)? as u8,
+            delivery_retention_days: number("APP_EMAIL_DELIVERY_RETENTION_DAYS", 90, 1, u32::MAX)?,
+            unsubscribe_ttl_days: number("APP_EMAIL_UNSUBSCRIBE_TTL_DAYS", 180, 1, u32::MAX)?,
+        })
+    }
+}
+
 #[derive(Clone, PartialEq)]
 pub struct AppConfig {
     pub database_url: String,
@@ -478,6 +558,7 @@ pub struct AppConfig {
     pub log_format: LogFormat,
     pub smtp_url: Option<String>,
     pub smtp_from: Option<String>,
+    pub email: EmailConfig,
     pub public_dashboard_url: String,
     pub ai_key_encryption_key: Option<String>,
     pub integration_secrets_key: Option<String>,
@@ -548,6 +629,7 @@ impl fmt::Debug for AppConfig {
             .field("docs_enabled", &self.docs_enabled)
             .field("smtp_url", &smtp_url)
             .field("smtp_from", &self.smtp_from)
+            .field("email", &self.email)
             .field("public_dashboard_url", &self.public_dashboard_url)
             .field("shutdown_grace_seconds", &self.shutdown_grace_seconds)
             .field("ai_key_encryption_key", &ai_key)
@@ -718,6 +800,7 @@ impl AppConfig {
 
         let smtp_url = env::var("SMTP_URL").ok();
         let smtp_from = env::var("SMTP_FROM").ok();
+        let email = EmailConfig::from_env(smtp_url.is_some())?;
 
         let ai_key_encryption_key = if !dashboard_secrets {
             None
@@ -896,6 +979,7 @@ impl AppConfig {
             redis_url: required("REDIS_URL")?,
             smtp_url,
             smtp_from,
+            email,
             public_dashboard_url,
             ai_key_encryption_key,
             integration_secrets_key,
@@ -1118,6 +1202,11 @@ mod tests {
                 "READY_PROBE_TIMEOUT_MS",
                 "SHUTDOWN_GRACE_SECONDS",
                 "APP_DOCS_ENABLED",
+                "APP_EMAIL_UNSUBSCRIBE_KEYS",
+                "APP_EMAIL_HOURLY_CAP",
+                "APP_EMAIL_DIGEST_HOUR_UTC",
+                "APP_EMAIL_DELIVERY_RETENTION_DAYS",
+                "APP_EMAIL_UNSUBSCRIBE_TTL_DAYS",
                 "SMTP_URL",
                 "SMTP_FROM",
                 "PUBLIC_DASHBOARD_URL",
@@ -1195,6 +1284,11 @@ mod tests {
                 "READY_PROBE_TIMEOUT_MS",
                 "SHUTDOWN_GRACE_SECONDS",
                 "APP_DOCS_ENABLED",
+                "APP_EMAIL_UNSUBSCRIBE_KEYS",
+                "APP_EMAIL_HOURLY_CAP",
+                "APP_EMAIL_DIGEST_HOUR_UTC",
+                "APP_EMAIL_DELIVERY_RETENTION_DAYS",
+                "APP_EMAIL_UNSUBSCRIBE_TTL_DAYS",
                 "SMTP_URL",
                 "SMTP_FROM",
                 "PUBLIC_DASHBOARD_URL",
@@ -1427,6 +1521,10 @@ mod tests {
             ("APP_ENVIRONMENT", "development"),
             ("CORS_ALLOWED_ORIGINS", "http://localhost:4200"),
             ("SMTP_URL", "smtp://user:pass@smtp.example.com:587"),
+            (
+                "APP_EMAIL_UNSUBSCRIBE_KEYS",
+                "dev:abcdefghijklmnopqrstuvwxyz012345",
+            ),
             ("SMTP_FROM", "alerts@example.com"),
             (
                 "APP_AI_KEY_ENCRYPTION_KEY",
@@ -1844,6 +1942,55 @@ mod tests {
                 err.contains(key) && err.contains(why),
                 "{key}={value}: {err}"
             );
+        }
+    }
+    #[test]
+    #[serial_test::serial]
+    fn email_configuration_validates_keys_and_limits() {
+        let _guard = EnvGuard::setup(&[]);
+        let config = EmailConfig::from_env(false).unwrap();
+        assert_eq!(
+            (
+                config.hourly_cap,
+                config.digest_hour_utc,
+                config.delivery_retention_days,
+                config.unsubscribe_ttl_days
+            ),
+            (20, 8, 90, 180)
+        );
+        assert!(EmailConfig::from_env(true).is_err());
+        for value in [
+            "",
+            ":abcdefghijklmnopqrstuvwxyz012345",
+            "id:",
+            "id:short",
+            "id:abcdefghijklmnopqrstuvwxyz012345,id:abcdefghijklmnopqrstuvwxyz012345",
+        ] {
+            env::set_var("APP_EMAIL_UNSUBSCRIBE_KEYS", value);
+            assert!(
+                EmailConfig::from_env(true).is_err(),
+                "invalid keys accepted"
+            );
+        }
+        env::set_var(
+            "APP_EMAIL_UNSUBSCRIBE_KEYS",
+            format!("first:{},second:{}", "x".repeat(32), "y".repeat(32)),
+        );
+        let config = EmailConfig::from_env(true).unwrap();
+        assert!(!format!("{config:?}").contains(&"x".repeat(32)));
+        for (key, invalid) in [
+            ("APP_EMAIL_HOURLY_CAP", "0"),
+            ("APP_EMAIL_HOURLY_CAP", "1001"),
+            ("APP_EMAIL_DIGEST_HOUR_UTC", "24"),
+            ("APP_EMAIL_DELIVERY_RETENTION_DAYS", "0"),
+            ("APP_EMAIL_UNSUBSCRIBE_TTL_DAYS", "0"),
+        ] {
+            env::set_var(key, invalid);
+            assert!(
+                EmailConfig::from_env(true).is_err(),
+                "{key} accepted {invalid}"
+            );
+            env::remove_var(key);
         }
     }
 }

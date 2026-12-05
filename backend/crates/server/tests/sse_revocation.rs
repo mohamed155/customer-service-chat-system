@@ -30,6 +30,7 @@ fn test_config(redis_url: String) -> config::AppConfig {
         log_format: config::LogFormat::Pretty,
         smtp_url: None,
         smtp_from: None,
+        email: config::EmailConfig::default(),
         public_dashboard_url: ORIGIN.into(),
         db_max_connections: 2,
         db_acquire_timeout_ms: 5000,
