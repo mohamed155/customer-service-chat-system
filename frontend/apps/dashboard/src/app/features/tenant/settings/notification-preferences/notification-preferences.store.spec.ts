@@ -1,5 +1,5 @@
 import { TestBed } from '@angular/core/testing';
-import { of, throwError } from 'rxjs';
+import { of, Subject, throwError } from 'rxjs';
 import { PermissionsService } from '../../../../core/authz/permissions.service';
 import { NotificationPreferencesApiService } from '../../../../core/api/notification-preferences-api.service';
 import {
@@ -95,6 +95,95 @@ describe('NotificationPreferencesStore', () => {
 
     expect(api.reenableEmail).toHaveBeenCalledOnce();
     expect(api.getPreferences).toHaveBeenCalledOnce();
+  });
+
+  it('refreshes inherited values after defaults save while retaining dirty member rows', () => {
+    permissions.has.mockReturnValue(true);
+    const inheritedRefresh = preferences.map((row) => ({ ...row }));
+    inheritedRefresh[1] = { ...inheritedRefresh[1], enabled: false, source: 'tenant' };
+    api.getPreferences
+      .mockReturnValueOnce(
+        of({ data: { data: { preferences, emailStatus: { suppressed: false } } } }),
+      )
+      .mockReturnValueOnce(
+        of({
+          data: {
+            data: { preferences: inheritedRefresh, emailStatus: { suppressed: false } },
+          },
+        }),
+      );
+    const store = createStore();
+    store.setPreference('escalation.new', { enabled: false });
+    store.setDefault('tool.approval_required', { enabled: false });
+    store.saveDefaults();
+
+    expect(store.preferences()[0].enabled).toBe(false);
+    expect(store.preferences()[1]).toMatchObject({ enabled: false, source: 'tenant' });
+    expect(store.preferencesDirty()).toBe(true);
+    expect(store.defaultsSaving()).toBe('success');
+  });
+
+  it('does not replace preference rows when re-enable refreshes suppression state', () => {
+    const store = createStore();
+    store.setPreference('escalation.new', { enabled: false, mode: 'digest' });
+    store.reenableEmail();
+
+    expect(store.preferences()[0]).toMatchObject({ enabled: false, mode: 'digest' });
+    expect(store.preferencesDirty()).toBe(true);
+  });
+
+  it('retains a re-enable API error for retry and clears it on the next attempt', () => {
+    api.reenableEmail
+      .mockReturnValueOnce(
+        throwError(() => ({ status: 503, code: 'service_unavailable', requestId: 'req-42' })),
+      )
+      .mockReturnValueOnce(of({ data: undefined }));
+    const store = createStore();
+    store.reenableEmail();
+    expect(store.reenableError()?.requestId).toBe('req-42');
+    store.reenableEmail();
+    expect(store.reenableError()).toBeNull();
+  });
+
+  it('ignores a member-save response after the active tenant changes', () => {
+    const saveResponse = new Subject<{
+      data: { data: { preferences: typeof preferences; emailStatus: { suppressed: boolean } } };
+    }>();
+    api.updatePreferences.mockReturnValue(saveResponse);
+    TestBed.configureTestingModule({
+      providers: [
+        provideTenantStore(),
+        NotificationPreferencesStore,
+        { provide: NotificationPreferencesApiService, useValue: api },
+        { provide: PermissionsService, useValue: permissions },
+      ],
+    });
+    tenantStore().activate(testTenant('tenant-1'));
+    const secondTenantPreferences = preferences.map((row) => ({ ...row, enabled: false }));
+    api.getPreferences
+      .mockReturnValueOnce(
+        of({ data: { data: { preferences, emailStatus: { suppressed: false } } } }),
+      )
+      .mockReturnValueOnce(
+        of({
+          data: {
+            data: {
+              preferences: secondTenantPreferences,
+              emailStatus: { suppressed: false },
+            },
+          },
+        }),
+      );
+    const store = TestBed.inject(NotificationPreferencesStore);
+    store.setPreference('escalation.new', { enabled: false });
+    store.save();
+    tenantStore().switchTo(testTenant('tenant-2'));
+    saveResponse.next({
+      data: { data: { preferences, emailStatus: { suppressed: false } } },
+    });
+
+    expect(store.preferences().every((row) => row.enabled === false)).toBe(true);
+    expect(store.saving()).toBe('idle');
   });
 
   it('requests and saves workspace defaults only with settings.manage', () => {

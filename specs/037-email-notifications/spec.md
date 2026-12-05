@@ -337,7 +337,8 @@ skipped, and passes.
 ## UX States *(mandatory if UI changes)*
 
 - **Loading**: the preferences page shows a skeleton for the table of kinds.
-- **Empty**: a tenant with no notification kinds enabled shows an explanation, not an empty table.
+- **Empty**: when every email kind is disabled, the page keeps the controls visible and explains that
+  no email will be sent while in-app notifications continue to arrive.
 - **Error**: a failed load or save shows an error with a retry and keeps the unsaved choices.
 - **Permission denied**: the tenant-defaults section is hidden for people without `settings.manage`; the
   personal section is always available to members.

@@ -98,6 +98,7 @@
   },
   "userMenu": {
     "label": "User menu",
+    "notificationPreferences": "Email notification preferences",
     "signOut": "Sign out"
   },
   "updateBanner": {

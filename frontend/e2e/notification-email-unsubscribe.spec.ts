@@ -149,3 +149,76 @@ test('notification preferences save only the changed kind', async ({ page }) => 
     preferences: [{ kind: 'escalation.new', enabled: false, mode: 'immediate' }],
   });
 });
+
+test('captured email unsubscribe link turns its preference off in the member page', async ({
+  page,
+}) => {
+  const token = 'captured-template-token';
+  const emailFixture = {
+    headers: {
+      // Mirrors templates.rs unsubscribe_page_link: /unsubscribe?token=<percent-encoded token>.
+      'List-Unsubscribe': `<${new URL(`/unsubscribe?token=${encodeURIComponent(token)}`, 'http://dashboard.test')}>`,
+    },
+  };
+  const capturedUrl = new URL(emailFixture.headers['List-Unsubscribe'].slice(1, -1));
+  const memberIdentity = {
+    ...identity,
+    memberships: [
+      {
+        ...identity.memberships[0],
+        permissions: ['overview.view'],
+      },
+    ],
+  };
+  let unsubscribed = false;
+
+  await page.route('**/api/v1/**', async (route) => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname.replace('/api/v1', '');
+    if (path === '/me') {
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(memberIdentity),
+      });
+    }
+    if (path === '/platform/access-session') return noPlatformAccess(route);
+    if (path === '/notification-emails/unsubscribe' && request.method() === 'POST') {
+      expect(request.postDataJSON()).toEqual({ token });
+      unsubscribed = true;
+      return route.fulfill({ status: 204 });
+    }
+    if (path === '/notification-preferences' && request.method() === 'GET') {
+      const currentPreferences = preferences.map((preference) =>
+        unsubscribed && preference.kind === 'conversation.assigned'
+          ? { ...preference, enabled: false }
+          : preference,
+      );
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          data: { preferences: currentPreferences, emailStatus: { suppressed: false } },
+        }),
+      });
+    }
+    return route.fulfill({ status: 404, contentType: 'application/json', body: '{}' });
+  });
+
+  await page.goto(`${capturedUrl.pathname}${capturedUrl.search}`);
+  await expect(page.getByRole('heading', { name: 'Stop these emails?' })).toBeVisible();
+  await page.getByRole('button', { name: 'Unsubscribe' }).click();
+  await expect(page.getByRole('status')).toContainText('You will no longer get these emails');
+  expect(unsubscribed).toBe(true);
+
+  await page.getByRole('link', { name: 'Manage notification settings' }).click();
+  await expect(page.getByRole('heading', { name: 'Email notification preferences' })).toBeVisible();
+  const assignmentRow = page.locator('.row').filter({ hasText: 'Conversation assigned' });
+  await expect(assignmentRow.locator('input[type="checkbox"]')).not.toBeChecked();
+
+  await page.getByRole('button', { name: 'User menu' }).click();
+  const preferencesLink = page.getByRole('menuitem', { name: 'Email notification preferences' });
+  await expect(preferencesLink).toHaveAttribute('href', '/tenant/settings/notifications');
+  await preferencesLink.click();
+  await expect(page).toHaveURL(/\/tenant\/settings\/notifications$/);
+});

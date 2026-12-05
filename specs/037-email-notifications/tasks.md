@@ -121,8 +121,8 @@ recipient lands on a working page.
 
 - [x] T070 [US2] Preferences store and page in
   `frontend/apps/dashboard/src/app/features/tenant/settings/notification-preferences/` with loading,
-  empty, error and permission-denied states, the suppression banner and re-enable, keyboard and
-  right-to-left support; specs for each state
+  empty (all email kinds disabled), error and permission-denied states, the suppression banner and
+  re-enable, keyboard and right-to-left support; specs for each state
 - [x] T071 [US2] Tenant-defaults section shown only with `settings.manage`, inheriting values displayed;
   specs including the hidden state
 - [x] T072 [US3] Public unsubscribe page `/unsubscribe` in
@@ -130,7 +130,9 @@ recipient lands on a working page.
   token, shows the result, links to preferences; no referrer leak; specs
 - [x] T073 [P] i18n catalog keys for all new text and `pnpm lint:i18n` clean; route and navigation entry in
   `frontend/apps/dashboard/src/app/core/router/app-paths.ts`
-- [x] T074 End-to-end journey in `frontend/e2e/`: notification, email, unsubscribe, and preference off (mocked journey); the real-backend Mailpit walk is T082.
+- [x] T074 End-to-end journey in `frontend/e2e/`: mocked captured email `List-Unsubscribe` link,
+  unsubscribe confirmation and POST, then the changed preference read as off; the real-backend
+  Mailpit walk is T082.
 
 ## Phase 9: Polish and cross-cutting
 

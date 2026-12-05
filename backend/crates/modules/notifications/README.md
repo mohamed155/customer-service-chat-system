@@ -109,8 +109,8 @@ separate outbox event.
 
 Audit actions: `notification_defaults.updated`, `notification_email.suppressed`,
 `notification_email.reenabled`, `notification_email.unsubscribed`, and the bounded queue-function
-actions `notification_email_claim`, `notification_email_retention`, and
-`notification_email_queue_stats`.
+actions `xtenant.notification_email_claim`, `xtenant.notification_email_retention`, and
+`xtenant.notification_email_queue_stats` (the exact action strings stored by `xtenant._audit`).
 
 ## Configuration
 
@@ -132,9 +132,9 @@ process-local unsubscribe key; links signed by that key stop working after resta
 ## Tests
 
 Pure preference, decision, digest, template, and token tests are beside their implementation under
-`src/email_channel/`. PostgreSQL API and worker tests are in `backend/crates/server/tests/`;
-cross-tenant coverage is in `backend/crates/shared/db/tests/tenant_isolation.rs` and
-`notification_email_xtenant.rs`. With the isolated PostgreSQL and Redis services up, run
+`src/email_channel/`. Run the following commands from `backend/`. PostgreSQL API and worker tests are
+in `crates/server/tests/`; cross-tenant coverage is in `crates/shared/db/tests/tenant_isolation.rs`
+and `notification_email_xtenant.rs`. With the isolated PostgreSQL and Redis services up, run
 `REQUIRE_DB_TESTS=1 cargo nextest run -p server --test notification_email` and the related
 preference, unsubscribe, and `notifications` integration tests. Run the cross-tenant tests with
 `REQUIRE_DB_TESTS=1 cargo nextest run -p db --test tenant_isolation --test notification_email_xtenant`.

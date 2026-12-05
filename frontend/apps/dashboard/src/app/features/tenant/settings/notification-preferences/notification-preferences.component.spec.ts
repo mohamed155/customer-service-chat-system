@@ -3,7 +3,7 @@ import { TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 import { provideMockStore } from '@ngrx/store/testing';
 import { provideTaiga } from '@taiga-ui/core';
-import { of, throwError } from 'rxjs';
+import { of, Subject, throwError } from 'rxjs';
 import { Permission } from '../../../../core/authz/permissions';
 import { PermissionsService } from '../../../../core/authz/permissions.service';
 import { NotificationPreferencesApiService } from '../../../../core/api/notification-preferences-api.service';
@@ -135,5 +135,119 @@ describe('NotificationPreferencesComponent', () => {
     fixture.detectChanges();
     expect((fixture.nativeElement as HTMLElement).textContent).toContain('Workspace defaults');
     expect(api.getDefaults).toHaveBeenCalledOnce();
+  });
+
+  it('keeps member controls available when workspace defaults fail to load', async () => {
+    api.getDefaults.mockReturnValue(
+      throwError(() => ({ status: 503, code: 'service_unavailable', requestId: 'defaults-1' })),
+    );
+    const fixture = mount(['settings.manage']);
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    const element = fixture.nativeElement as HTMLElement;
+    expect(element.querySelectorAll('input[type="checkbox"]')).toHaveLength(4);
+    expect(element.textContent).toContain('New escalation');
+    expect(element.querySelector('app-error-reference')).not.toBeNull();
+    expect(element.querySelectorAll('button').length).toBeGreaterThan(0);
+    Array.from(element.querySelectorAll('button'))
+      .find((button) => button.textContent?.includes('Try again'))
+      ?.click();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(api.getPreferences).toHaveBeenCalledOnce();
+    expect(api.getDefaults).toHaveBeenCalledTimes(2);
+  });
+
+  it('explains that in-app notifications continue when every email kind is off', async () => {
+    const disabled = NOTIFICATION_KINDS.map((kind) => ({
+      kind,
+      enabled: false,
+      mode: 'immediate',
+      source: 'member',
+    }));
+    api.getPreferences.mockReturnValue(
+      of({ data: { data: { preferences: disabled, emailStatus: { suppressed: false } } } }),
+    );
+    const fixture = mount();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    const element = fixture.nativeElement as HTMLElement;
+    expect(element.querySelectorAll('input[type="checkbox"]')).toHaveLength(4);
+    expect(element.textContent).toContain(
+      'No notification email will be sent. In-app notifications will still arrive.',
+    );
+  });
+
+  it('disables member controls and save while a member update is pending', async () => {
+    const saveResponse = new Subject<unknown>();
+    api.updatePreferences.mockReturnValue(saveResponse);
+    const fixture = mount();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    const element = fixture.nativeElement as HTMLElement;
+    const checkbox = element.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+    checkbox.click();
+    fixture.detectChanges();
+    Array.from(element.querySelectorAll('button'))
+      .find((button) => button.textContent?.includes('Save preferences'))
+      ?.click();
+    fixture.detectChanges();
+
+    expect(checkbox.disabled).toBe(true);
+    expect(element.querySelector('select')?.disabled).toBe(true);
+    expect(element.querySelector('.rows')?.getAttribute('aria-busy')).toBe('true');
+    expect(
+      Array.from(element.querySelectorAll('button')).find((button) =>
+        button.textContent?.includes('Saving'),
+      )?.disabled,
+    ).toBe(true);
+    saveResponse.next({ data: { data: { preferences: [], emailStatus: { suppressed: false } } } });
+    saveResponse.complete();
+  });
+
+  it('disables workspace default controls and save while a defaults update is pending', async () => {
+    const saveResponse = new Subject<unknown>();
+    api.updateDefaults.mockReturnValue(saveResponse);
+    const fixture = mount(['settings.manage']);
+    await fixture.whenStable();
+    fixture.detectChanges();
+    const element = fixture.nativeElement as HTMLElement;
+    const defaultCheckbox = element.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')[4];
+    defaultCheckbox.click();
+    fixture.detectChanges();
+    Array.from(element.querySelectorAll('button'))
+      .find((button) => button.textContent?.includes('Save workspace defaults'))
+      ?.click();
+    fixture.detectChanges();
+
+    expect(defaultCheckbox.disabled).toBe(true);
+    expect(element.querySelectorAll('select')[4]?.disabled).toBe(true);
+    expect(element.querySelectorAll('.rows')[1]?.getAttribute('aria-busy')).toBe('true');
+    expect(
+      Array.from(element.querySelectorAll('button')).find((button) =>
+        button.textContent?.includes('Saving'),
+      )?.disabled,
+    ).toBe(true);
+    saveResponse.next({ data: { data: { defaults: [] } } });
+    saveResponse.complete();
+  });
+
+  it('shows a localized re-enable error with its request reference', async () => {
+    api.reenableEmail.mockReturnValue(
+      throwError(() => ({ status: 503, code: 'service_unavailable', requestId: 'req-98765432' })),
+    );
+    const fixture = mount();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    Array.from((fixture.nativeElement as HTMLElement).querySelectorAll('button'))
+      .find((button) => button.textContent?.includes('Re-enable email'))
+      ?.click();
+    fixture.detectChanges();
+
+    const element = fixture.nativeElement as HTMLElement;
+    expect(element.textContent).toContain('temporarily unavailable');
+    expect(element.textContent).toContain('98765432');
   });
 });

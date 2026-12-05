@@ -1,5 +1,6 @@
 import { provideZonelessChangeDetection } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
+import { provideRouter } from '@angular/router';
 import { MockStore, provideMockStore } from '@ngrx/store/testing';
 import { provideTaiga } from '@taiga-ui/core';
 import { ApiService } from '../../core/api/api.service';
@@ -33,6 +34,7 @@ describe('UserMenuComponent', () => {
       providers: [
         provideTaiga(),
         provideZonelessChangeDetection(),
+        provideRouter([]),
         provideMockStore({
           initialState: { tenantContext: { activeTenant: null, status: 'idle' as const } },
         }),
@@ -139,6 +141,19 @@ describe('UserMenuComponent', () => {
     expect((fixture.nativeElement as HTMLElement).querySelector('.dropdown')).toBeNull();
   });
 
+  it('shows notification preferences to a member without settings permissions', async () => {
+    const { fixture } = await setup({ tenantRole: 'agent' });
+    const trigger = (fixture.nativeElement as HTMLElement).querySelector('.trigger')!;
+    trigger.dispatchEvent(new Event('click'));
+    fixture.detectChanges();
+
+    const link = (fixture.nativeElement as HTMLElement).querySelector<HTMLAnchorElement>(
+      '.menu-link',
+    );
+    expect(link?.textContent).toContain('Email notification preferences');
+    expect(link?.getAttribute('href')).toBe('/tenant/settings/notifications');
+  });
+
   it('has correct aria attributes on trigger', async () => {
     const { fixture } = await setup();
     const trigger = (fixture.nativeElement as HTMLElement).querySelector('.trigger')!;
@@ -200,7 +215,7 @@ describe('UserMenuComponent', () => {
     expect(signOutBtn.getAttribute('role')).toBe('menuitem');
   });
 
-  it('focuses sign-out button when menu opens', async () => {
+  it('focuses the first menu item when menu opens', async () => {
     const { fixture } = await setup();
     const trigger = (fixture.nativeElement as HTMLElement).querySelector('.trigger')!;
 
@@ -210,7 +225,7 @@ describe('UserMenuComponent', () => {
     await new Promise((resolve) => setTimeout(resolve));
     fixture.detectChanges();
 
-    const signOutBtn = (fixture.nativeElement as HTMLElement).querySelector('.sign-out')!;
-    expect(document.activeElement).toBe(signOutBtn);
+    const firstMenuItem = (fixture.nativeElement as HTMLElement).querySelector('.menu-link')!;
+    expect(document.activeElement).toBe(firstMenuItem);
   });
 });

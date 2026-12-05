@@ -21,7 +21,8 @@
   },
   "member": {
     "title": "Email notifications",
-    "subtitle": "Choose which email notifications you receive and how often."
+    "subtitle": "Choose which email notifications you receive and how often.",
+    "allDisabled": "No notification email will be sent. In-app notifications will still arrive."
   },
   "defaults": {
     "title": "Workspace defaults",

@@ -125,6 +125,9 @@ export class NotificationPreferencesComponent {
   protected readonly store = inject(NotificationPreferencesStore);
   private readonly permissions = inject(PermissionsService);
   protected readonly canManageDefaults = computed(() => this.permissions.has('settings.manage'));
+  protected readonly allEmailKindsDisabled = computed(() =>
+    this.store.preferences().every((row) => !row.enabled),
+  );
   protected readonly kinds = NOTIFICATION_KINDS;
   protected readonly modes: readonly { value: DeliveryMode; key: string }[] = [
     { value: 'immediate', key: marker('notifications.mode.immediate') },

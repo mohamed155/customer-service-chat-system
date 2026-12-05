@@ -32,8 +32,10 @@ describe('UnsubscribeComponent', () => {
     return fixture;
   }
 
-  it('shows the missing-token state and does not make a request', () => {
-    const fixture = mount();
+  it('shows the missing-token state and does not make a request', async () => {
+    const fixture = mount({});
+    await fixture.whenStable();
+    fixture.detectChanges();
     const element = fixture.nativeElement as HTMLElement;
     expect(element.textContent).toContain('This unsubscribe link is incomplete');
     expect(api.unsubscribe).not.toHaveBeenCalled();

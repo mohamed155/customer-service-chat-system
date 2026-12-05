@@ -1,17 +1,17 @@
 import { inject } from '@angular/core';
+import { Store } from '@ngrx/store';
 import { patchState, signalStore, withHooks, withMethods, withState } from '@ngrx/signals';
 import { rxMethod } from '@ngrx/signals/rxjs-interop';
-import { catchError, EMPTY, exhaustMap, map, Observable, of, pipe, switchMap, tap } from 'rxjs';
+import { catchError, EMPTY, exhaustMap, merge, of, pipe, switchMap, tap } from 'rxjs';
 import { PermissionsService } from '../../../../core/authz/permissions.service';
 import {
   NotificationPreference,
   NotificationPreferenceChange,
-  NotificationPreferencesResponse,
-  NotificationDefaultsResponse,
   NotificationPreferencesApiService,
 } from '../../../../core/api/notification-preferences-api.service';
-import { ApiError, ApiResponse } from '../../../../core/api/api.models';
+import { ApiError } from '../../../../core/api/api.models';
 import { toApiError } from '../../../../core/errors/api-error';
+import { selectActiveTenant } from '../../../../core/state/tenant-context.feature';
 import { withTenantScope } from '../../../../core/state/tenant-scope';
 
 export const NOTIFICATION_KINDS = [
@@ -47,6 +47,7 @@ interface NotificationPreferencesState {
   defaultsSaving: SaveStatus;
   defaultsSaveError: ApiError | null;
   reenableLoading: boolean;
+  reenableError: ApiError | null;
 }
 
 const EMPTY_ROWS = NOTIFICATION_KINDS.map((kind) => ({
@@ -70,6 +71,7 @@ const initialState: NotificationPreferencesState = {
   defaultsSaving: 'idle',
   defaultsSaveError: null,
   reenableLoading: false,
+  reenableError: null,
 };
 
 function rowsFromWire(preferences: NotificationPreference[]): PreferenceRow[] {
@@ -106,6 +108,8 @@ export const NotificationPreferencesStore = signalStore(
       api = inject(NotificationPreferencesApiService),
       permissions = inject(PermissionsService),
     ) => {
+      const globalStore = inject(Store, { optional: true });
+      const activeTenant = globalStore?.selectSignal(selectActiveTenant) ?? (() => null);
       const load = rxMethod<void>(
         pipe(
           switchMap(() => {
@@ -121,51 +125,43 @@ export const NotificationPreferencesStore = signalStore(
                     defaultsLoading: 'pending' as const,
                   }),
             });
-            const requests: Observable<{
-              member: ApiResponse<NotificationPreferencesResponse>;
-              defaults: ApiResponse<NotificationDefaultsResponse> | null;
-            }> = api
-              .getPreferences()
-              .pipe(
-                switchMap((member) =>
-                  canManageDefaults
-                    ? api.getDefaults().pipe(map((defaults) => ({ member, defaults })))
-                    : of({ member, defaults: null }),
-                ),
-              );
-            return requests.pipe(
-              tap({
-                next: (response) => {
-                  const preferences = rowsFromWire(response.member.data.data.preferences);
-                  patchState(store, {
-                    preferences,
-                    originalPreferences: preferences,
-                    suppressed: response.member.data.data.emailStatus.suppressed,
-                    loading: 'success' as const,
-                    loadError: null,
-                    ...(canManageDefaults && response.defaults
-                      ? {
-                          defaults: rowsFromWire(response.defaults.data.data.defaults),
-                          originalDefaults: rowsFromWire(response.defaults.data.data.defaults),
-                          defaultsLoading: 'success' as const,
-                          defaultsError: null,
-                        }
-                      : {}),
-                  });
-                },
-                error: (error) => {
-                  const apiError = toApiError(error);
-                  patchState(store, { loading: 'error' as const, loadError: apiError });
-                  if (canManageDefaults) {
+            const memberRequest = api.getPreferences().pipe(
+              tap(({ data }) => {
+                const preferences = rowsFromWire(data.data.preferences);
+                patchState(store, {
+                  preferences,
+                  originalPreferences: preferences,
+                  suppressed: data.data.emailStatus.suppressed,
+                  loading: 'success' as const,
+                  loadError: null,
+                });
+              }),
+              catchError((error: unknown) => {
+                patchState(store, { loading: 'error' as const, loadError: toApiError(error) });
+                return EMPTY;
+              }),
+            );
+            const defaultsRequest = canManageDefaults
+              ? api.getDefaults().pipe(
+                  tap(({ data }) => {
+                    const defaults = rowsFromWire(data.data.defaults);
+                    patchState(store, {
+                      defaults,
+                      originalDefaults: defaults,
+                      defaultsLoading: 'success' as const,
+                      defaultsError: null,
+                    });
+                  }),
+                  catchError((error: unknown) => {
                     patchState(store, {
                       defaultsLoading: 'error' as const,
-                      defaultsError: apiError,
+                      defaultsError: toApiError(error),
                     });
-                  }
-                },
-              }),
-              catchError(() => EMPTY),
-            );
+                    return EMPTY;
+                  }),
+                )
+              : of(null);
+            return merge(memberRequest, defaultsRequest);
           }),
         ),
       );
@@ -175,10 +171,12 @@ export const NotificationPreferencesStore = signalStore(
           exhaustMap(() => {
             const changes = changedRows(store.preferences(), store.originalPreferences());
             if (changes.length === 0) return EMPTY;
+            const tenantId = activeTenant()?.id ?? null;
             patchState(store, { saving: 'saving' as const, saveError: null });
             return api.updatePreferences(changes).pipe(
               tap({
                 next: ({ data }) => {
+                  if ((activeTenant()?.id ?? null) !== tenantId) return;
                   const preferences = rowsFromWire(data.data.preferences);
                   patchState(store, {
                     preferences,
@@ -188,8 +186,10 @@ export const NotificationPreferencesStore = signalStore(
                     saveError: null,
                   });
                 },
-                error: (error) =>
-                  patchState(store, { saving: 'error' as const, saveError: toApiError(error) }),
+                error: (error) => {
+                  if ((activeTenant()?.id ?? null) !== tenantId) return;
+                  patchState(store, { saving: 'error' as const, saveError: toApiError(error) });
+                },
               }),
               catchError(() => EMPTY),
             );
@@ -205,16 +205,45 @@ export const NotificationPreferencesStore = signalStore(
             if (changes.length === 0) return EMPTY;
             patchState(store, { defaultsSaving: 'saving' as const, defaultsSaveError: null });
             return api.updateDefaults(changes).pipe(
+              switchMap(({ data }) => {
+                const defaults = rowsFromWire(data.data.defaults);
+                patchState(store, {
+                  defaults,
+                  originalDefaults: defaults,
+                  defaultsSaving: 'success' as const,
+                  defaultsSaveError: null,
+                });
+                return api.getPreferences().pipe(
+                  tap((memberResponse) => {
+                    const serverPreferences = rowsFromWire(memberResponse.data.data.preferences);
+                    const dirtyKinds = new Set(
+                      changedRows(store.preferences(), store.originalPreferences()).map(
+                        (row) => row.kind,
+                      ),
+                    );
+                    const currentByKind = new Map(
+                      store.preferences().map((row) => [row.kind, row]),
+                    );
+                    patchState(store, {
+                      preferences: serverPreferences.map((row) =>
+                        dirtyKinds.has(row.kind) ? currentByKind.get(row.kind)! : row,
+                      ),
+                      originalPreferences: serverPreferences,
+                      suppressed: memberResponse.data.data.emailStatus.suppressed,
+                      loading: 'success' as const,
+                      loadError: null,
+                    });
+                  }),
+                  catchError((error: unknown) => {
+                    patchState(store, {
+                      loading: 'error' as const,
+                      loadError: toApiError(error),
+                    });
+                    return EMPTY;
+                  }),
+                );
+              }),
               tap({
-                next: ({ data }) => {
-                  const defaults = rowsFromWire(data.data.defaults);
-                  patchState(store, {
-                    defaults,
-                    originalDefaults: defaults,
-                    defaultsSaving: 'success' as const,
-                    defaultsSaveError: null,
-                  });
-                },
                 error: (error) =>
                   patchState(store, {
                     defaultsSaving: 'error' as const,
@@ -230,15 +259,88 @@ export const NotificationPreferencesStore = signalStore(
       const reenableEmail = rxMethod<void>(
         pipe(
           exhaustMap(() => {
-            patchState(store, { reenableLoading: true });
+            const tenantId = activeTenant()?.id ?? null;
+            patchState(store, { reenableLoading: true, reenableError: null });
             return api.reenableEmail().pipe(
-              tap({ error: () => patchState(store, { reenableLoading: false }) }),
-              switchMap(() => {
-                patchState(store, { reenableLoading: false });
-                load();
+              switchMap(() =>
+                api.getPreferences().pipe(
+                  tap(({ data }) => {
+                    if ((activeTenant()?.id ?? null) !== tenantId) return;
+                    patchState(store, {
+                      suppressed: data.data.emailStatus.suppressed,
+                      reenableLoading: false,
+                      reenableError: null,
+                    });
+                  }),
+                  catchError((error: unknown) => {
+                    if ((activeTenant()?.id ?? null) !== tenantId) return EMPTY;
+                    patchState(store, {
+                      reenableLoading: false,
+                      reenableError: toApiError(error),
+                    });
+                    return EMPTY;
+                  }),
+                ),
+              ),
+              catchError((error: unknown) => {
+                if ((activeTenant()?.id ?? null) !== tenantId) return EMPTY;
+                patchState(store, {
+                  reenableLoading: false,
+                  reenableError: toApiError(error),
+                });
                 return EMPTY;
               }),
-              catchError(() => EMPTY),
+            );
+          }),
+        ),
+      );
+
+      const retryPreferences = rxMethod<void>(
+        pipe(
+          switchMap(() => {
+            patchState(store, { loading: 'loading' as const, loadError: null });
+            return api.getPreferences().pipe(
+              tap(({ data }) => {
+                const preferences = rowsFromWire(data.data.preferences);
+                patchState(store, {
+                  preferences,
+                  originalPreferences: preferences,
+                  suppressed: data.data.emailStatus.suppressed,
+                  loading: 'success' as const,
+                  loadError: null,
+                });
+              }),
+              catchError((error: unknown) => {
+                patchState(store, { loading: 'error' as const, loadError: toApiError(error) });
+                return EMPTY;
+              }),
+            );
+          }),
+        ),
+      );
+
+      const retryDefaults = rxMethod<void>(
+        pipe(
+          switchMap(() => {
+            if (!permissions.has('settings.manage')) return EMPTY;
+            patchState(store, { defaultsLoading: 'loading' as const, defaultsError: null });
+            return api.getDefaults().pipe(
+              tap(({ data }) => {
+                const defaults = rowsFromWire(data.data.defaults);
+                patchState(store, {
+                  defaults,
+                  originalDefaults: defaults,
+                  defaultsLoading: 'success' as const,
+                  defaultsError: null,
+                });
+              }),
+              catchError((error: unknown) => {
+                patchState(store, {
+                  defaultsLoading: 'error' as const,
+                  defaultsError: toApiError(error),
+                });
+                return EMPTY;
+              }),
             );
           }),
         ),
@@ -262,7 +364,8 @@ export const NotificationPreferencesStore = signalStore(
         save,
         saveDefaults,
         reenableEmail,
-        retry: load,
+        retry: retryPreferences,
+        retryDefaults,
         setPreference: (
           kind: NotificationKind,
           changes: Partial<Pick<PreferenceRow, 'enabled' | 'mode'>>,

@@ -24,6 +24,15 @@
         }
       </div>
       <div class="divider"></div>
+      <a
+        class="menu-link"
+        role="menuitem"
+        #menuItem
+        [routerLink]="'/' + appPaths.tenant.base + '/' + appPaths.tenant.settingsNotifications"
+        (click)="close()"
+      >
+        {{ 'userMenu.notificationPreferences' | transloco }}
+      </a>
       <button type="button" class="sign-out" #menuItem role="menuitem" (click)="signOut()">
         <tui-icon class="app-flip-rtl" icon="@tui.log-out" />
         {{ 'userMenu.signOut' | transloco }}

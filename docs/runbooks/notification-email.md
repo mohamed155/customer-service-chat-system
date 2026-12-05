@@ -6,8 +6,8 @@ The notification email worker runs every five seconds, claims a bounded batch of
 delivery rows, checks the member's active status, current address, effective preference, suppression,
 and hourly cap, then sends through the email port and records retry or terminal state. It creates due
 daily digests, refreshes queue gauges every 30 seconds, and runs a terminal-row retention sweep
-hourly. Digest tenant discovery is currently a per-tick scan and may need follow-up optimization as
-the number of tenants grows.
+hourly. Digest tenant discovery runs at most once a minute; the worker's five-second tick throttles
+the scan to 60 seconds.
 
 ## Configuration
 
@@ -39,13 +39,17 @@ stable keys before enabling email in a shared environment.
 
 ## Rotate unsubscribe keys
 
-1. Generate a new high-entropy secret and add its `kid:secret` pair **first** in
-   `APP_EMAIL_UNSUBSCRIBE_KEYS`. The first key signs new links; all listed keys verify existing
-   links.
-2. Keep the old key in the list for at least `APP_EMAIL_UNSUBSCRIBE_TTL_DAYS` (default 180) after
-   the last process stopped signing with it. Keep the key list consistent across all worker and API
-   processes during rollout.
-3. After that full TTL has elapsed, remove the old pair and redeploy.
+1. Generate a new high-entropy secret and deploy the key list `[old, new]` to **every API and worker
+   process**. The old key remains first and signs links; both keys verify links.
+2. Wait until that rollout is complete, then deploy `[new, old]` to every API and worker process.
+   The new key now signs links, while both keys continue to verify them.
+3. Start the `APP_EMAIL_UNSUBSCRIBE_TTL_DAYS` retention period (default 180 days) only after the
+   last process signing with the old key has stopped. After the full TTL, remove the old key and
+   redeploy.
+
+This order installs the new verifier everywhere before any worker signs with the new key. If a new
+worker's link reaches an old API that does not know the new key, that API responds `204` without
+changing the preference, so the recipient sees success but remains subscribed.
 
 Removing an old key early makes every outstanding link signed with it fail verification, including
 one-click unsubscribe requests, until the recipient gets a newer message.
@@ -53,9 +57,14 @@ one-click unsubscribe requests, until the recipient gets a newer message.
 ## Suppression support
 
 A suppression is a tenant-and-member-scoped record for an email address that the SMTP relay
-permanently rejected. The worker stops sending to that address and the member's Preferences page
-shows the suppression. After the member corrects their address, they can choose **Re-enable** in
-Settings; this lifts their own open suppression and writes an audit record.
+permanently rejected. The worker stops sending to that address. The API checks suppression against
+the member's current address, and the Preferences page shows the suppression notice and **Re-enable**
+button only when that current address is suppressed. If the member changes to a new address, that
+address is not blocked by the old address's suppression, so email can resume without the button.
+If the member's current address is still the suppressed one, have them correct it through the
+approved account flow; then the new address is no longer suppressed. To clear an open suppression
+for an address that remains current, use **Re-enable** on the Preferences page; this lifts only the
+member's own open suppression and writes an audit record.
 
 To investigate, search the audit log for `notification_email.suppressed` and
 `notification_email.reenabled`, scoped to the tenant and relevant time. Use the action and actor,
@@ -103,8 +112,7 @@ The hourly sweep removes delivery rows in `sent`, `skipped`, or `failed` state a
 tenant defaults, and open suppressions remain. The audited cross-tenant function returns only the
 number deleted.
 
-The digest worker scans tenants for due members on its scheduled scan; the per-tick tenant scan is a
-known follow-up for larger installations. Asynchronous bounce processing is not implemented; only
+The digest worker scans tenants for due members at most once a minute. Asynchronous bounce processing is not implemented; only
 synchronous permanent SMTP rejections create suppressions.
 
 See the [email notification quickstart](../../specs/037-email-notifications/quickstart.md) for a

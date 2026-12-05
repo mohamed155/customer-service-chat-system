@@ -4,24 +4,24 @@
     [description]="'notifications.page.description' | transloco"
   />
 
-  @if (store.loading() === 'pending' || store.loading() === 'loading') {
-    <p class="state" role="status" aria-live="polite">
-      {{ 'notifications.state.loading' | transloco }}
-    </p>
-  } @else if (store.loading() === 'error') {
-    <app-inline-alert tone="error" [requestId]="store.loadError()?.requestId">
-      {{ errorKey(store.loadError()) | transloco }}
-    </app-inline-alert>
-    @if (store.loadError()?.requestId; as requestId) {
-      <app-error-reference [requestId]="requestId" />
-    }
-    <div class="actions">
-      <app-button variant="ghost" (pressed)="store.retry()">
-        {{ 'notifications.action.retry' | transloco }}
-      </app-button>
-    </div>
-  } @else {
-    <div class="sections">
+  <div class="sections">
+    @if (store.loading() === 'pending' || store.loading() === 'loading') {
+      <p class="state" role="status" aria-live="polite">
+        {{ 'notifications.state.loading' | transloco }}
+      </p>
+    } @else if (store.loading() === 'error') {
+      <app-inline-alert tone="error" [requestId]="store.loadError()?.requestId">
+        {{ errorKey(store.loadError()) | transloco }}
+      </app-inline-alert>
+      @if (store.loadError()?.requestId; as requestId) {
+        <app-error-reference [requestId]="requestId" />
+      }
+      <div class="actions">
+        <app-button variant="ghost" (pressed)="store.retry()">
+          {{ 'notifications.action.retry' | transloco }}
+        </app-button>
+      </div>
+    } @else {
       @if (store.suppressed()) {
         <div class="suppressed" role="status" aria-live="polite">
           <p>{{ 'notifications.suppressed.message' | transloco }}</p>
@@ -37,16 +37,27 @@
               ) | transloco
             }}
           </app-button>
+          @if (store.reenableError(); as error) {
+            <app-inline-alert tone="error" [requestId]="error.requestId">
+              {{ errorKey(error) | transloco }}
+            </app-inline-alert>
+            @if (error.requestId; as requestId) {
+              <app-error-reference [requestId]="requestId" />
+            }
+          }
         </div>
       }
 
-      <app-dashboard-card>
+      <app-dashboard-card [attr.aria-busy]="store.saving() === 'saving'">
         <app-section-header
           card-header
           [title]="'notifications.member.title' | transloco"
           [subtitle]="'notifications.member.subtitle' | transloco"
         />
-        <div class="rows">
+        @if (allEmailKindsDisabled()) {
+          <p class="state">{{ 'notifications.member.allDisabled' | transloco }}</p>
+        }
+        <div class="rows" [attr.aria-busy]="store.saving() === 'saving'">
           @for (kind of kinds; track kind) {
             @let row = store.preferences().find((item) => item.kind === kind)!;
             <div class="row">
@@ -62,6 +73,7 @@
               <label class="toggle" [for]="'member-enabled-' + kind">
                 <input
                   type="checkbox"
+                  [disabled]="store.saving() === 'saving'"
                   [id]="'member-enabled-' + kind"
                   [checked]="row.enabled"
                   [attr.aria-labelledby]="'member-kind-' + kind + ' member-enabled-label-' + kind"
@@ -76,6 +88,7 @@
                   'notifications.control.mode' | transloco
                 }}</label>
                 <select
+                  [disabled]="store.saving() === 'saving'"
                   [id]="'member-mode-' + kind"
                   [value]="row.mode"
                   [attr.aria-labelledby]="'member-kind-' + kind + ' member-mode-label-' + kind"
@@ -117,109 +130,109 @@
           }
         </div>
       </app-dashboard-card>
+    }
 
-      @if (canManageDefaults()) {
-        <app-dashboard-card>
-          <app-section-header
-            card-header
-            [title]="'notifications.defaults.title' | transloco"
-            [subtitle]="'notifications.defaults.subtitle' | transloco"
-          />
-          @if (store.defaultsLoading() === 'loading' || store.defaultsLoading() === 'pending') {
-            <p role="status" aria-live="polite">
-              {{ 'notifications.state.loadingDefaults' | transloco }}
-            </p>
-          } @else if (store.defaultsLoading() === 'error') {
-            <app-inline-alert tone="error" [requestId]="store.defaultsError()?.requestId">
-              {{ errorKey(store.defaultsError()) | transloco }}
-            </app-inline-alert>
-            @if (store.defaultsError()?.requestId; as requestId) {
-              <app-error-reference [requestId]="requestId" />
-            }
-            <div class="actions">
-              <app-button variant="ghost" (pressed)="store.retry()">
-                {{ 'notifications.action.retry' | transloco }}
-              </app-button>
-            </div>
-          } @else {
-            <p class="state">{{ 'notifications.defaults.inheritance' | transloco }}</p>
-            <div class="rows">
-              @for (kind of kinds; track kind) {
-                @let row = store.defaults().find((item) => item.kind === kind)!;
-                <div class="row">
-                  <div>
-                    <div class="row-title" [id]="'default-kind-' + kind">
-                      {{ kindKey(kind) | transloco }}
-                    </div>
-                    <p class="row-source">
-                      {{ 'notifications.source.label' | transloco }}
-                      {{ sourceKey(row.source) | transloco }}
-                    </p>
-                  </div>
-                  <label class="toggle" [for]="'default-enabled-' + kind">
-                    <input
-                      type="checkbox"
-                      [id]="'default-enabled-' + kind"
-                      [checked]="row.enabled"
-                      [attr.aria-labelledby]="
-                        'default-kind-' + kind + ' default-enabled-label-' + kind
-                      "
-                      (change)="enabledChanged(kind, $event, true)"
-                    />
-                    <span [id]="'default-enabled-label-' + kind">{{
-                      'notifications.control.enabled' | transloco
-                    }}</span>
-                  </label>
-                  <div class="row-controls">
-                    <label [id]="'default-mode-label-' + kind" [for]="'default-mode-' + kind">{{
-                      'notifications.control.mode' | transloco
-                    }}</label>
-                    <select
-                      [id]="'default-mode-' + kind"
-                      [value]="row.mode"
-                      [attr.aria-labelledby]="
-                        'default-kind-' + kind + ' default-mode-label-' + kind
-                      "
-                      [attr.aria-label]="
-                        'notifications.control.modeFor' | transloco: { kind: kindKey(kind) }
-                      "
-                      (change)="modeChanged(kind, $event, true)"
-                    >
-                      @for (mode of modes; track mode.value) {
-                        <option [value]="mode.value">{{ mode.key | transloco }}</option>
-                      }
-                    </select>
-                  </div>
-                </div>
-              }
-            </div>
-            @if (store.defaultsSaveError(); as error) {
-              <app-inline-alert tone="error" [requestId]="error.requestId">
-                {{ errorKey(error) | transloco }}
-              </app-inline-alert>
-            }
-            <div class="actions">
-              <app-button
-                variant="primary"
-                [disabled]="!store.defaultsDirty() || store.defaultsSaving() === 'saving'"
-                (pressed)="store.saveDefaults()"
-              >
-                {{
-                  (store.defaultsSaving() === 'saving'
-                    ? 'notifications.action.saving'
-                    : 'notifications.action.saveDefaults'
-                  ) | transloco
-                }}
-              </app-button>
-              @if (store.defaultsSaving() === 'success') {
-                <span role="status" aria-live="polite">{{
-                  'notifications.state.saved' | transloco
-                }}</span>
-              }
-            </div>
+    @if (canManageDefaults()) {
+      <app-dashboard-card [attr.aria-busy]="store.defaultsSaving() === 'saving'">
+        <app-section-header
+          card-header
+          [title]="'notifications.defaults.title' | transloco"
+          [subtitle]="'notifications.defaults.subtitle' | transloco"
+        />
+        @if (store.defaultsLoading() === 'loading' || store.defaultsLoading() === 'pending') {
+          <p role="status" aria-live="polite">
+            {{ 'notifications.state.loadingDefaults' | transloco }}
+          </p>
+        } @else if (store.defaultsLoading() === 'error') {
+          <app-inline-alert tone="error" [requestId]="store.defaultsError()?.requestId">
+            {{ errorKey(store.defaultsError()) | transloco }}
+          </app-inline-alert>
+          @if (store.defaultsError()?.requestId; as requestId) {
+            <app-error-reference [requestId]="requestId" />
           }
-        </app-dashboard-card>
-      }
-    </div>
-  }
+          <div class="actions">
+            <app-button variant="ghost" (pressed)="store.retryDefaults()">
+              {{ 'notifications.action.retry' | transloco }}
+            </app-button>
+          </div>
+        } @else {
+          <p class="state">{{ 'notifications.defaults.inheritance' | transloco }}</p>
+          <div class="rows" [attr.aria-busy]="store.defaultsSaving() === 'saving'">
+            @for (kind of kinds; track kind) {
+              @let row = store.defaults().find((item) => item.kind === kind)!;
+              <div class="row">
+                <div>
+                  <div class="row-title" [id]="'default-kind-' + kind">
+                    {{ kindKey(kind) | transloco }}
+                  </div>
+                  <p class="row-source">
+                    {{ 'notifications.source.label' | transloco }}
+                    {{ sourceKey(row.source) | transloco }}
+                  </p>
+                </div>
+                <label class="toggle" [for]="'default-enabled-' + kind">
+                  <input
+                    type="checkbox"
+                    [disabled]="store.defaultsSaving() === 'saving'"
+                    [id]="'default-enabled-' + kind"
+                    [checked]="row.enabled"
+                    [attr.aria-labelledby]="
+                      'default-kind-' + kind + ' default-enabled-label-' + kind
+                    "
+                    (change)="enabledChanged(kind, $event, true)"
+                  />
+                  <span [id]="'default-enabled-label-' + kind">{{
+                    'notifications.control.enabled' | transloco
+                  }}</span>
+                </label>
+                <div class="row-controls">
+                  <label [id]="'default-mode-label-' + kind" [for]="'default-mode-' + kind">{{
+                    'notifications.control.mode' | transloco
+                  }}</label>
+                  <select
+                    [disabled]="store.defaultsSaving() === 'saving'"
+                    [id]="'default-mode-' + kind"
+                    [value]="row.mode"
+                    [attr.aria-labelledby]="'default-kind-' + kind + ' default-mode-label-' + kind"
+                    [attr.aria-label]="
+                      'notifications.control.modeFor' | transloco: { kind: kindKey(kind) }
+                    "
+                    (change)="modeChanged(kind, $event, true)"
+                  >
+                    @for (mode of modes; track mode.value) {
+                      <option [value]="mode.value">{{ mode.key | transloco }}</option>
+                    }
+                  </select>
+                </div>
+              </div>
+            }
+          </div>
+          @if (store.defaultsSaveError(); as error) {
+            <app-inline-alert tone="error" [requestId]="error.requestId">
+              {{ errorKey(error) | transloco }}
+            </app-inline-alert>
+          }
+          <div class="actions">
+            <app-button
+              variant="primary"
+              [disabled]="!store.defaultsDirty() || store.defaultsSaving() === 'saving'"
+              (pressed)="store.saveDefaults()"
+            >
+              {{
+                (store.defaultsSaving() === 'saving'
+                  ? 'notifications.action.saving'
+                  : 'notifications.action.saveDefaults'
+                ) | transloco
+              }}
+            </app-button>
+            @if (store.defaultsSaving() === 'success') {
+              <span role="status" aria-live="polite">{{
+                'notifications.state.saved' | transloco
+              }}</span>
+            }
+          </div>
+        }
+      </app-dashboard-card>
+    }
+  </div>
 </app-page-container>
