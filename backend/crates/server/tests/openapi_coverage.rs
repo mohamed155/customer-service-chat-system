@@ -228,6 +228,11 @@ const EXPECTED: &[(&str, &str)] = &[
     ("GET", "/tenant/notifications/unread-count"),
     ("POST", "/tenant/notifications/{id}/read"),
     ("POST", "/tenant/notifications/read-all"),
+    // Notification email preferences (037)
+    ("GET", "/notification-preferences"),
+    ("PUT", "/notification-preferences"),
+    ("GET", "/tenant/notification-defaults"),
+    ("PUT", "/tenant/notification-defaults"),
     // Integrations (028)
     ("GET", "/tenant/integrations"),
     ("GET", "/tenant/integrations/{slug}"),

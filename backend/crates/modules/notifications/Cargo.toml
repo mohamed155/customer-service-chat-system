@@ -22,8 +22,10 @@ uuid.workspace = true
 # Path dependencies
 authz = { path = "../authz" }
 identity = { path = "../identity" }
+email = { path = "../email" }
 tenancy = { path = "../tenancy" }
 escalations = { path = "../escalations" }
+audit-log = { path = "../../shared/audit-log" }
 
 [lints]
 workspace = true

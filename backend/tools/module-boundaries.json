@@ -153,7 +153,9 @@
       ]
     },
     "identity": {
-      "dependsOn": ["email"],
+      "dependsOn": [
+        "email"
+      ],
       "tables": [
         "users",
         "mfa_factors",
@@ -196,13 +198,23 @@
     "notifications": {
       "dependsOn": [
         "authz",
+        "email",
         "escalations",
         "identity",
         "tenancy"
       ],
       "tables": [
-        "notifications"
-      ]
+        "notifications",
+        "notification_email_preferences",
+        "notification_email_defaults",
+        "notification_email_deliveries",
+        "notification_email_digests",
+        "notification_email_suppressions"
+      ],
+      "_dependencyReasons": {
+        "email": "Notification email delivery uses the email port.",
+        "identity": "Recipient contact addresses are obtained through the identity directory."
+      }
     },
     "platform": {
       "dependsOn": [
@@ -212,8 +224,24 @@
       "tables": []
     },
     "privacy": {
-      "dependsOn": ["ai", "authz", "conversations", "customers", "escalations", "feedback", "identity", "integrations", "tenancy", "tools", "whatsapp", "widgets"],
-      "tables": ["privacy_requests", "privacy_request_steps"]
+      "dependsOn": [
+        "ai",
+        "authz",
+        "conversations",
+        "customers",
+        "escalations",
+        "feedback",
+        "identity",
+        "integrations",
+        "tenancy",
+        "tools",
+        "whatsapp",
+        "widgets"
+      ],
+      "tables": [
+        "privacy_requests",
+        "privacy_request_steps"
+      ]
     },
     "tenancy": {
       "dependsOn": [

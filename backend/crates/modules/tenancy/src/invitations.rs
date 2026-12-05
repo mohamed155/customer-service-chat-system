@@ -611,7 +611,7 @@ pub async fn process_invitation_deliveries_once(
                     Some((invitation_id, tenant_id, email::EmailDeliveryStatus::Sent)),
                     None,
                 ),
-                email::EmailDeliveryStatus::Failed(_) => {
+                email::EmailDeliveryStatus::Failed(_) | email::EmailDeliveryStatus::Rejected(_) => {
                     if attempts >= MAX_ATTEMPTS {
                         (
                             Some((
@@ -711,6 +711,7 @@ async fn send_invitation_email(
     }
 
     let msg = email::EmailMessage {
+        extra_headers: Vec::new(),
         to,
         subject: "You've been invited to join a tenant".into(),
         body_text: format!("Click the link to accept:\n{}", accept_url),
@@ -721,7 +722,7 @@ async fn send_invitation_email(
     };
 
     let status = sender.send(msg).await;
-    if let email::EmailDeliveryStatus::Failed(ref e) = status {
+    if let Some(e) = status.error_message() {
         tracing::error!(error = %e, "failed to send invitation email");
     }
     status

@@ -2489,6 +2489,19 @@
         ],
         "type": "object"
       },
+      "EmailStatusDto": {
+        "description": "The caller's current address suppression state.",
+        "properties": {
+          "suppressed": {
+            "description": "Whether the caller's current email address has an open suppression.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "suppressed"
+        ],
+        "type": "object"
+      },
       "EnrolRequest": {
         "additionalProperties": false,
         "description": "Starting enrolment proves the account owner is present: it needs the current password, so a\nstolen session alone cannot add an attacker's authenticator.",
@@ -3761,6 +3774,40 @@
         ],
         "type": "object"
       },
+      "MemberPreferencesDto": {
+        "description": "Data returned by member preference endpoints.",
+        "properties": {
+          "emailStatus": {
+            "$ref": "#/components/schemas/EmailStatusDto",
+            "description": "Email status for the caller."
+          },
+          "preferences": {
+            "description": "Effective preference for every supported notification kind.",
+            "items": {
+              "$ref": "#/components/schemas/PreferenceDto"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "preferences",
+          "emailStatus"
+        ],
+        "type": "object"
+      },
+      "MemberPreferencesResponse": {
+        "description": "Envelope returned by member preference endpoints.",
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/MemberPreferencesDto",
+            "description": "The endpoint data."
+          }
+        },
+        "required": [
+          "data"
+        ],
+        "type": "object"
+      },
       "MemberSkillsResponse": {
         "description": "`PUT /tenant/members/{membershipId}/skills` response envelope\n(`{data}` — the updated skill list).",
         "properties": {
@@ -4829,6 +4876,58 @@
         ],
         "type": "object"
       },
+      "PreferenceChangeDto": {
+        "additionalProperties": false,
+        "description": "One preference submitted by a member or tenant administrator.",
+        "properties": {
+          "enabled": {
+            "description": "Whether email is enabled for this kind.",
+            "type": "boolean"
+          },
+          "kind": {
+            "description": "The persisted notification kind string.",
+            "type": "string"
+          },
+          "mode": {
+            "description": "The persisted delivery mode string.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "enabled",
+          "mode"
+        ],
+        "type": "object"
+      },
+      "PreferenceDto": {
+        "description": "A single resolved preference included in an API response.",
+        "properties": {
+          "enabled": {
+            "description": "Whether email is enabled for this kind.",
+            "type": "boolean"
+          },
+          "kind": {
+            "description": "The supported notification kind.",
+            "type": "string"
+          },
+          "mode": {
+            "description": "Whether delivery is immediate or through a digest.",
+            "type": "string"
+          },
+          "source": {
+            "description": "The level supplying the effective value.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "enabled",
+          "mode",
+          "source"
+        ],
+        "type": "object"
+      },
       "PreviewInvitationResponse": {
         "properties": {
           "accountExists": {
@@ -5506,6 +5605,23 @@
         ],
         "type": "object"
       },
+      "PutMemberPreferences": {
+        "additionalProperties": false,
+        "description": "Request body for replacing listed member preference kinds.",
+        "properties": {
+          "preferences": {
+            "description": "Preferences to replace; omitted kinds remain unchanged.",
+            "items": {
+              "$ref": "#/components/schemas/PreferenceChangeDto"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "preferences"
+        ],
+        "type": "object"
+      },
       "PutSubscriptionRequest": {
         "properties": {
           "plan_id": {
@@ -5519,6 +5635,23 @@
         "required": [
           "plan_id",
           "status"
+        ],
+        "type": "object"
+      },
+      "PutTenantDefaults": {
+        "additionalProperties": false,
+        "description": "Request body for replacing listed tenant default kinds.",
+        "properties": {
+          "defaults": {
+            "description": "Defaults to replace; omitted kinds remain unchanged.",
+            "items": {
+              "$ref": "#/components/schemas/PreferenceChangeDto"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "defaults"
         ],
         "type": "object"
       },
@@ -6268,6 +6401,35 @@
           "active",
           "suspended",
           "created_in_range"
+        ],
+        "type": "object"
+      },
+      "TenantDefaultsDto": {
+        "description": "Data returned by tenant default endpoints.",
+        "properties": {
+          "defaults": {
+            "description": "Effective tenant default for every supported notification kind.",
+            "items": {
+              "$ref": "#/components/schemas/PreferenceDto"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "defaults"
+        ],
+        "type": "object"
+      },
+      "TenantDefaultsResponse": {
+        "description": "Envelope returned by tenant default endpoints.",
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/TenantDefaultsDto",
+            "description": "The endpoint data."
+          }
+        },
+        "required": [
+          "data"
         ],
         "type": "object"
       },
@@ -8910,6 +9072,152 @@
         "summary": "Metrics endpoint — Prometheus text exposition.",
         "tags": [
           "ops"
+        ]
+      }
+    },
+    "/notification-preferences": {
+      "get": {
+        "operationId": "get_notification_email_preferences",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemberPreferencesResponse"
+                }
+              }
+            },
+            "description": "Effective member preferences."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                },
+                "x-deprecated": true
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Unauthenticated."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                },
+                "x-deprecated": true
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "The principal has no active membership."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                },
+                "x-deprecated": true
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Internal server error."
+          }
+        },
+        "summary": "Returns effective preferences and suppression status for the authenticated member.",
+        "tags": [
+          "notifications"
+        ]
+      },
+      "put": {
+        "operationId": "put_notification_email_preferences",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PutMemberPreferences"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemberPreferencesResponse"
+                }
+              }
+            },
+            "description": "Effective member preferences after update."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                },
+                "x-deprecated": true
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Unauthenticated."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                },
+                "x-deprecated": true
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Invalid preference input."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                },
+                "x-deprecated": true
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Internal server error."
+          }
+        },
+        "summary": "Updates only the submitted kinds for the authenticated member.",
+        "tags": [
+          "notifications"
         ]
       }
     },
@@ -20686,6 +20994,152 @@
         "summary": "Set a member's skills",
         "tags": [
           "escalations"
+        ]
+      }
+    },
+    "/tenant/notification-defaults": {
+      "get": {
+        "operationId": "get_tenant_notification_email_defaults",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TenantDefaultsResponse"
+                }
+              }
+            },
+            "description": "Effective tenant defaults."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                },
+                "x-deprecated": true
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Unauthenticated."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                },
+                "x-deprecated": true
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Internal server error."
+          }
+        },
+        "summary": "Returns effective tenant defaults for every supported kind.",
+        "tags": [
+          "notifications"
+        ]
+      },
+      "put": {
+        "operationId": "put_tenant_notification_email_defaults",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PutTenantDefaults"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TenantDefaultsResponse"
+                }
+              }
+            },
+            "description": "Effective tenant defaults after update."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                },
+                "x-deprecated": true
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Unauthenticated."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                },
+                "x-deprecated": true
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Missing settings.manage permission."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                },
+                "x-deprecated": true
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Invalid defaults input."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                },
+                "x-deprecated": true
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Internal server error."
+          }
+        },
+        "summary": "Updates listed tenant defaults and audits their changed kinds.",
+        "tags": [
+          "notifications"
         ]
       }
     },

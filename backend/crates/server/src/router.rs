@@ -1324,6 +1324,18 @@ fn tenant_routes(include_test_routes: bool) -> OpenApiRouter<sqlx::PgPool> {
         ))
         .routes(routes!(notifications::routes::mark_notification_read))
         .routes(routes!(notifications::routes::mark_all_notifications_read))
+        // Email preferences are own-data; tenant defaults are readable by active members.
+        .routes(routes!(
+            notifications::email_channel::api::preferences::get_member_preferences,
+            notifications::email_channel::api::preferences::put_member_preferences,
+        ))
+        .routes(routes!(
+            notifications::email_channel::api::preferences::get_tenant_defaults,
+        ))
+        .routes(
+            routes!(notifications::email_channel::api::preferences::put_tenant_defaults)
+                .layer(require_permission(Permission::SettingsManage)),
+        )
         // ── Widgets admin CRUD ─────────────────────────────────────────────
         .routes(
             routes!(
@@ -1929,6 +1941,7 @@ mod tests {
             log_format: LogFormat::Pretty,
             smtp_url: None,
             smtp_from: None,
+            email: config::EmailConfig::default(),
             public_dashboard_url: String::new(),
             ai_key_encryption_key: None,
             integration_secrets_key: None,

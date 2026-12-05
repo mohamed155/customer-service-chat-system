@@ -824,6 +824,7 @@ async fn all_inventory_foreign_keys_are_composite_in_the_catalog() {
         ("conversation_feedback", "widget_session_id"),
         ("conversations", "widget_instance_id"),
         ("knowledge_items", "category_id"),
+        ("notification_email_deliveries", "digest_id"),
         ("widget_sessions", "customer_id"),
     ];
     for (child, column, parent, delete_action) in expected {

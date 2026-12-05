@@ -388,6 +388,24 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/notification-preferences': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Returns effective preferences and suppression status for the authenticated member. */
+    get: operations['get_notification_email_preferences'];
+    /** Updates only the submitted kinds for the authenticated member. */
+    put: operations['put_notification_email_preferences'];
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/platform/access-session': {
     parameters: {
       query?: never;
@@ -2092,6 +2110,24 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/tenant/notification-defaults': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Returns effective tenant defaults for every supported kind. */
+    get: operations['get_tenant_notification_email_defaults'];
+    /** Updates listed tenant defaults and audits their changed kinds. */
+    put: operations['put_tenant_notification_email_defaults'];
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/tenant/notifications': {
     parameters: {
       query?: never;
@@ -3332,6 +3368,11 @@ export interface components {
       /** Format: int64 */
       sizeBytes: number;
     };
+    /** @description The caller's current address suppression state. */
+    EmailStatusDto: {
+      /** @description Whether the caller's current email address has an open suppression. */
+      suppressed: boolean;
+    };
     /**
      * @description Starting enrolment proves the account owner is present: it needs the current password, so a
      *     stolen session alone cannot add an attacker's authenticator.
@@ -3699,6 +3740,18 @@ export interface components {
       platformRole?: string | null;
       staffTenantPermissions?: string[] | null;
     };
+    /** @description Data returned by member preference endpoints. */
+    MemberPreferencesDto: {
+      /** @description Email status for the caller. */
+      emailStatus: components['schemas']['EmailStatusDto'];
+      /** @description Effective preference for every supported notification kind. */
+      preferences: components['schemas']['PreferenceDto'][];
+    };
+    /** @description Envelope returned by member preference endpoints. */
+    MemberPreferencesResponse: {
+      /** @description The endpoint data. */
+      data: components['schemas']['MemberPreferencesDto'];
+    };
     /**
      * @description `PUT /tenant/members/{membershipId}/skills` response envelope
      *     (`{data}` — the updated skill list).
@@ -4023,6 +4076,26 @@ export interface components {
       range: components['schemas']['DateRangeDto'];
       tenants: components['schemas']['TenantCountsDto'];
     };
+    /** @description One preference submitted by a member or tenant administrator. */
+    PreferenceChangeDto: {
+      /** @description Whether email is enabled for this kind. */
+      enabled: boolean;
+      /** @description The persisted notification kind string. */
+      kind: string;
+      /** @description The persisted delivery mode string. */
+      mode: string;
+    };
+    /** @description A single resolved preference included in an API response. */
+    PreferenceDto: {
+      /** @description Whether email is enabled for this kind. */
+      enabled: boolean;
+      /** @description The supported notification kind. */
+      kind: string;
+      /** @description Whether delivery is immediate or through a digest. */
+      mode: string;
+      /** @description The level supplying the effective value. */
+      source: string;
+    };
     PreviewInvitationResponse: {
       accountExists: boolean;
       email: string;
@@ -4217,10 +4290,20 @@ export interface components {
     PublicWidgetConfigResponse: {
       data: components['schemas']['PublicWidgetConfigDto'];
     };
+    /** @description Request body for replacing listed member preference kinds. */
+    PutMemberPreferences: {
+      /** @description Preferences to replace; omitted kinds remain unchanged. */
+      preferences: components['schemas']['PreferenceChangeDto'][];
+    };
     PutSubscriptionRequest: {
       /** Format: uuid */
       plan_id: string;
       status: string;
+    };
+    /** @description Request body for replacing listed tenant default kinds. */
+    PutTenantDefaults: {
+      /** @description Defaults to replace; omitted kinds remain unchanged. */
+      defaults: components['schemas']['PreferenceChangeDto'][];
     };
     QueueEntry: {
       conversation: components['schemas']['QueueEntryConversationRef'];
@@ -4453,6 +4536,16 @@ export interface components {
       suspended: number;
       /** Format: int64 */
       total: number;
+    };
+    /** @description Data returned by tenant default endpoints. */
+    TenantDefaultsDto: {
+      /** @description Effective tenant default for every supported notification kind. */
+      defaults: components['schemas']['PreferenceDto'][];
+    };
+    /** @description Envelope returned by tenant default endpoints. */
+    TenantDefaultsResponse: {
+      /** @description The endpoint data. */
+      data: components['schemas']['TenantDefaultsDto'];
     };
     /**
      * @description Feedback left by a customer on a conversation, rendered in the dashboard.
@@ -5892,6 +5985,110 @@ export interface operations {
         };
         content: {
           'text/plain; charset=utf-8': string;
+        };
+      };
+    };
+  };
+  get_notification_email_preferences: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Effective member preferences. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['MemberPreferencesResponse'];
+        };
+      };
+      /** @description Unauthenticated. */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorEnvelope'];
+          'application/problem+json': components['schemas']['ProblemDetails'];
+        };
+      };
+      /** @description The principal has no active membership. */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorEnvelope'];
+          'application/problem+json': components['schemas']['ProblemDetails'];
+        };
+      };
+      /** @description Internal server error. */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorEnvelope'];
+          'application/problem+json': components['schemas']['ProblemDetails'];
+        };
+      };
+    };
+  };
+  put_notification_email_preferences: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['PutMemberPreferences'];
+      };
+    };
+    responses: {
+      /** @description Effective member preferences after update. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['MemberPreferencesResponse'];
+        };
+      };
+      /** @description Unauthenticated. */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorEnvelope'];
+          'application/problem+json': components['schemas']['ProblemDetails'];
+        };
+      };
+      /** @description Invalid preference input. */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorEnvelope'];
+          'application/problem+json': components['schemas']['ProblemDetails'];
+        };
+      };
+      /** @description Internal server error. */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorEnvelope'];
+          'application/problem+json': components['schemas']['ProblemDetails'];
         };
       };
     };
@@ -13327,6 +13524,110 @@ export interface operations {
         };
       };
       /** @description Validation failed (target membership is not agent-capable, or unknown skill id). */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorEnvelope'];
+          'application/problem+json': components['schemas']['ProblemDetails'];
+        };
+      };
+      /** @description Internal server error. */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorEnvelope'];
+          'application/problem+json': components['schemas']['ProblemDetails'];
+        };
+      };
+    };
+  };
+  get_tenant_notification_email_defaults: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Effective tenant defaults. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['TenantDefaultsResponse'];
+        };
+      };
+      /** @description Unauthenticated. */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorEnvelope'];
+          'application/problem+json': components['schemas']['ProblemDetails'];
+        };
+      };
+      /** @description Internal server error. */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorEnvelope'];
+          'application/problem+json': components['schemas']['ProblemDetails'];
+        };
+      };
+    };
+  };
+  put_tenant_notification_email_defaults: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['PutTenantDefaults'];
+      };
+    };
+    responses: {
+      /** @description Effective tenant defaults after update. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['TenantDefaultsResponse'];
+        };
+      };
+      /** @description Unauthenticated. */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorEnvelope'];
+          'application/problem+json': components['schemas']['ProblemDetails'];
+        };
+      };
+      /** @description Missing settings.manage permission. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorEnvelope'];
+          'application/problem+json': components['schemas']['ProblemDetails'];
+        };
+      };
+      /** @description Invalid defaults input. */
       422: {
         headers: {
           [name: string]: unknown;

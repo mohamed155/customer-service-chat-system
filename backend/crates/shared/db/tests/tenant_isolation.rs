@@ -68,6 +68,11 @@ struct Graph {
     widget: Uuid,
     widget_session: Uuid,
     notification: Uuid,
+    email_preference: Uuid,
+    email_default: Uuid,
+    email_delivery: Uuid,
+    email_digest: Uuid,
+    email_suppression: Uuid,
     connection: Uuid,
     secret: Uuid,
     delivery: Uuid,
@@ -362,6 +367,43 @@ async fn seed_graph(seed: &PgPool) -> Graph {
         &[tenant, membership, escalation],
     )
     .await;
+    let email_preference = scalar_uuid(
+        seed,
+        "INSERT INTO notification_email_preferences (tenant_id, membership_id, kind, enabled, mode) \
+         VALUES ($1, $2, 'escalation.new', true, 'immediate') RETURNING id",
+        &[tenant, membership],
+    )
+    .await;
+    let email_default = scalar_uuid(
+        seed,
+        "INSERT INTO notification_email_defaults (tenant_id, kind, enabled, mode, updated_by_membership_id) \
+         VALUES ($1, 'escalation.new', true, 'immediate', $2) RETURNING id",
+        &[tenant, membership],
+    )
+    .await;
+    let email_digest = scalar_uuid(
+        seed,
+        "INSERT INTO notification_email_digests (tenant_id, membership_id, digest_day, status, item_count) \
+         VALUES ($1, $2, current_date, 'retry', 1) RETURNING id",
+        &[tenant, membership],
+    )
+    .await;
+    let email_delivery = scalar_uuid(
+        seed,
+        "INSERT INTO notification_email_deliveries \
+            (tenant_id, notification_id, membership_id, kind, status, digest_id) \
+         VALUES ($1, $2, $3, 'escalation.new', 'digest_pending', $4) RETURNING id",
+        &[tenant, notification, membership, email_digest],
+    )
+    .await;
+    let email_suppression = scalar_uuid(
+        seed,
+        "INSERT INTO notification_email_suppressions \
+            (tenant_id, membership_id, address, reason) \
+         VALUES ($1, $2, 'blocked@example.test', 'permanent_failure') RETURNING id",
+        &[tenant, membership],
+    )
+    .await;
     let connection = scalar_uuid(
         seed,
         "INSERT INTO integration_connections \
@@ -475,6 +517,11 @@ async fn seed_graph(seed: &PgPool) -> Graph {
         widget,
         widget_session,
         notification,
+        email_preference,
+        email_default,
+        email_delivery,
+        email_digest,
+        email_suppression,
         connection,
         secret,
         delivery,
@@ -763,6 +810,41 @@ fn entries() -> Vec<Entry> {
             row: |g| g.notification,
             insert_sql: "INSERT INTO notifications (tenant_id, recipient_membership_id, kind, title, subject_type, subject_id, dedupe_key) VALUES ($1, $2, 'escalation.new', 'T', 'escalation', $3, 'other')",
             args: |g| vec![g.membership, g.escalation],
+        },
+        Entry {
+            table: "notification_email_preferences",
+            id_column: "id",
+            row: |g| g.email_preference,
+            insert_sql: "INSERT INTO notification_email_preferences (tenant_id, membership_id, kind, enabled, mode) VALUES ($1, $2, 'conversation.assigned', true, 'digest')",
+            args: |g| vec![g.membership],
+        },
+        Entry {
+            table: "notification_email_defaults",
+            id_column: "id",
+            row: |g| g.email_default,
+            insert_sql: "INSERT INTO notification_email_defaults (tenant_id, kind, enabled, mode, updated_by_membership_id) VALUES ($1, 'conversation.assigned', true, 'digest', $2)",
+            args: |g| vec![g.membership],
+        },
+        Entry {
+            table: "notification_email_deliveries",
+            id_column: "id",
+            row: |g| g.email_delivery,
+            insert_sql: "INSERT INTO notification_email_deliveries (tenant_id, notification_id, membership_id, kind, status, digest_id) VALUES ($1, $2, $3, 'escalation.new', 'digest_pending', $4)",
+            args: |g| vec![g.notification, g.membership, g.email_digest],
+        },
+        Entry {
+            table: "notification_email_digests",
+            id_column: "id",
+            row: |g| g.email_digest,
+            insert_sql: "INSERT INTO notification_email_digests (tenant_id, membership_id, digest_day, status, item_count) VALUES ($1, $2, current_date - 1, 'retry', 2)",
+            args: |g| vec![g.membership],
+        },
+        Entry {
+            table: "notification_email_suppressions",
+            id_column: "id",
+            row: |g| g.email_suppression,
+            insert_sql: "INSERT INTO notification_email_suppressions (tenant_id, membership_id, address, reason) VALUES ($1, $2, 'other@example.test', 'permanent_failure')",
+            args: |g| vec![g.membership],
         },
         Entry {
             table: "integration_connections",

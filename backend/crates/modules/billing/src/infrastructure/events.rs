@@ -398,6 +398,7 @@ async fn deliver_claimed_reminder(
         }
         let result = sender
             .send(email::EmailMessage {
+                extra_headers: Vec::new(),
                 to: profile.email.clone(),
                 subject: subject.into(),
                 body_text: body_text.clone(),

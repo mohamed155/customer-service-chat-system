@@ -2,8 +2,12 @@
 
 use async_trait::async_trait;
 use lettre::{
-    message::Mailbox, transport::smtp::authentication::Credentials, AsyncSmtpTransport,
-    AsyncTransport, Message, Tokio1Executor,
+    message::{
+        header::{HeaderName, HeaderValue},
+        Mailbox, MultiPart, SinglePart,
+    },
+    transport::smtp::authentication::Credentials,
+    AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor,
 };
 use percent_encoding::percent_decode_str;
 use url::Url;
@@ -120,41 +124,79 @@ impl EmailSender for SmtpEmailSender {
     }
 
     async fn send(&self, msg: EmailMessage) -> EmailDeliveryStatus {
-        let to: Mailbox = match msg.to.parse() {
-            Ok(to) => to,
-            Err(e) => {
-                return EmailDeliveryStatus::Failed(format!("invalid recipient address: {e}"))
-            }
-        };
-
-        let mut builder = Message::builder()
-            .from(self.from.clone())
-            .to(to)
-            .subject(&msg.subject);
-
-        if msg.body_html.is_some() {
-            builder = builder.header(lettre::message::header::ContentType::TEXT_HTML);
-        }
-
-        let email = match if let Some(body_html) = &msg.body_html {
-            builder.body(body_html.clone())
-        } else {
-            builder.body(msg.body_text.clone())
-        } {
+        let email = match build_message(&self.from, msg) {
             Ok(email) => email,
-            Err(e) => return EmailDeliveryStatus::Failed(format!("failed to build message: {e}")),
+            Err(e) => return EmailDeliveryStatus::Failed(e),
         };
 
         match self.transport.send(email).await {
             Ok(_) => EmailDeliveryStatus::Sent,
+            Err(e) if e.is_permanent() => {
+                EmailDeliveryStatus::Rejected(format!("SMTP send failed: {e}"))
+            }
             Err(e) => EmailDeliveryStatus::Failed(format!("SMTP send failed: {e}")),
         }
     }
 }
 
+fn build_message(from: &Mailbox, msg: EmailMessage) -> Result<Message, String> {
+    let to: Mailbox = msg
+        .to
+        .parse()
+        .map_err(|e| format!("invalid recipient address: {e}"))?;
+    let mut builder = Message::builder()
+        .from(from.clone())
+        .to(to)
+        .subject(&msg.subject);
+    for (name, value) in msg.extra_headers {
+        if name
+            .bytes()
+            .any(|b| !b.is_ascii_alphanumeric() && b != b'-')
+            || value.contains(['\r', '\n'])
+        {
+            return Err("invalid email header".into());
+        }
+        let name = HeaderName::new_from_ascii(name).map_err(|_| "invalid email header")?;
+        builder = builder.raw_header(HeaderValue::new(name, value));
+    }
+    let email = match msg.body_html {
+        Some(html) => builder.multipart(
+            MultiPart::alternative()
+                .singlepart(SinglePart::plain(msg.body_text))
+                .singlepart(SinglePart::html(html)),
+        ),
+        None => builder.singlepart(SinglePart::plain(msg.body_text)),
+    };
+    email.map_err(|e| format!("failed to build message: {e}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn builds_multipart_message_with_extra_headers_and_rejects_header_injection() {
+        let from = "sender@example.test".parse().unwrap();
+        let message = EmailMessage {
+            to: "member@example.test".into(),
+            subject: "Notice".into(),
+            body_text: "plain content".into(),
+            body_html: Some("<p>html content</p>".into()),
+            extra_headers: vec![(
+                "List-Unsubscribe-Post".into(),
+                "List-Unsubscribe=One-Click".into(),
+            )],
+        };
+        let formatted =
+            String::from_utf8(build_message(&from, message.clone()).unwrap().formatted()).unwrap();
+        assert!(formatted.contains("multipart/alternative"));
+        assert!(formatted.contains("plain content"));
+        assert!(formatted.contains("<p>html content</p>"));
+        assert!(formatted.contains("List-Unsubscribe-Post: List-Unsubscribe=One-Click"));
+        let mut injected = message;
+        injected.extra_headers[0].1 = "ok\r\nBcc: bad@example.test".into();
+        assert!(build_message(&from, injected).is_err());
+    }
 
     #[test]
     fn parse_smtp_url_uses_starttls_for_smtp_urls() {
