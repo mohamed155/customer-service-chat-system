@@ -24,6 +24,7 @@
 //! - `queries` — inbox listing, unread count, state transitions.
 //! - `worker` — background jobs (retention, maybe digest).
 //! - `routes` — Axum handlers mounted under `/api/v1/notifications`.
+//! - `email_channel::domain` — pure email preference, delivery decision, digest and unsubscribe claims.
 //!
 //! # Dependencies
 //! - `authz` — authorization checks for notification-scoped endpoints.
@@ -42,6 +43,7 @@
 //! - Additional delivery channels (email, push) can be implemented as
 //!   observers within `emit` without changing the core model.
 
+pub mod email_channel;
 pub mod emit;
 pub mod model;
 pub mod queries;
