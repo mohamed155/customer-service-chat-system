@@ -18,8 +18,9 @@ export interface AnalyticsState {
   readonly timeseries: AnalyticsTimeseries | null;
   readonly loading: boolean;
   readonly error: ApiError | null;
-  /** The range the person picked ends before it starts; nothing is asked of the API. */
+  /** The selected range is incomplete or ends before it starts. */
   readonly rangeInvalid: boolean;
+  readonly rangeIncomplete: boolean;
 }
 
 function formatDate(d: Date): string {
@@ -49,6 +50,7 @@ const initialState = (): AnalyticsState => ({
   loading: false,
   error: null,
   rangeInvalid: false,
+  rangeIncomplete: false,
 });
 
 export const AnalyticsStore = signalStore(
@@ -131,16 +133,27 @@ export const AnalyticsStore = signalStore(
           from: formatDate(from),
           to: formatDate(to),
           rangeInvalid: false,
+          rangeIncomplete: false,
         });
         loadSummary({ from: store.from(), to: store.to(), channel: store.channel() });
         loadTimeseries({ from: store.from(), to: store.to(), channel: store.channel() });
       },
-      setCustomRange(from: string, to: string): void {
-        if (from > to) {
-          patchState(store, { preset: 'custom', rangeInvalid: true });
+      setCustomRange(from: string | null | undefined, to: string | null | undefined): void {
+        if (!from?.trim() || !to?.trim()) {
+          patchState(store, { preset: 'custom', rangeInvalid: true, rangeIncomplete: true });
           return;
         }
-        patchState(store, { from, to, preset: 'custom', rangeInvalid: false });
+        if (from > to) {
+          patchState(store, { preset: 'custom', rangeInvalid: true, rangeIncomplete: false });
+          return;
+        }
+        patchState(store, {
+          from,
+          to,
+          preset: 'custom',
+          rangeInvalid: false,
+          rangeIncomplete: false,
+        });
         loadSummary({ from: store.from(), to: store.to(), channel: store.channel() });
         loadTimeseries({ from: store.from(), to: store.to(), channel: store.channel() });
       },

@@ -177,6 +177,54 @@ describe('AnalyticsStore', () => {
     expect(getSummary).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['empty', ''],
+    ['whitespace', '  '],
+    ['null', null],
+    ['undefined', undefined],
+  ])('rejects %s From without requesting either endpoint', (_label, value) => {
+    getSummary.mockReturnValue(of({ data: MOCK_SUMMARY }));
+    getTimeseries.mockReturnValue(of({ data: MOCK_TIMESERIES }));
+    const store = TestBed.inject(AnalyticsStore);
+    store.setCustomRange(value, '2026-03-12');
+    expect(store.rangeInvalid()).toBe(true);
+    expect(store.rangeIncomplete()).toBe(true);
+    expect(getSummary).not.toHaveBeenCalled();
+    expect(getTimeseries).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['empty', ''],
+    ['whitespace', '  '],
+    ['null', null],
+    ['undefined', undefined],
+  ])('rejects %s To without requesting either endpoint', (_label, value) => {
+    getSummary.mockReturnValue(of({ data: MOCK_SUMMARY }));
+    getTimeseries.mockReturnValue(of({ data: MOCK_TIMESERIES }));
+    const store = TestBed.inject(AnalyticsStore);
+    store.setCustomRange('2026-03-10', value);
+    expect(store.rangeInvalid()).toBe(true);
+    expect(store.rangeIncomplete()).toBe(true);
+    expect(getSummary).not.toHaveBeenCalled();
+    expect(getTimeseries).not.toHaveBeenCalled();
+  });
+
+  it('clears the incomplete message for a reversed, valid, or preset range', () => {
+    getSummary.mockReturnValue(of({ data: MOCK_SUMMARY }));
+    getTimeseries.mockReturnValue(of({ data: MOCK_TIMESERIES }));
+    const store = TestBed.inject(AnalyticsStore);
+    store.setCustomRange('', '2026-03-12');
+    store.setCustomRange('2026-03-12', '2026-03-10');
+    expect(store.rangeInvalid()).toBe(true);
+    expect(store.rangeIncomplete()).toBe(false);
+    store.setCustomRange('2026-03-10', '2026-03-12');
+    expect(store.rangeInvalid()).toBe(false);
+    store.setCustomRange('', '2026-03-12');
+    store.setPreset('7');
+    expect(store.rangeInvalid()).toBe(false);
+    expect(store.rangeIncomplete()).toBe(false);
+  });
+
   it('single setPreset issues exactly one getSummary call', async () => {
     getSummary.mockReturnValue(of({ data: MOCK_SUMMARY }));
     getTimeseries.mockReturnValue(of({ data: MOCK_TIMESERIES }));
