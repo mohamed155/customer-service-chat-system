@@ -1,6 +1,7 @@
 //! Stateless, rotating HMAC tokens for email unsubscription.
 
 use std::fmt;
+use std::sync::OnceLock;
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use chrono::{DateTime, Duration, Utc};
@@ -59,9 +60,13 @@ pub fn configured_or_ephemeral(
     if !configured.is_empty() {
         return TokenKeys::new(configured).map(|keys| (keys, false));
     }
-    let mut bytes = [0_u8; 32];
-    rand::rng().fill_bytes(&mut bytes);
-    let key = ("ephemeral".to_owned(), hex::encode(bytes));
+    static EPHEMERAL_SECRET: OnceLock<String> = OnceLock::new();
+    let secret = EPHEMERAL_SECRET.get_or_init(|| {
+        let mut bytes = [0_u8; 32];
+        rand::rng().fill_bytes(&mut bytes);
+        hex::encode(bytes)
+    });
+    let key = ("ephemeral".to_owned(), secret.clone());
     TokenKeys::new(&[key]).map(|keys| (keys, true))
 }
 
@@ -288,6 +293,17 @@ mod tests {
             verify(&keys(&[("k1", "secret-one")]), &token, now()),
             Err(TokenError::Invalid)
         );
+    }
+
+    #[test]
+    fn process_local_ephemeral_key_is_stable_across_calls() {
+        let (signer, ephemeral) = configured_or_ephemeral(&[]).expect("ephemeral key is valid");
+        let (verifier, still_ephemeral) =
+            configured_or_ephemeral(&[]).expect("ephemeral key is valid");
+        assert!(ephemeral && still_ephemeral);
+        let expected = claims(EmailKind::EscalationNew);
+        let token = sign(&signer, &expected);
+        assert_eq!(verify(&verifier, &token, now()), Ok(expected));
     }
 
     #[test]

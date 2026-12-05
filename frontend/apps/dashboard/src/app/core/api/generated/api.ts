@@ -388,6 +388,23 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/notification-emails/unsubscribe': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Publicly disables email for the kind named by a valid signed unsubscribe token. */
+    post: operations['unsubscribe_notification_email'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/notification-preferences': {
     parameters: {
       query?: never;
@@ -4640,6 +4657,9 @@ export interface components {
       /** Format: int64 */
       count: number;
     };
+    UnsubscribeBody: {
+      token: string;
+    };
     UpdateConfigPayload: {
       config: {
         [key: string]: unknown;
@@ -6002,6 +6022,48 @@ export interface operations {
         };
         content: {
           'text/plain; charset=utf-8': string;
+        };
+      };
+    };
+  };
+  unsubscribe_notification_email: {
+    parameters: {
+      query?: {
+        /** @description Signed unsubscribe token from the email link. */
+        token?: string;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json': components['schemas']['UnsubscribeBody'] | null;
+      };
+    };
+    responses: {
+      /** @description Unsubscribe request accepted. */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description Too many requests. */
+      429: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description Internal server error. */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorEnvelope'];
+          'application/problem+json': components['schemas']['ProblemDetails'];
         };
       };
     };

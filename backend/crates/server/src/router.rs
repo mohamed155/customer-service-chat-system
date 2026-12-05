@@ -596,6 +596,11 @@ fn public_routes() -> OpenApiRouter<sqlx::PgPool> {
                 .layer(middleware::from_fn(crate::password_reset::reset_ip_limit))
                 .layer(middleware::from_fn(csrf_password_reset_middleware)),
         )
+        .routes(
+            routes!(notifications::email_channel::api::unsubscribe::unsubscribe_email).layer(
+                middleware::from_fn(crate::rate_limit::notification_email_unsubscribe_limit),
+            ),
+        )
         .routes(routes!(identity::routes::logout))
         .routes(routes!(tenancy::invitations::preview_invitation))
         .routes(routes!(tenancy::invitations::accept_invitation))

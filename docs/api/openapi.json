@@ -6657,6 +6657,18 @@
         ],
         "type": "object"
       },
+      "UnsubscribeBody": {
+        "additionalProperties": false,
+        "properties": {
+          "token": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "token"
+        ],
+        "type": "object"
+      },
       "UpdateConfigPayload": {
         "properties": {
           "config": {
@@ -9072,6 +9084,69 @@
         "summary": "Metrics endpoint — Prometheus text exposition.",
         "tags": [
           "ops"
+        ]
+      }
+    },
+    "/notification-emails/unsubscribe": {
+      "post": {
+        "operationId": "unsubscribe_notification_email",
+        "parameters": [
+          {
+            "description": "Signed unsubscribe token from the email link.",
+            "in": "query",
+            "name": "token",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/UnsubscribeBody"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Unsubscribe request accepted."
+          },
+          "429": {
+            "description": "Too many requests."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                },
+                "x-deprecated": true
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Internal server error."
+          }
+        },
+        "security": [
+          {}
+        ],
+        "summary": "Publicly disables email for the kind named by a valid signed unsubscribe token.",
+        "tags": [
+          "notifications"
         ]
       }
     },
