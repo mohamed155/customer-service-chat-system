@@ -53,10 +53,28 @@ pub async fn route_new_escalation_in_tx(
         .await
         .map_err(|e| RouteError::Internal(e.to_string()))?;
 
+    if !conversations::directory::lock_for_update(tx, tenant_id, conversation_id)
+        .await
+        .map_err(|e| RouteError::Internal(e.to_string()))?
+    {
+        return Err(RouteError::Internal("Conversation not found".into()));
+    }
+    let pending =
+        conversations::directory::status_and_assignee(&mut **tx, tenant_id, conversation_id)
+            .await
+            .map_err(|e| RouteError::Internal(e.to_string()))?
+            .is_some_and(|(status, _)| status == "pending");
+
     let escalation_id: Uuid = sqlx::query_scalar(
         "INSERT INTO escalations (tenant_id, conversation_id, reason, \
-         required_skill_ids, required_skill_names, status) \
-         VALUES ($1, $2, $3, $4, $5, 'queued') \
+         required_skill_ids, required_skill_names, status, first_response_due_at, resolution_due_at, sla_pause_enabled, sla_paused_at, first_response_sla_enabled, resolution_sla_enabled) \
+         SELECT $1, $2, $3, $4, $5, 'queued', \
+         now() + s.first_response_target_seconds * interval '1 second', \
+         now() + s.resolution_target_seconds * interval '1 second', \
+         COALESCE(s.pause_while_waiting_on_customer, false), \
+         CASE WHEN $6 AND s.pause_while_waiting_on_customer THEN now() END, \
+         s.first_response_target_seconds IS NOT NULL, s.resolution_target_seconds IS NOT NULL \
+         FROM (SELECT 1) seed LEFT JOIN sla_settings s ON s.tenant_id = $1 \
          RETURNING id",
     )
     .bind(tenant_id)
@@ -64,6 +82,7 @@ pub async fn route_new_escalation_in_tx(
     .bind(reason)
     .bind(required_skill_ids)
     .bind(required_skill_names)
+    .bind(pending)
     .fetch_one(&mut **tx)
     .await
     .map_err(|e| {

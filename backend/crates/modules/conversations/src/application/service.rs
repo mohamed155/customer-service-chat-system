@@ -396,6 +396,11 @@ pub async fn add_message<U: ConversationUnit>(
     logged_by_membership_id: Option<Uuid>,
     actor: ConversationActor,
 ) -> Outcome<AddMessageResponse> {
+    // Serialize reply events with status changes before assigning their outbox timestamp.
+    // The lock stays held through the caller's transaction commit.
+    let _ = unit
+        .lock_status_and_assignee(tenant_id, conversation_id)
+        .await?;
     let inserted = unit
         .insert_message(
             tenant_id,
@@ -406,6 +411,16 @@ pub async fn add_message<U: ConversationUnit>(
             logged_by_membership_id,
         )
         .await?;
+
+    if kind == MessageKind::Reply && sender_membership_id.is_some() {
+        unit.publish(&ConversationEvent::HumanReply {
+            tenant_id,
+            conversation_id,
+            message_id: inserted.id,
+            sent_at: inserted.created_at,
+        })
+        .await?;
+    }
 
     let current_status = unit.touch_and_status(tenant_id, conversation_id).await?;
     let final_status = match status_after_message(kind, &current_status) {

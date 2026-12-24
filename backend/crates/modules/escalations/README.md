@@ -23,6 +23,8 @@ The escalations module routes human handoffs to available team members, limits a
 | `PATCH`, `DELETE` | `/api/v1/tenant/skills/{id}` | `members.manage` | Rename or delete a tenant skill. |
 | `PUT` | `/api/v1/tenant/members/{membershipId}/skills` | `members.manage` | Replace a member's skills. |
 | `GET` | `/api/v1/tenant/routing/capacity` | `members.view` | Read the default, overrides, effective capacities, and current loads. |
+| `GET` | `/api/v1/tenant/sla` | Active tenant membership | Read SLA targets and the pause option. |
+| `PUT` | `/api/v1/tenant/sla` | `settings.manage` | Replace SLA settings for future handoffs. |
 | `PUT` | `/api/v1/tenant/routing/capacity/default` | `members.manage` | Set the tenant's inherited capacity. An increase drains queued handoffs while agents have room. |
 | `PUT` | `/api/v1/tenant/routing/capacity/agents/{membership_id}` | `members.manage` | Set an override from 0 through 200, or `null` to inherit. |
 | `GET` | `/api/v1/tenant/events` | `conversations.view` | Stream tenant routing and conversation events. |
@@ -48,10 +50,19 @@ The full request, response, and error contract is in [`docs/api/openapi.json`](.
 | `agent_skills` | Yes (`tenant_id`) | Skill assignments to memberships. |
 | `agent_availability` | Yes (`tenant_id`) | Availability, nullable capacity override, and last assignment time per membership. |
 | `routing_settings` | Yes (`tenant_id`) | Tenant default routing capacity. |
+| `sla_settings` | Yes (`tenant_id`) | Tenant SLA target durations and pause option. |
+| `sla_breaches` | Yes (`tenant_id`) | Once-per-kind breach timestamps and identifiers. |
 
-Migrations: `0035_agent_skills.sql`, `0036_agent_availability.sql`, `0037_escalations.sql`, and `0101_routing_capacity.sql`.
+Migrations: `0035_agent_skills.sql`, `0036_agent_availability.sql`, `0037_escalations.sql`,
+`0101_routing_capacity.sql`, and `0118_sla.sql`.
 
 Tenant default capacity is 10 until configured, then ranges from 1 through 200. A member override is `NULL` to inherit or 0 through 200; zero disables automatic assignment. Capacity counts open and pending conversations assigned to the member.
+
+SLA targets are optional whole seconds from 60 through 2,592,000. Each new handoff snapshots the
+targets and pause option; changes never move an existing deadline. A member reply satisfies the
+first-response target, and closing or resolving the conversation stops its resolution target.
+When enabled, pending status pauses the clock until the conversation reopens. The breach worker
+records each kind once and sends a notification request to the assignee and settings managers.
 
 ## Events
 
@@ -61,6 +72,7 @@ Tenant default capacity is 10 until configured, then ranges from 1 through 200. 
 | -- | -- | -- |
 | `notification.requested` | A handoff is queued or assigned. | Tenant, escalation, actor, optional target membership, and notification text. |
 | `notification.resolved` | A queued escalation is assigned. | Tenant, escalation, and assigned membership. |
+| `sla.breached` | An SLA deadline passes. | Tenant, escalation and conversation IDs, kind and timestamps. |
 | SSE `escalation.assigned`, `escalation.queued`, `escalation.removed`, `availability.changed` | Routing or availability changes. | Versioned tenant event payloads. |
 
 ### Consumed
@@ -69,6 +81,7 @@ Tenant default capacity is 10 until configured, then ranges from 1 through 200. 
 | -- | -- | -- |
 | `conversation.status_changed` | `conversations` | Close a handoff when its conversation closes; attempt to drain the queue when load is freed. |
 | `conversation.assignment_changed` | `conversations` | Relabel the escalation assignment and attempt to drain the queue when the previous member loses load. |
+| `conversation.human_reply` | `conversations` | Mark the first response target met. |
 
 ## Permissions
 
@@ -83,7 +96,8 @@ Audit records include escalation creation, assignment, claim and close; availabi
 
 ## Configuration
 
-None. Tenant routing settings are stored in `routing_settings`; capacity defaults are not application configuration.
+Tenant routing settings are stored in `routing_settings`; capacity defaults are not application
+configuration. `SLA_SWEEP_INTERVAL_SECONDS` sets the breach sweep interval (default 15 seconds).
 
 ## Tests
 

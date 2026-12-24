@@ -15,6 +15,8 @@ pub enum NotificationKind {
     AiResponseFailed,
     #[serde(rename = "tool.approval_required")]
     ToolApprovalRequired,
+    #[serde(rename = "sla.breached")]
+    SlaBreached,
 }
 
 impl NotificationKind {
@@ -24,6 +26,7 @@ impl NotificationKind {
             Self::ConversationAssigned => "conversation.assigned",
             Self::AiResponseFailed => "ai.response_failed",
             Self::ToolApprovalRequired => "tool.approval_required",
+            Self::SlaBreached => "sla.breached",
         }
     }
 }

@@ -140,7 +140,8 @@ impl WidgetEventStream {
             | escalations::presence::Event::AvailabilityChanged(_)
             | escalations::presence::Event::NotificationCreated(_)
             | escalations::presence::Event::NotificationCleared(_)
-            | escalations::presence::Event::ConversationMessageStatus(_) => None,
+            | escalations::presence::Event::ConversationMessageStatus(_)
+            | escalations::presence::Event::SlaBreached(_) => None,
         }
     }
 }

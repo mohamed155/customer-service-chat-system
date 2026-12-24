@@ -34,6 +34,8 @@ struct NotificationResolvedPayload {
     subject_type: String,
     subject_id: Uuid,
     resolved_by_membership_id: Option<Uuid>,
+    #[serde(default)]
+    kind: Option<String>,
 }
 
 /// Events the AI engine publishes (`ai::outbox`, MOH-195). `notifications` reads them by name and
@@ -272,6 +274,7 @@ pub async fn process_notification_outbox_once(
                     &subj_type,
                     ev.subject_id,
                     ev.resolved_by_membership_id,
+                    ev.kind.as_deref(),
                 )
                 .await?;
 

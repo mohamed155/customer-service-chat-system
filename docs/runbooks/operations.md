@@ -25,6 +25,15 @@ Anthropic return their response model name, and Gemini returns `modelVersion` (f
 requested name only when the response omits it). The price catalog match is exact, so enter those
 names verbatim. Failed calls that do not receive a response use the configured request model.
 
+## SLA breach sweeper
+
+Worker processes scan SLA deadlines every 15 seconds by default; `SLA_SWEEP_INTERVAL_SECONDS`
+changes that interval. If alerts are delayed, check worker health and logs for `SLA sweep failed`,
+the database connection, and the escalation outbox consumer. Pending conversation events are
+processed before the sweeper decides whether a deadline breached. Restarting workers is safe:
+each escalation and breach kind has one breach record. Changing SLA settings affects only new
+escalations; existing deadlines are not recalculated.
+
 ---
 
 ## 1. Promote a Release

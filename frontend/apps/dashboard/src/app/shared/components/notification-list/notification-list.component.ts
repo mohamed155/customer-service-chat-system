@@ -129,7 +129,7 @@ export class NotificationListComponent {
   protected stateClass = stateClass;
 
   protected iconForKind(kind: string): string {
-    if (kind.startsWith('escalation')) return '@tui.alert-triangle';
+    if (kind.startsWith('escalation') || kind === 'sla.breached') return '@tui.alert-triangle';
     if (kind.startsWith('tool_request')) return '@tui.terminal';
     if (kind.startsWith('ai.')) return '@tui.bot';
     return '@tui.message-square';

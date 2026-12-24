@@ -42,6 +42,7 @@ struct Graph {
     citation: Uuid,
     feedback: Uuid,
     escalation: Uuid,
+    sla_breach: Uuid,
     whatsapp_meta: Uuid,
     // knowledge, AI and tools (MOH-48)
     category: Uuid,
@@ -110,6 +111,11 @@ async fn seed_graph(seed: &PgPool) -> Graph {
         .execute(seed)
         .await
         .unwrap();
+    sqlx::query("INSERT INTO sla_settings (tenant_id) VALUES ($1)")
+        .bind(tenant)
+        .execute(seed)
+        .await
+        .unwrap();
     let customer = scalar_uuid(
         seed,
         "INSERT INTO customers (tenant_id, display_name) VALUES ($1, 'C') RETURNING id",
@@ -168,6 +174,7 @@ async fn seed_graph(seed: &PgPool) -> Graph {
         &[tenant, conversation],
     )
     .await;
+    let sla_breach = scalar_uuid(seed, "INSERT INTO sla_breaches (id, tenant_id, escalation_id, conversation_id, kind, due_at, breached_at) VALUES (gen_random_uuid(), $1, $2, $3, 'first_response', now(), now()) RETURNING id", &[tenant, escalation, conversation]).await;
     let whatsapp_meta = scalar_uuid(
         seed,
         "INSERT INTO whatsapp_message_meta (tenant_id, message_id, conversation_id, direction) \
@@ -493,6 +500,7 @@ async fn seed_graph(seed: &PgPool) -> Graph {
         citation,
         feedback,
         escalation,
+        sla_breach,
         whatsapp_meta,
         category,
         item,
@@ -607,6 +615,13 @@ fn entries() -> Vec<Entry> {
             row: |g| g.escalation,
             insert_sql: "INSERT INTO escalations (tenant_id, conversation_id, reason, status) VALUES ($1, $2, 'x', 'queued')",
             args: |g| vec![g.conversation],
+        },
+        Entry {
+            table: "sla_breaches",
+            id_column: "id",
+            row: |g| g.sla_breach,
+            insert_sql: "INSERT INTO sla_breaches (id, tenant_id, escalation_id, conversation_id, kind, due_at, breached_at) VALUES (gen_random_uuid(), $1, $2, $3, 'resolution', now(), now())",
+            args: |g| vec![g.escalation, g.conversation],
         },
         Entry {
             table: "whatsapp_message_meta",
@@ -760,6 +775,13 @@ fn entries() -> Vec<Entry> {
             id_column: "tenant_id",
             row: |g| g.tenant,
             insert_sql: "INSERT INTO routing_settings (tenant_id) VALUES ($1)",
+            args: |_| vec![],
+        },
+        Entry {
+            table: "sla_settings",
+            id_column: "tenant_id",
+            row: |g| g.tenant,
+            insert_sql: "INSERT INTO sla_settings (tenant_id) VALUES ($1)",
             args: |_| vec![],
         },
         Entry {

@@ -1,5 +1,6 @@
 use std::convert::Infallible;
 use std::future::ready;
+use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
@@ -155,6 +156,14 @@ impl Stream for GuardedStream {
                 let data = serde_json::to_string(&payload).unwrap_or_default();
                 Poll::Ready(Some(Ok(Event::default()
                     .event("conversation.message_status")
+                    .data(data)
+                    .id(self.seq.to_string()))))
+            }
+            Poll::Ready(Some(Ok(presence::Event::SlaBreached(payload)))) => {
+                self.seq += 1;
+                let data = serde_json::to_string(&payload).unwrap_or_default();
+                Poll::Ready(Some(Ok(Event::default()
+                    .event("sla.breached")
                     .data(data)
                     .id(self.seq.to_string()))))
             }
@@ -411,40 +420,28 @@ pub async fn process_escalation_outbox_once(
     // uuid-v4-ok: claim token, not a key
     let claim_token = Uuid::new_v4();
     // outbox_events.id is UUID and tenant_id is TEXT (0002_outbox.sql).
-    // Across tenants, so it goes through the audited function `xtenant.outbox_claim`.
-    let maybe_row: Option<(Uuid, Option<String>, String, serde_json::Value)> = sqlx::query_as(
-        "SELECT id, tenant_id, event_type, payload FROM xtenant.outbox_claim($1, $2)",
-    )
-    .bind(
-        &[
-            "conversation.status_changed",
-            "conversation.assignment_changed",
-            "conversation.message_status",
-        ][..],
+    // Across tenants, so it goes through the audited, escalation-specific claim function. It
+    // keeps conversation events ordered and reclaims leases abandoned by crashed workers.
+    let maybe_row: Option<(Uuid, Option<String>, String, serde_json::Value, i32)> = sqlx::query_as(
+        "SELECT id, tenant_id, event_type, payload, attempts FROM xtenant.escalation_outbox_claim($1)",
     )
     .bind(claim_token)
     .fetch_optional(pool)
     .await?;
 
-    let (event_id, tenant_text, event_type, payload) = match maybe_row {
+    let (event_id, tenant_text, event_type, payload, attempts) = match maybe_row {
         Some(row) => row,
         None => return Ok(false),
     };
     let Some(tenant_id) = tenant_text.as_deref().and_then(|t| Uuid::parse_str(t).ok()) else {
         // Not a tenant-scoped event; nothing for escalations to do.
-        sqlx::query("SELECT xtenant.outbox_ack($1)")
-            .bind(event_id)
-            .execute(pool)
-            .await?;
+        acknowledge_escalation_event(pool, event_id, claim_token).await?;
         return Ok(true);
     };
 
     let origin = payload.get("origin").and_then(|v| v.as_str()).unwrap_or("");
     if origin == "escalations" {
-        sqlx::query("SELECT xtenant.outbox_ack($1)")
-            .bind(event_id)
-            .execute(pool)
-            .await?;
+        acknowledge_escalation_event(pool, event_id, claim_token).await?;
         return Ok(true);
     }
 
@@ -454,25 +451,52 @@ pub async fn process_escalation_outbox_once(
         .and_then(|s| Uuid::parse_str(s).ok())
         .unwrap_or(Uuid::nil());
 
-    let mut tx = db::UnitOfWork::begin_for_tenant(pool, tenant_id).await?;
+    let mut tx = begin_for_tenant_with_recovery(
+        pool,
+        event_id,
+        claim_token,
+        db::UnitOfWork::begin_for_tenant(pool, tenant_id),
+        attempts,
+    )
+    .await?;
 
+    let mut defer = false;
     let result: Result<(), sqlx::Error> = async {
+        let occurred_at: chrono::DateTime<chrono::Utc> = sqlx::query_scalar("SELECT created_at FROM outbox_events WHERE id = $1 AND tenant_id = $2")
+            .bind(event_id).bind(tenant_id.to_string()).fetch_one(tx.conn()).await?;
+        if event_type == "conversation.status_changed" || event_type == "conversation.human_reply" {
+            let earlier: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM outbox_events WHERE tenant_id = $1 AND payload->>'conversationId' = $2 AND event_type IN ('conversation.status_changed', 'conversation.human_reply') AND processed_at IS NULL AND dead_lettered_at IS NULL AND (created_at, id) < ($3, $4))")
+                .bind(tenant_id.to_string()).bind(conversation_id.to_string()).bind(occurred_at).bind(event_id).fetch_one(tx.conn()).await?;
+            if earlier {
+                defer = true;
+                return Ok(());
+            }
+        }
         match event_type.as_str() {
             "conversation.status_changed" => {
+                crate::sla_sweeper::breach_before_event(tx.conn(), tenant_id, conversation_id, occurred_at).await?;
                 let new_status = payload
                     .get("newStatus")
                     .and_then(|v| v.as_str())
                     .unwrap_or("");
                 let prev_status = payload
-                    .get("prevStatus")
+                    .get("oldStatus")
                     .and_then(|v| v.as_str())
                     .unwrap_or("");
+                if new_status == "pending" {
+                    sqlx::query("UPDATE escalations SET sla_paused_at = $3 WHERE tenant_id = $1 AND conversation_id = $2 AND status IN ('queued','assigned') AND sla_pause_enabled AND sla_paused_at IS NULL AND escalated_at <= $3")
+                        .bind(tenant_id).bind(conversation_id).bind(occurred_at).execute(tx.conn()).await?;
+                } else if prev_status == "pending" {
+                    sqlx::query("UPDATE escalations SET first_response_due_at = CASE WHEN first_response_breached_at IS NULL AND first_response_met_at IS NULL THEN first_response_due_at + ($3 - sla_paused_at) ELSE first_response_due_at END, resolution_due_at = CASE WHEN resolution_breached_at IS NULL THEN resolution_due_at + ($3 - sla_paused_at) ELSE resolution_due_at END, sla_paused_at = NULL WHERE tenant_id = $1 AND conversation_id = $2 AND status IN ('queued','assigned') AND sla_paused_at IS NOT NULL AND $3 >= sla_paused_at")
+                        .bind(tenant_id).bind(conversation_id).bind(occurred_at).execute(tx.conn()).await?;
+                }
                 if new_status == "resolved" || new_status == "closed" {
                     close_active_escalation_in_tx(
                         &mut tx,
                         tenant_id,
                         conversation_id,
                         new_status,
+                        occurred_at,
                         runtime,
                     )
                     .await?;
@@ -483,6 +507,14 @@ pub async fn process_escalation_outbox_once(
                         routing::drain_any_in_tx(&mut tx, tenant_id, &present_ids, Uuid::nil())
                             .await?;
                     }
+                }
+            }
+            "conversation.human_reply" => {
+                let sent_at = payload.get("sentAt").and_then(|v| v.as_str()).and_then(|v| chrono::DateTime::parse_from_rfc3339(v).ok()).map(|v| v.with_timezone(&chrono::Utc));
+                if let Some(sent_at) = sent_at {
+                    crate::sla_sweeper::breach_before_event(tx.conn(), tenant_id, conversation_id, sent_at).await?;
+                    sqlx::query("UPDATE escalations SET first_response_due_at = NULL, first_response_met_at = $3 WHERE tenant_id = $1 AND conversation_id = $2 AND status IN ('queued','assigned') AND first_response_due_at IS NOT NULL AND first_response_met_at IS NULL AND escalated_at <= $3")
+                        .bind(tenant_id).bind(conversation_id).bind(sent_at).execute(tx.conn()).await?;
                 }
             }
             "conversation.assignment_changed" => {
@@ -515,6 +547,9 @@ pub async fn process_escalation_outbox_once(
                     presence::Event::ConversationMessageStatus(payload.clone()),
                 );
             }
+            "sla.breached" => {
+                runtime.broadcast(tenant_id, presence::Event::SlaBreached(payload.clone()));
+            }
             _ => {}
         }
         Ok(())
@@ -522,21 +557,116 @@ pub async fn process_escalation_outbox_once(
     .await;
 
     match result {
+        Ok(()) if defer => {
+            let rollback = tx.rollback().await;
+            reschedule_escalation_event(
+                pool,
+                event_id,
+                claim_token,
+                "earlier conversation event has not been processed",
+            )
+            .await?;
+            rollback?;
+            Ok(true)
+        }
         Ok(()) => {
-            tx.commit().await?;
-            sqlx::query("SELECT xtenant.outbox_ack($1)")
-                .bind(event_id)
-                .execute(pool)
-                .await?;
+            if let Err(error) = tx.commit().await {
+                fail_escalation_event(pool, event_id, claim_token, attempts, &error.to_string())
+                    .await?;
+                return Err(error);
+            }
+            acknowledge_escalation_event(pool, event_id, claim_token).await?;
             Ok(true)
         }
         Err(e) => {
-            tx.rollback().await?;
-            sqlx::query("SELECT xtenant.outbox_release($1)")
-                .bind(event_id)
-                .execute(pool)
-                .await?;
+            let rollback = tx.rollback().await;
+            fail_escalation_event(pool, event_id, claim_token, attempts, &e.to_string()).await?;
+            if let Err(rollback_error) = rollback {
+                error!(%rollback_error, %event_id, "escalation outbox rollback failed after event error");
+            }
             Err(e)
+        }
+    }
+}
+
+// Longer than the worker's five-second error sleep so a persistently failing event does not
+// become eligible again before the consumer has had a chance to process other tenants' work.
+const ESCALATION_OUTBOX_RETRY_SECONDS: i64 = 30;
+
+async fn begin_for_tenant_with_recovery<T>(
+    pool: &sqlx::PgPool,
+    event_id: Uuid,
+    claim_token: Uuid,
+    begin: impl Future<Output = sqlx::Result<T>>,
+    attempts: i32,
+) -> sqlx::Result<T> {
+    match begin.await {
+        Ok(value) => Ok(value),
+        Err(error) => {
+            fail_escalation_event(pool, event_id, claim_token, attempts, &error.to_string())
+                .await?;
+            Err(error)
+        }
+    }
+}
+
+async fn fail_escalation_event(
+    pool: &sqlx::PgPool,
+    event_id: Uuid,
+    claim_token: Uuid,
+    attempts: i32,
+    error: &str,
+) -> sqlx::Result<()> {
+    if attempts >= 20 {
+        let dead_lettered: bool =
+            sqlx::query_scalar("SELECT xtenant.escalation_outbox_dead_letter($1, $2, $3)")
+                .bind(event_id)
+                .bind(claim_token)
+                .bind(error)
+                .fetch_one(pool)
+                .await?;
+        if dead_lettered {
+            tracing::error!(%event_id, "escalation outbox event dead-lettered");
+        } else {
+            tracing::warn!(%event_id, "escalation outbox claim was lost before dead-lettering");
+        }
+        Ok(())
+    } else {
+        reschedule_escalation_event(pool, event_id, claim_token, error).await
+    }
+}
+
+async fn reschedule_escalation_event(
+    pool: &sqlx::PgPool,
+    event_id: Uuid,
+    claim_token: Uuid,
+    error: &str,
+) -> sqlx::Result<()> {
+    sqlx::query("SELECT xtenant.outbox_reschedule($1, $2, now() + make_interval(secs => $3::double precision), $4)")
+        .bind(event_id)
+        .bind(claim_token)
+        .bind(ESCALATION_OUTBOX_RETRY_SECONDS)
+        .bind(error)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+async fn acknowledge_escalation_event(
+    pool: &sqlx::PgPool,
+    event_id: Uuid,
+    claim_token: Uuid,
+) -> sqlx::Result<()> {
+    match sqlx::query("SELECT xtenant.escalation_outbox_ack($1, $2)")
+        .bind(event_id)
+        .bind(claim_token)
+        .execute(pool)
+        .await
+    {
+        Ok(_) => Ok(()),
+        Err(error) => {
+            reschedule_escalation_event(pool, event_id, claim_token, &error.to_string()).await?;
+            Err(error)
         }
     }
 }
@@ -546,21 +676,29 @@ async fn close_active_escalation_in_tx(
     tenant_id: Uuid,
     conversation_id: Uuid,
     cause: &str,
+    occurred_at: chrono::DateTime<chrono::Utc>,
     runtime: &Arc<presence::Runtime>,
 ) -> sqlx::Result<()> {
     let escalation_id: Option<Uuid> = sqlx::query_scalar(
-        "UPDATE escalations SET status = 'closed', closed_at = now() \
-         WHERE tenant_id = $1 AND conversation_id = $2 AND status IN ('queued', 'assigned') \
+        "UPDATE escalations SET status = 'closed', closed_at = now(), resolution_due_at = NULL, sla_paused_at = NULL \
+         WHERE tenant_id = $1 AND conversation_id = $2 AND status IN ('queued', 'assigned') AND escalated_at <= $3 \
          RETURNING id",
     )
     .bind(tenant_id)
     .bind(conversation_id)
+    .bind(occurred_at)
     .fetch_optional(&mut **tx)
     .await?;
 
     if let Some(eid) = escalation_id {
         conversations::queries::set_escalated_in_tx(tx, tenant_id, conversation_id, None).await?;
         audit::record_escalation_closed(tx, None, tenant_id, eid, cause).await?;
+        sqlx::query("INSERT INTO outbox_events (id, aggregate_type, aggregate_id, tenant_id, event_type, payload, created_at) VALUES ($1, 'notification', $2, $3, 'notification.resolved', $4, clock_timestamp())")
+            .bind(kernel::ids::new_id())
+            .bind(conversation_id)
+            .bind(tenant_id.to_string())
+            .bind(serde_json::json!({"tenantId":tenant_id,"subjectType":"conversation","subjectId":conversation_id,"resolvedByMembershipId":null,"kind":"sla.breached"}))
+            .execute(&mut **tx).await?;
         let notification =
             presence::Event::EscalationRemoved(crate::model::EscalationRemovedEvent {
                 v: 1,
@@ -684,5 +822,66 @@ pub async fn run_escalation_outbox_worker(
                 tokio::time::sleep(Duration::from_secs(5)).await;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[tokio::test]
+    #[serial_test::serial(escalations_db)]
+    async fn begin_for_tenant_failure_reschedules_the_event_claim() {
+        if std::env::var("REQUIRE_DB_TESTS").as_deref() != Ok("1")
+            && std::env::var("DATABASE_URL").is_err()
+        {
+            eprintln!("skipping escalation claim recovery test: DATABASE_URL not set");
+            return;
+        }
+        db::testing::migrate().await;
+        let database_url = std::env::var("DATABASE_URL").expect("DATABASE_URL is set");
+        let pool = db::lazy_pool(&database_url, 2, Duration::from_secs(5));
+        let seed = db::testing::seed_pool();
+        let event_id = Uuid::new_v4();
+        let claim_token = Uuid::new_v4();
+        sqlx::query("INSERT INTO outbox_events (id,aggregate_type,aggregate_id,tenant_id,event_type,payload,created_at,claimed_at,claim_token) VALUES ($1,'conversation','test',$2,'conversation.human_reply',$3,now(),now(),$4)")
+            .bind(event_id)
+            .bind(Uuid::new_v4().to_string())
+            .bind(serde_json::json!({"conversationId":Uuid::new_v4()}))
+            .bind(claim_token)
+            .execute(&seed)
+            .await
+            .expect("insert claimed outbox event");
+
+        let result: sqlx::Result<()> = begin_for_tenant_with_recovery(
+            &pool,
+            event_id,
+            claim_token,
+            async { Err(sqlx::Error::Protocol("simulated begin failure".into())) },
+            1,
+        )
+        .await;
+        assert!(result.is_err());
+        let state: (
+            Option<chrono::DateTime<chrono::Utc>>,
+            Option<Uuid>,
+            chrono::DateTime<chrono::Utc>,
+        ) = sqlx::query_as(
+            "SELECT claimed_at,claim_token,available_at FROM outbox_events WHERE id=$1",
+        )
+        .bind(event_id)
+        .fetch_one(&seed)
+        .await
+        .expect("read rescheduled claim");
+        assert_eq!(state.0, None);
+        assert_eq!(state.1, None);
+        assert!(state.2 > chrono::Utc::now());
+        sqlx::query("DELETE FROM outbox_events WHERE id=$1")
+            .bind(event_id)
+            .execute(&seed)
+            .await
+            .expect("remove test event");
+        pool.close().await;
     }
 }

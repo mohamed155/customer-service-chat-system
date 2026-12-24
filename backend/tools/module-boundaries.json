@@ -140,7 +140,9 @@
         "agent_availability",
         "skills",
         "agent_skills",
-        "routing_settings"
+        "routing_settings",
+        "sla_settings",
+        "sla_breaches"
       ]
     },
     "feedback": {

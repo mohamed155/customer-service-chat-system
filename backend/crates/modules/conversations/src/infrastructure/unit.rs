@@ -339,8 +339,8 @@ impl ConversationStore for PgUnit<'_, '_> {
         let (id, _kind, body, created_at, _seq) =
             sqlx::query_as::<_, (Uuid, String, String, DateTime<Utc>, i64)>(
                 "INSERT INTO messages (tenant_id, conversation_id, kind, body, \
-                        sender_membership_id, logged_by_membership_id) \
-                 VALUES ($1, $2, $3, $4, $5, $6) \
+                        sender_membership_id, logged_by_membership_id, created_at) \
+                 VALUES ($1, $2, $3, $4, $5, $6, clock_timestamp()) \
                  RETURNING id, kind, body, created_at, seq",
             )
             .bind(tenant_id)

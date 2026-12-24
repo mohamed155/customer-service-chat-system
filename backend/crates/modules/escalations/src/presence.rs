@@ -46,6 +46,7 @@ pub enum Event {
     NotificationCreated(NotificationBadgeEvent),
     NotificationCleared(NotificationBadgeEvent),
     ConversationMessageStatus(serde_json::Value),
+    SlaBreached(serde_json::Value),
 }
 
 struct TenantPresence {

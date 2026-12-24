@@ -25,7 +25,7 @@ pub async fn resolve(
     actor_membership_id: Option<Uuid>,
     target_membership_id: Option<Uuid>,
 ) -> Result<Vec<Uuid>, sqlx::Error> {
-    if let Some(target) = target_membership_id {
+    if let (Some(target), false) = (target_membership_id, *kind == NotificationKind::SlaBreached) {
         return resolve_target(pool, tenant_id, target, actor_membership_id).await;
     }
 
@@ -43,6 +43,34 @@ pub async fn resolve(
             resolve_ai_failed(pool, tenant_id, subject_id, actor_membership_id).await
         }
         NotificationKind::ConversationAssigned => Ok(Vec::new()),
+        NotificationKind::SlaBreached => {
+            let roles: Vec<String> = [
+                TenantRole::Owner,
+                TenantRole::Admin,
+                TenantRole::Manager,
+                TenantRole::Agent,
+                TenantRole::Viewer,
+            ]
+            .into_iter()
+            .filter(|role| tenant_role_permissions(*role).contains(&Permission::MembersManage))
+            .map(|role| role.to_string())
+            .collect();
+            let role_refs: Vec<&str> = roles.iter().map(String::as_str).collect();
+            let mut uow = db::UnitOfWork::begin_for_tenant(pool, tenant_id).await?;
+            let recipients = tenancy::directory::active_member_ids(
+                uow.conn(),
+                tenant_id,
+                tenancy::directory::ActiveMembers {
+                    roles: Some(&role_refs),
+                    or_id: target_membership_id,
+                    exclude: actor_membership_id,
+                    ..Default::default()
+                },
+            )
+            .await?;
+            uow.commit().await?;
+            Ok(recipients)
+        }
     }
 }
 

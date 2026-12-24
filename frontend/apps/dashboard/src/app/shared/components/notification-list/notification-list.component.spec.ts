@@ -34,6 +34,14 @@ describe('NotificationListComponent', () => {
     expect(items.length).toBe(NOTIFICATION_FIXTURES.length);
   });
 
+  it('renders an SLA breach notification', async () => {
+    const item = { ...NOTIFICATION_FIXTURES[0], kind: 'sla.breached' };
+    const { fixture } = await setup({ items: [item] });
+    expect(fixture.nativeElement.querySelector('.item-title').textContent).toContain(
+      'SLA breached',
+    );
+  });
+
   it('shows loading state when loading and no items', async () => {
     const { fixture } = await setup({ items: [], loading: true });
     expect(fixture.nativeElement.querySelector('app-loading-state')).toBeTruthy();
