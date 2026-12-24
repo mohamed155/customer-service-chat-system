@@ -17,6 +17,7 @@ The escalations module routes human handoffs to available team members, limits a
 | `POST` | `/api/v1/tenant/conversations/{id}/escalate` | `conversations.manage` | Create and route or queue a handoff. |
 | `GET` | `/api/v1/tenant/escalations/queue` | `conversations.view` | List queued handoffs. |
 | `GET` | `/api/v1/tenant/escalations/sla` | `conversations.view` | SLA deadlines and state for active escalations; filter by `conversationIds`. |
+| `GET` | `/api/v1/tenant/analytics/sla-breaches` | `analytics.view` | First-response and resolution SLA handoffs, breaches, and rates by UTC creation day and in total. |
 | `POST` | `/api/v1/tenant/escalations/{id}/claim` | `conversations.manage` | Manually claim a queued handoff. |
 | `GET`, `PUT` | `/api/v1/tenant/availability/me` | `conversations.manage` | Read or change the calling member's availability. |
 | `GET` | `/api/v1/tenant/skills` | `members.view` | List tenant skills. |
@@ -41,6 +42,7 @@ The full request, response, and error contract is in [`docs/api/openapi.json`](.
 | `routing::has_open_escalation` | Check whether a conversation already has an active escalation. |
 | `events::process_escalation_outbox_once` | Apply one conversation status or assignment event to escalation state. |
 | `presence::Runtime` | Register current presence and broadcast tenant-scoped SSE events. |
+| `sla::breach_rate_periods` | Tenant-scoped SLA handoff and breach aggregates for analytics. |
 
 ## Owned tables
 

@@ -6107,6 +6107,93 @@
         ],
         "type": "object"
       },
+      "SlaBreachAnalytics": {
+        "properties": {
+          "from": {
+            "format": "date",
+            "type": "string"
+          },
+          "periods": {
+            "items": {
+              "$ref": "#/components/schemas/SlaBreachPeriod"
+            },
+            "type": "array"
+          },
+          "to": {
+            "format": "date",
+            "type": "string"
+          },
+          "total": {
+            "$ref": "#/components/schemas/SlaBreachPeriodTotal"
+          }
+        },
+        "required": [
+          "from",
+          "to",
+          "periods",
+          "total"
+        ],
+        "type": "object"
+      },
+      "SlaBreachPeriod": {
+        "properties": {
+          "date": {
+            "format": "date",
+            "type": "string"
+          },
+          "first_response": {
+            "$ref": "#/components/schemas/SlaBreachRate"
+          },
+          "resolution": {
+            "$ref": "#/components/schemas/SlaBreachRate"
+          }
+        },
+        "required": [
+          "date",
+          "first_response",
+          "resolution"
+        ],
+        "type": "object"
+      },
+      "SlaBreachPeriodTotal": {
+        "properties": {
+          "first_response": {
+            "$ref": "#/components/schemas/SlaBreachRate"
+          },
+          "resolution": {
+            "$ref": "#/components/schemas/SlaBreachRate"
+          }
+        },
+        "required": [
+          "first_response",
+          "resolution"
+        ],
+        "type": "object"
+      },
+      "SlaBreachRate": {
+        "properties": {
+          "breaches": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "handoffs": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "rate": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "handoffs",
+          "breaches"
+        ],
+        "type": "object"
+      },
       "SlaEntry": {
         "properties": {
           "assignedMembershipId": {
@@ -14128,6 +14215,50 @@
         "summary": "Get a single tenant AI usage record",
         "tags": [
           "tenant-ai"
+        ]
+      }
+    },
+    "/tenant/analytics/sla-breaches": {
+      "get": {
+        "operationId": "get_sla_breach_analytics",
+        "parameters": [
+          {
+            "description": "Inclusive UTC start date YYYY-MM-DD",
+            "in": "query",
+            "name": "from",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Inclusive UTC end date YYYY-MM-DD",
+            "in": "query",
+            "name": "to",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SlaBreachAnalytics"
+                }
+              }
+            },
+            "description": "SLA breach rates by day and in total."
+          },
+          "422": {
+            "description": "Invalid query parameters."
+          }
+        },
+        "summary": "Tenant SLA breach rate by period",
+        "tags": [
+          "analytics"
         ]
       }
     },

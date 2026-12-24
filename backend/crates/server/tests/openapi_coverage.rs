@@ -198,6 +198,7 @@ const EXPECTED: &[(&str, &str)] = &[
     // Analytics (025)
     ("GET", "/tenant/analytics/summary"),
     ("GET", "/tenant/analytics/timeseries"),
+    ("GET", "/tenant/analytics/sla-breaches"),
     // Audit logs (026)
     ("GET", "/tenant/audit-logs"),
     ("GET", "/platform/audit-logs"),

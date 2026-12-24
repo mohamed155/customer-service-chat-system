@@ -1,6 +1,6 @@
 import { TestBed } from '@angular/core/testing';
 import { of, throwError } from 'rxjs';
-import { AnalyticsSummary } from '../../../core/api/tenant-api.models';
+import { AnalyticsSummary, SlaBreachAnalyticsWire } from '../../../core/api/tenant-api.models';
 import { AnalyticsApiService } from '../../../core/api/analytics-api.service';
 import { AnalyticsStore } from './analytics.store';
 
@@ -54,19 +54,32 @@ const MOCK_TIMESERIES = {
   ],
 };
 
+const MOCK_SLA: SlaBreachAnalyticsWire = {
+  from: '2026-07-17',
+  to: '2026-07-19',
+  periods: [],
+  total: {
+    first_response: { handoffs: 2, breaches: 1, rate: 0.5 },
+    resolution: { handoffs: 1, breaches: 0, rate: 0 },
+  },
+};
+
 describe('AnalyticsStore', () => {
   const getSummary = vi.fn();
   const getTimeseries = vi.fn();
+  const getSlaBreachAnalytics = vi.fn();
 
   beforeEach(() => {
     getSummary.mockReset();
     getTimeseries.mockReset();
+    getSlaBreachAnalytics.mockReset();
+    getSlaBreachAnalytics.mockReturnValue(of({ data: MOCK_SLA }));
     TestBed.configureTestingModule({
       providers: [
         AnalyticsStore,
         {
           provide: AnalyticsApiService,
-          useValue: { getSummary, getTimeseries },
+          useValue: { getSummary, getTimeseries, getSlaBreachAnalytics },
         },
       ],
     });
@@ -117,6 +130,8 @@ describe('AnalyticsStore', () => {
       to: store.to(),
       channel: store.channel(),
     });
+    expect(getSlaBreachAnalytics).toHaveBeenCalledWith({ from: store.from(), to: store.to() });
+    expect(store.slaBreachAnalytics()).toEqual(MOCK_SLA);
   });
 
   it('API error patches error and leaves loading false', async () => {

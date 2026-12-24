@@ -15,6 +15,7 @@ import type {
   AddMessageResponseWire,
   AnalyticsSummaryWire,
   AnalyticsTimeseriesWire,
+  SlaBreachAnalyticsWire,
   AuditActorWire,
   AuditPaginationWire,
   BillingMetricWire,
@@ -117,6 +118,7 @@ type Responses = {
   AddMessageResponse: Accepts<AddMessageResponseWire, Schema['AddMessageResponse']>;
   AnalyticsSummary: Accepts<AnalyticsSummaryWire, Schema['AnalyticsSummaryDto']>;
   AnalyticsTimeseries: Accepts<AnalyticsTimeseriesWire, Schema['AnalyticsTimeseriesDto']>;
+  SlaBreachAnalytics: Accepts<SlaBreachAnalyticsWire, Schema['SlaBreachAnalytics']>;
   AuditActor: Accepts<AuditActorWire, Schema['AuditActorDto']>;
   AuditPagination: Accepts<AuditPaginationWire, Schema['AuditPagination']>;
   BillingMetric: Accepts<BillingMetricWire, Schema['MetricUsageDto']>;

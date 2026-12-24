@@ -10,6 +10,7 @@ import {
   AnalyticsTimeseries,
   analyticsTimeseriesFromWire,
   AnalyticsTimeseriesWire,
+  SlaBreachAnalyticsWire,
 } from './tenant-api.models';
 
 @Injectable({ providedIn: 'root' })
@@ -39,6 +40,16 @@ export class AnalyticsApiService {
       .pipe(
         map(({ data, ...rest }) => ({ ...rest, data: analyticsTimeseriesFromWire(data.data) })),
       );
+  }
+
+  getSlaBreachAnalytics(query: {
+    from?: string;
+    to?: string;
+  }): Observable<ApiResponse<SlaBreachAnalyticsWire>> {
+    return this.api.get<SlaBreachAnalyticsWire>(
+      '/tenant/analytics/sla-breaches',
+      this.buildParams(query),
+    );
   }
 
   private buildParams(query: {

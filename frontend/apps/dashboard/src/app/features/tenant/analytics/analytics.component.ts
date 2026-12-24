@@ -83,6 +83,19 @@ import { AnalyticsStore } from './analytics.store';
       .breakdown {
         margin-top: var(--app-space-6);
       }
+      .table-scroll {
+        overflow-x: auto;
+      }
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        text-align: start;
+      }
+      th,
+      td {
+        padding: var(--app-space-3);
+        border-bottom: 1px solid var(--app-border);
+      }
     `,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -205,4 +218,12 @@ export class AnalyticsComponent {
       points: ts ? ts.days.map((d) => d.totalTokens) : [],
     };
   });
+
+  protected rateLabel(rate: number | null | undefined): string {
+    if (rate == null) return this.text(marker('insights.analytics.none'));
+    return new Intl.NumberFormat(this.locale.formatLocale(), {
+      style: 'percent',
+      maximumFractionDigits: 1,
+    }).format(rate);
+  }
 }

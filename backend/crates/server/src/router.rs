@@ -1252,6 +1252,10 @@ fn tenant_routes(include_test_routes: bool) -> OpenApiRouter<sqlx::PgPool> {
             routes!(analytics::routes::get_analytics_timeseries)
                 .layer(require_permission(Permission::AnalyticsView)),
         )
+        .routes(
+            routes!(escalations::sla::get_breach_analytics)
+                .layer(require_permission(Permission::AnalyticsView)),
+        )
         // Audit logs (spec 026)
         .routes(
             routes!(audit::routes::list_tenant_audit_logs)

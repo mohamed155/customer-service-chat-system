@@ -5,7 +5,11 @@ import { pipe, switchMap, tap } from 'rxjs';
 import { catchError, map, of } from 'rxjs';
 import { ApiError } from '../../../core/api/api.models';
 import { toApiError } from '../../../core/errors/api-error';
-import { AnalyticsSummary, AnalyticsTimeseries } from '../../../core/api/tenant-api.models';
+import {
+  AnalyticsSummary,
+  AnalyticsTimeseries,
+  SlaBreachAnalyticsWire,
+} from '../../../core/api/tenant-api.models';
 import { AnalyticsApiService } from '../../../core/api/analytics-api.service';
 import { withTenantScope } from '../../../core/state/tenant-scope';
 
@@ -16,6 +20,9 @@ export interface AnalyticsState {
   readonly channel: string | null;
   readonly summary: AnalyticsSummary | null;
   readonly timeseries: AnalyticsTimeseries | null;
+  readonly slaBreachAnalytics: SlaBreachAnalyticsWire | null;
+  readonly slaBreachLoading: boolean;
+  readonly slaBreachError: ApiError | null;
   readonly loading: boolean;
   readonly error: ApiError | null;
   /** The selected range is incomplete or ends before it starts. */
@@ -47,6 +54,9 @@ const initialState = (): AnalyticsState => ({
   channel: null,
   summary: null,
   timeseries: null,
+  slaBreachAnalytics: null,
+  slaBreachLoading: false,
+  slaBreachError: null,
   loading: false,
   error: null,
   rangeInvalid: false,
@@ -114,10 +124,31 @@ export const AnalyticsStore = signalStore(
       ),
     );
 
+    const loadSlaBreachAnalytics = rxMethod<{ from: string; to: string }>(
+      pipe(
+        tap(() => patchState(store, { slaBreachLoading: true, slaBreachError: null })),
+        switchMap(({ from, to }) =>
+          api.getSlaBreachAnalytics({ from, to }).pipe(
+            map(({ data }) => data),
+            catchError((err: unknown) => {
+              patchState(store, { slaBreachLoading: false, slaBreachError: toApiError(err) });
+              return of(null);
+            }),
+          ),
+        ),
+        tap((slaBreachAnalytics) => {
+          if (slaBreachAnalytics) {
+            patchState(store, { slaBreachAnalytics, slaBreachLoading: false });
+          }
+        }),
+      ),
+    );
+
     return {
       load(): void {
         loadSummary({ from: store.from(), to: store.to(), channel: store.channel() });
         loadTimeseries({ from: store.from(), to: store.to(), channel: store.channel() });
+        loadSlaBreachAnalytics({ from: store.from(), to: store.to() });
       },
       setPreset(days: '7' | '30' | '90' | 'custom'): void {
         if (days === 'custom') {
@@ -137,6 +168,7 @@ export const AnalyticsStore = signalStore(
         });
         loadSummary({ from: store.from(), to: store.to(), channel: store.channel() });
         loadTimeseries({ from: store.from(), to: store.to(), channel: store.channel() });
+        loadSlaBreachAnalytics({ from: store.from(), to: store.to() });
       },
       setCustomRange(from: string | null | undefined, to: string | null | undefined): void {
         if (!from?.trim() || !to?.trim()) {
@@ -156,11 +188,13 @@ export const AnalyticsStore = signalStore(
         });
         loadSummary({ from: store.from(), to: store.to(), channel: store.channel() });
         loadTimeseries({ from: store.from(), to: store.to(), channel: store.channel() });
+        loadSlaBreachAnalytics({ from: store.from(), to: store.to() });
       },
       setChannel(value: string): void {
         patchState(store, { channel: value === 'all' ? null : value });
         loadSummary({ from: store.from(), to: store.to(), channel: store.channel() });
         loadTimeseries({ from: store.from(), to: store.to(), channel: store.channel() });
+        loadSlaBreachAnalytics({ from: store.from(), to: store.to() });
       },
     };
   }),

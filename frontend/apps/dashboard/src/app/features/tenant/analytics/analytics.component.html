@@ -94,6 +94,75 @@
           <app-breakdown-bars [items]="breakdownItems()" />
         </app-dashboard-card>
       </section>
+      <section class="breakdown">
+        <app-dashboard-card>
+          <app-section-header
+            card-header
+            [title]="'insights.analytics.slaBreachRate' | transloco"
+          />
+          <p>{{ 'insights.analytics.slaBreachScope' | transloco }}</p>
+          @if (store.slaBreachLoading()) {
+            <app-loading-state />
+          } @else if (store.slaBreachError(); as slaError) {
+            <app-inline-alert tone="error">
+              {{ errorKey(slaError) | transloco }}
+              <button type="button" (click)="store.load()">
+                {{ 'insights.analytics.retry' | transloco }}
+              </button>
+            </app-inline-alert>
+          } @else if (store.slaBreachAnalytics(); as sla) {
+            @if (sla.total.first_response.handoffs + sla.total.resolution.handoffs === 0) {
+              <app-empty-state
+                icon="@tui.chart-line"
+                [title]="'insights.analytics.slaEmptyTitle' | transloco"
+                [description]="'insights.analytics.slaEmptyDescription' | transloco"
+              />
+            } @else {
+              <div class="table-scroll">
+                <table>
+                  <thead>
+                    <tr>
+                      <th scope="col">{{ 'insights.analytics.period' | transloco }}</th>
+                      <th scope="col">{{ 'insights.analytics.firstResponse' | transloco }}</th>
+                      <th scope="col">{{ 'insights.analytics.resolution' | transloco }}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    @for (period of sla.periods; track period.date) {
+                      <tr>
+                        <th scope="row">{{ period.date }}</th>
+                        <td>
+                          {{ rateLabel(period.first_response.rate) }}
+                          ({{ period.first_response.breaches }}/{{
+                            period.first_response.handoffs
+                          }})
+                        </td>
+                        <td>
+                          {{ rateLabel(period.resolution.rate) }}
+                          ({{ period.resolution.breaches }}/{{ period.resolution.handoffs }})
+                        </td>
+                      </tr>
+                    }
+                    <tr>
+                      <th scope="row">{{ 'insights.analytics.total' | transloco }}</th>
+                      <td>
+                        {{ rateLabel(sla.total.first_response.rate) }}
+                        ({{ sla.total.first_response.breaches }}/{{
+                          sla.total.first_response.handoffs
+                        }})
+                      </td>
+                      <td>
+                        {{ rateLabel(sla.total.resolution.rate) }}
+                        ({{ sla.total.resolution.breaches }}/{{ sla.total.resolution.handoffs }})
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            }
+          }
+        </app-dashboard-card>
+      </section>
     }
   } @else {
     <app-empty-state
