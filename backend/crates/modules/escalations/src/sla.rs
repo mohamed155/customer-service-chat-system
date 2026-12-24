@@ -202,7 +202,13 @@ pub async fn get_breach_analytics(
                     .into_response()
             }
         },
-        None => to - chrono::Duration::days(29),
+        None => match to.checked_sub_signed(chrono::Duration::days(29)) {
+            Some(date) => date,
+            None => {
+                return ApiError::unprocessable_entity("Invalid analytics date range")
+                    .into_response()
+            }
+        },
     };
     if from > to || (to - from).num_days() + 1 > 366 {
         return ApiError::unprocessable_entity("Invalid analytics date range").into_response();

@@ -1136,6 +1136,42 @@ async fn sla_breach_analytics_counts_enabled_targets_by_creation_day_and_tenant(
     .await;
     assert_eq!(invalid.status(), StatusCode::UNPROCESSABLE_ENTITY);
 
+    let reversed_range = send(
+        pool.clone(),
+        authenticated_request(
+            "/api/v1/tenant/analytics/sla-breaches?from=2026-03-12&to=2026-03-10",
+            user,
+            tenant_a,
+        ),
+    )
+    .await;
+    assert_eq!(reversed_range.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+    let oversized_range = send(
+        pool.clone(),
+        authenticated_request(
+            "/api/v1/tenant/analytics/sla-breaches?from=2026-01-01&to=2027-01-02",
+            user,
+            tenant_a,
+        ),
+    )
+    .await;
+    assert_eq!(oversized_range.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+    let underflowing_default_range = send(
+        pool.clone(),
+        authenticated_request(
+            "/api/v1/tenant/analytics/sla-breaches?to=-262143-01-01",
+            user,
+            tenant_a,
+        ),
+    )
+    .await;
+    assert_eq!(
+        underflowing_default_range.status(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+
     let denied_user = seed_member(&pool, tenant_a, "sla-analytics-agent@test.test", "agent").await;
     let denied = send(
         pool,
