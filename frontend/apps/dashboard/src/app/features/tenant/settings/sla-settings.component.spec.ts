@@ -85,6 +85,69 @@ describe('SlaSettingsComponent', () => {
     expect(element.textContent).toContain('Enter a target from 1 minute through 720 hours.');
   });
 
+  it('keeps partial numeric input invalid and blocks saving it', async () => {
+    const fixture = mount();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    const element = fixture.nativeElement as HTMLElement;
+    const first = element.querySelector<HTMLInputElement>('#sla-first-response');
+    if (!first) throw new Error('first response target should render');
+    first.value = '';
+    Object.defineProperty(first, 'validity', { value: { badInput: true }, configurable: true });
+    first.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    expect(element.textContent).toContain(
+      'Enter a value that converts to a whole number of seconds.',
+    );
+    expect(
+      Array.from(element.querySelectorAll('button')).find((button) =>
+        button.textContent?.includes('Save changes'),
+      )?.disabled,
+    ).toBe(true);
+    const unit = element.querySelector<HTMLSelectElement>('select');
+    if (!unit) throw new Error('first response unit should render');
+    unit.value = 'hours';
+    unit.dispatchEvent(new Event('change'));
+    fixture.detectChanges();
+    expect(element.textContent).toContain(
+      'Enter a value that converts to a whole number of seconds.',
+    );
+    expect(api.update).not.toHaveBeenCalled();
+  });
+
+  it('accepts stored whole seconds despite minute conversion noise but rejects real fractions', async () => {
+    api.get.mockReturnValue(of({ data: { ...settings, first_response_target_seconds: 123 } }));
+    const fixture = mount();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    const element = fixture.nativeElement as HTMLElement;
+    const first = element.querySelector<HTMLInputElement>('#sla-first-response');
+    if (!first) throw new Error('first response target should render');
+    expect(first.value).toBe('2.05');
+    expect(element.textContent).not.toContain(
+      'Enter a value that converts to a whole number of seconds.',
+    );
+
+    first.value = '2.051';
+    first.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    expect(element.textContent).toContain(
+      'Enter a value that converts to a whole number of seconds.',
+    );
+
+    first.value = '2.05';
+    first.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    const unit = element.querySelector<HTMLSelectElement>('select');
+    if (!unit) throw new Error('first response unit should render');
+    unit.value = 'hours';
+    unit.dispatchEvent(new Event('change'));
+    fixture.detectChanges();
+    expect(element.textContent).not.toContain(
+      'Enter a value that converts to a whole number of seconds.',
+    );
+  });
+
   it('renders settings as read-only without settings.manage', async () => {
     const fixture = mount([]);
     await fixture.whenStable();

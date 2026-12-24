@@ -29,6 +29,7 @@ type Target = 'firstResponse' | 'resolution';
 const UNIT_SECONDS: Record<Unit, number> = { minutes: 60, hours: 3600 };
 const MIN_SECONDS = 60;
 const MAX_SECONDS = 2_592_000;
+const WHOLE_SECOND_EPSILON = 1e-7;
 
 @Component({
   selector: 'app-sla-settings',
@@ -114,16 +115,18 @@ export class SlaSettingsComponent {
   protected readonly canManage = computed(() => this.permissions.has('settings.manage'));
   protected readonly firstValue = signal('');
   protected readonly resolutionValue = signal('');
+  protected readonly firstBadInput = signal(false);
+  protected readonly resolutionBadInput = signal(false);
   protected readonly firstUnit = signal<Unit>('minutes');
   protected readonly resolutionUnit = signal<Unit>('minutes');
   protected readonly pause = signal(false);
   protected readonly draftReady = signal(false);
   private draftTenantId: string | null = null;
   protected readonly firstError = computed(() =>
-    this.validate(this.firstValue(), this.firstUnit()),
+    this.validate(this.firstValue(), this.firstUnit(), this.firstBadInput()),
   );
   protected readonly resolutionError = computed(() =>
-    this.validate(this.resolutionValue(), this.resolutionUnit()),
+    this.validate(this.resolutionValue(), this.resolutionUnit(), this.resolutionBadInput()),
   );
   protected readonly valid = computed(() => !this.firstError() && !this.resolutionError());
   protected readonly dirty = computed(() => {
@@ -155,13 +158,18 @@ export class SlaSettingsComponent {
       this.draftReady.set(false);
       this.firstValue.set('');
       this.resolutionValue.set('');
+      this.firstBadInput.set(false);
+      this.resolutionBadInput.set(false);
       this.pause.set(false);
     });
   }
 
   protected setValue(target: Target, event: Event): void {
-    const value = (event.target as HTMLInputElement).value;
-    (target === 'firstResponse' ? this.firstValue : this.resolutionValue).set(value);
+    const input = event.target as HTMLInputElement;
+    const value = target === 'firstResponse' ? this.firstValue : this.resolutionValue;
+    const badInput = target === 'firstResponse' ? this.firstBadInput : this.resolutionBadInput;
+    badInput.set(input.validity.badInput);
+    if (!input.validity.badInput) value.set(input.value);
   }
 
   protected setUnit(target: Target, event: Event): void {
@@ -169,8 +177,9 @@ export class SlaSettingsComponent {
     const value = target === 'firstResponse' ? this.firstValue : this.resolutionValue;
     const oldUnit = target === 'firstResponse' ? this.firstUnit : this.resolutionUnit;
     const nextUnit = target === 'firstResponse' ? this.firstUnit : this.resolutionUnit;
+    const badInput = target === 'firstResponse' ? this.firstBadInput : this.resolutionBadInput;
     const parsed = value();
-    if (parsed !== '') {
+    if (parsed !== '' && !badInput()) {
       const seconds = Number(parsed) * UNIT_SECONDS[oldUnit()];
       value.set(String(seconds / UNIT_SECONDS[unit]));
     }
@@ -207,6 +216,8 @@ export class SlaSettingsComponent {
         ? ''
         : String(settings.resolution_target_seconds / 60),
     );
+    this.firstBadInput.set(false);
+    this.resolutionBadInput.set(false);
     this.pause.set(settings.pause_while_waiting_on_customer);
     this.draftReady.set(true);
   }
@@ -214,10 +225,13 @@ export class SlaSettingsComponent {
   private seconds(value: string, unit: Unit): number | null {
     if (value.trim() === '') return null;
     const seconds = Number(value) * UNIT_SECONDS[unit];
-    return Number.isFinite(seconds) && Number.isInteger(seconds) ? seconds : Number.NaN;
+    if (!Number.isFinite(seconds)) return Number.NaN;
+    const rounded = Math.round(seconds);
+    return Math.abs(seconds - rounded) <= WHOLE_SECOND_EPSILON ? rounded : Number.NaN;
   }
 
-  private validate(value: string, unit: Unit): string | null {
+  private validate(value: string, unit: Unit, badInput: boolean): string | null {
+    if (badInput) return marker('settings.sla.validation.wholeSecond');
     const seconds = this.seconds(value, unit);
     if (seconds === null) return null;
     if (Number.isNaN(seconds)) return marker('settings.sla.validation.wholeSecond');
