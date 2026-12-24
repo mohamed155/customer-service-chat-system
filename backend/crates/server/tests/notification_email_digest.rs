@@ -422,9 +422,22 @@ async fn due_digests_are_delayed_idempotent_and_roll_over_by_utc_day() {
         NotificationKind::ConversationAssigned,
     )
     .await;
-    // The first digest was made for today (real time), so "tomorrow" must follow that day,
-    // not the fixed date used for the delay checks above.
-    let tomorrow = eligible_digest_time() + chrono::Duration::days(1);
+    // The first digest was made for the real current day, so "tomorrow" is derived from the day
+    // it actually stored (not from the clock again, which could cross midnight in between).
+    let mut uow = db::UnitOfWork::begin_for_tenant(&pool, tenant)
+        .await
+        .unwrap();
+    let first_day: chrono::NaiveDate =
+        sqlx::query_scalar("SELECT digest_day FROM notification_email_digests WHERE id=$1")
+            .bind(digest)
+            .fetch_one(uow.conn())
+            .await
+            .unwrap();
+    uow.commit().await.unwrap();
+    let tomorrow = (first_day + chrono::Duration::days(1))
+        .and_hms_opt(9, 0, 0)
+        .expect("valid test hour")
+        .and_utc();
     assert_eq!(
         notifications::email_channel::infrastructure::digest::create_due_digests(
             &pool, tomorrow, 8
@@ -436,10 +449,15 @@ async fn due_digests_are_delayed_idempotent_and_roll_over_by_utc_day() {
     let mut uow = db::UnitOfWork::begin_for_tenant(&pool, tenant)
         .await
         .unwrap();
-    let rows = sqlx::query("SELECT id, item_count FROM notification_email_digests WHERE tenant_id=$1 ORDER BY digest_day").bind(tenant).fetch_all(uow.conn()).await.unwrap();
+    let rows = sqlx::query("SELECT id, item_count, digest_day FROM notification_email_digests WHERE tenant_id=$1 ORDER BY digest_day").bind(tenant).fetch_all(uow.conn()).await.unwrap();
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0].get::<Uuid, _>("id"), digest);
     assert_eq!(rows[0].get::<i32, _>("item_count"), 1);
+    assert_eq!(rows[0].get::<chrono::NaiveDate, _>("digest_day"), first_day);
+    assert_eq!(
+        rows[1].get::<chrono::NaiveDate, _>("digest_day"),
+        first_day + chrono::Duration::days(1)
+    );
     let linked: i64 = sqlx::query_scalar("SELECT count(*) FROM notification_email_deliveries WHERE tenant_id=$1 AND digest_id=$2 AND notification_id=$3")
         .bind(tenant).bind(rows[1].get::<Uuid,_>("id")).bind(second).fetch_one(uow.conn()).await.unwrap();
     assert_eq!(linked, 1);
