@@ -101,6 +101,40 @@ describe('ConversationsApiService', () => {
     });
   });
 
+  describe('listSla', () => {
+    it('passes conversation ids and maps the generated SLA response', async () => {
+      api.get.mockReturnValue(
+        of({
+          data: {
+            data: [
+              {
+                escalationId: 'e1',
+                conversation: {
+                  id: 'c1',
+                  customer: { id: 'cu1', name: 'Maya Chen' },
+                  channel: 'web_chat',
+                },
+                state: 'at_risk',
+                paused: false,
+                secondsLeft: 45,
+              },
+            ],
+            pagination: { next_cursor: 'next', has_more: true },
+          },
+        }),
+      );
+
+      const result = await firstValueFrom(service.listSla({ conversationIds: ['c1', 'c2'] }));
+      const [url, params] = api.get.mock.calls[0];
+
+      expect(url).toBe('/tenant/escalations/sla');
+      expect(params.toString()).toBe('conversationIds=c1,c2');
+      expect(result.data.items[0]?.conversation.id).toBe('c1');
+      expect(result.data.nextCursor).toBe('next');
+      expect(result.data.hasMore).toBe(true);
+    });
+  });
+
   describe('get', () => {
     it('fetches conversation detail by id and maps from wire', async () => {
       const wire: ConversationDetailWire = {

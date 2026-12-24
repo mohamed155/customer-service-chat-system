@@ -2,6 +2,10 @@ import { ChangeDetectionStrategy, Component, inject, signal } from '@angular/cor
 import { toSignal } from '@angular/core/rxjs-interop';
 import { Router } from '@angular/router';
 import { map } from 'rxjs';
+import {
+  ChannelBadgeChannel,
+  ChannelBadgeComponent,
+} from '../../../shared/components/channel-badge/channel-badge.component';
 import { PermissionsService } from '../../../core/authz/permissions.service';
 import { APP_PATHS } from '../../../core/router/app-paths';
 import { EmptyStateComponent } from '../../../shared/components/empty-state/empty-state.component';
@@ -17,11 +21,14 @@ import { ApiError } from '../../../core/api/api.models';
 import { errorMessageKey } from '../../../core/errors/error-message';
 import { ErrorReferenceComponent } from '../../../shared/components/error-reference/error-reference.component';
 import { TranslocoPipe, provideTranslocoScope } from '@jsverse/transloco';
+import { SlaBadgeComponent } from './sla-badge.component';
 
 @Component({
   selector: 'app-conversations',
   imports: [
     EmptyStateComponent,
+    ChannelBadgeComponent,
+    SlaBadgeComponent,
     ErrorReferenceComponent,
     InboxListComponent,
     LoadingStateComponent,
@@ -97,6 +104,35 @@ import { TranslocoPipe, provideTranslocoScope } from '@jsverse/transloco';
         font-weight: 600;
         cursor: pointer;
       }
+      .urgent-list {
+        display: grid;
+        gap: var(--app-space-2);
+        padding: var(--app-space-2);
+      }
+      .urgent-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: var(--app-space-3);
+        padding: var(--app-space-3);
+        border: 1px solid var(--app-border);
+        border-radius: var(--app-radius-lg);
+        background: var(--app-panel);
+        color: var(--app-text);
+        text-align: start;
+        cursor: pointer;
+      }
+      .urgent-copy {
+        display: grid;
+        gap: var(--app-space-1);
+      }
+      .urgent-meta {
+        display: flex;
+        align-items: center;
+        gap: var(--app-space-2);
+        color: var(--app-text-2);
+        font-size: var(--app-font-sm);
+      }
     `,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -143,5 +179,9 @@ export class ConversationsComponent {
   protected onEscalatedToggle(): void {
     const current = this.store.filters().escalated;
     this.store.setFilter({ escalated: current === 'true' ? undefined : 'true' });
+  }
+
+  protected channelBadge(channel: string): ChannelBadgeChannel {
+    return channel as ChannelBadgeChannel;
   }
 }

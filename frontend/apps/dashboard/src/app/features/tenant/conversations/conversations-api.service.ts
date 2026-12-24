@@ -3,6 +3,7 @@ import { inject, Injectable } from '@angular/core';
 import { map, Observable } from 'rxjs';
 import { ApiResponse, PaginatedResponse } from '../../../core/api/api.models';
 import { ApiService } from '../../../core/api/api.service';
+import type { components } from '../../../core/api/generated/api';
 import {
   AddMessagePayload,
   addMessagePayloadToWire,
@@ -25,6 +26,7 @@ import {
   Message,
   messageFromWire,
   MessageWire,
+  SlaEntry,
   PatchConversationPayload,
   patchPayloadToWire,
   TeamMember,
@@ -54,6 +56,32 @@ export class ConversationsApiService {
           data: {
             items: data.data.map(conversationFromWire),
             nextCursor: data.pagination.next_cursor,
+            hasMore: data.pagination.has_more,
+          },
+        })),
+      );
+  }
+
+  listSla(
+    query: {
+      readonly conversationIds?: readonly string[];
+      readonly cursor?: string;
+      readonly limit?: number;
+    } = {},
+  ): Observable<ApiResponse<PaginatedResponse<SlaEntry>>> {
+    let params = new HttpParams();
+    if (query.conversationIds?.length)
+      params = params.set('conversationIds', query.conversationIds.join(','));
+    if (query.cursor) params = params.set('cursor', query.cursor);
+    if (query.limit !== undefined) params = params.set('limit', String(query.limit));
+    return this.api
+      .get<components['schemas']['SlaListResponse']>('/tenant/escalations/sla', params)
+      .pipe(
+        map(({ data, ...response }) => ({
+          ...response,
+          data: {
+            items: data.data,
+            nextCursor: data.pagination.next_cursor ?? null,
             hasMore: data.pagination.has_more,
           },
         })),

@@ -1,6 +1,8 @@
 import { TestBed } from '@angular/core/testing';
 import { ConversationsApiService } from './conversations-api.service';
 import { ConversationsStore } from './conversations.store';
+import { RealtimeService } from '../../../core/realtime/realtime.service';
+import { EMPTY } from 'rxjs';
 
 describe('ConversationsStore', () => {
   beforeEach(() => {
@@ -11,9 +13,11 @@ describe('ConversationsStore', () => {
           provide: ConversationsApiService,
           useValue: {
             list: vi.fn(),
+            listSla: vi.fn(),
             getFeedbackSummary: vi.fn(),
           },
         },
+        { provide: RealtimeService, useValue: { events: () => EMPTY } },
       ],
     });
   });

@@ -1,0 +1,20 @@
+<span
+  class="sla-badge"
+  [class]="'sla-badge ' + tone()"
+  [attr.aria-label]="labelKey() | transloco: { minutes: minutes() }"
+>
+  @switch (entry().state) {
+    @case ('breached') {
+      {{ 'conversations.sla.breachedShort' | transloco }}
+    }
+    @case ('at_risk') {
+      {{ 'conversations.sla.dueSoon' | transloco }}
+    }
+    @case ('paused') {
+      {{ 'conversations.sla.paused' | transloco }}
+    }
+    @default {
+      {{ 'conversations.sla.timeLeftShort' | transloco: { minutes: minutes() } }}
+    }
+  }
+</span>

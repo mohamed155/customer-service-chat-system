@@ -8,6 +8,15 @@
       {{ filterLabel(filter) | transloco }}
     </button>
   }
+  <button
+    type="button"
+    class="urgent-toggle"
+    [class.active]="urgentMode()"
+    [attr.aria-pressed]="urgentMode()"
+    (click)="urgentModeChanged.emit(!urgentMode())"
+  >
+    {{ 'conversations.sla.urgentFirst' | transloco }}
+  </button>
 </div>
 
 <div class="list">
@@ -39,6 +48,9 @@
           }
           @if (conversation.rating; as rating) {
             <app-satisfaction-badge [rating]="rating" />
+          }
+          @if (slaByConversation()[conversation.id]; as sla) {
+            <app-sla-badge [entry]="sla" />
           }
         </span>
       </span>

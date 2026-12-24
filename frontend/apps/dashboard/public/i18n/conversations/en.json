@@ -32,6 +32,18 @@
     "widgetTitle": "Chat Widget: {name}",
     "widget": "Widget"
   },
+  "sla": {
+    "urgentFirst": "Urgent first",
+    "breached": "SLA breached",
+    "breachedShort": "Breached",
+    "dueSoon": "Due soon",
+    "paused": "SLA paused",
+    "timeLeft": "{minutes, plural, one {# minute left} other {# minutes left}}",
+    "timeLeftShort": "{minutes}m left",
+    "emptyTitle": "No urgent conversations",
+    "emptyDescription": "Conversations with active SLA targets will appear here.",
+    "errorTitle": "Urgent conversations could not be loaded"
+  },
   "attachment": {
     "receiving": "Receiving…",
     "failed": "Failed to load attachment",

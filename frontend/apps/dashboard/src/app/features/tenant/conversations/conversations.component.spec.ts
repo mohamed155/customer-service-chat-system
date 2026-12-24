@@ -1,6 +1,6 @@
 import { provideZonelessChangeDetection } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { RouterModule } from '@angular/router';
+import { Router, RouterModule } from '@angular/router';
 import { provideTaiga } from '@taiga-ui/core';
 import { of, Subject, throwError } from 'rxjs';
 import { APP_CONFIG } from '../../../core/config/app-config';
@@ -12,6 +12,8 @@ import {
 import { Conversation } from '../../../core/api/tenant-api.models';
 import { ConversationsApiService } from './conversations-api.service';
 import { ConversationsComponent } from './conversations.component';
+import { ConversationsStore } from './conversations.store';
+import { RealtimeService } from '../../../core/realtime/realtime.service';
 
 const MOCK_CONVERSATIONS: Conversation[] = [
   {
@@ -48,11 +50,16 @@ const MOCK_CONVERSATIONS: Conversation[] = [
 
 describe('ConversationsComponent', () => {
   const apiList = vi.fn();
+  const apiSla = vi.fn();
   const apiMembers = vi.fn();
+  const events = new Subject<{ event: string; id: string; data: string }>();
 
   beforeEach(() => {
     apiList.mockReset();
+    apiSla.mockReset();
     apiMembers.mockReset();
+    events.next({ event: 'reset', id: '', data: '' });
+    apiSla.mockReturnValue(of({ data: { items: [], nextCursor: null, hasMore: false } }));
     apiMembers.mockReturnValue(of({ data: [] }));
     TestBed.configureTestingModule({
       imports: [ConversationsComponent, RouterModule.forRoot([])],
@@ -63,6 +70,7 @@ describe('ConversationsComponent', () => {
           provide: ConversationsApiService,
           useValue: {
             list: apiList,
+            listSla: apiSla,
             listAssignableMembers: apiMembers,
             getFeedbackSummary: vi.fn(() =>
               of({ data: { averageRating: null, feedbackCount: 0 } }),
@@ -70,6 +78,7 @@ describe('ConversationsComponent', () => {
           },
         },
         provideTenantStore(),
+        { provide: RealtimeService, useValue: { events: () => events.asObservable() } },
         {
           provide: APP_CONFIG,
           useValue: { apiBaseUrl: '/api/v1', production: false },
@@ -280,5 +289,343 @@ describe('ConversationsComponent', () => {
       fixture.detectChanges();
       expect(fixture.nativeElement.querySelector('app-empty-state')).toBeTruthy();
     });
+  });
+
+  it('shows accessible SLA badges for breached, at-risk, paused, and active deadlines', async () => {
+    apiList.mockReturnValue(
+      of({ data: { items: MOCK_CONVERSATIONS, nextCursor: null, hasMore: false } }),
+    );
+    apiSla.mockReturnValue(
+      of({
+        data: {
+          items: [
+            {
+              escalationId: 'e1',
+              conversation: {
+                id: 'c1',
+                customer: { id: 'cu1', name: 'Maya Chen' },
+                channel: 'web_chat',
+              },
+              state: 'breached',
+              paused: false,
+              secondsLeft: -5,
+            },
+            {
+              escalationId: 'e2',
+              conversation: {
+                id: 'c2',
+                customer: { id: 'cu2', name: 'Jon Bell' },
+                channel: 'email',
+              },
+              state: 'at_risk',
+              paused: false,
+              secondsLeft: 40,
+            },
+            {
+              escalationId: 'e3',
+              conversation: {
+                id: 'c3',
+                customer: { id: 'cu3', name: 'Ava Patel' },
+                channel: 'whatsapp',
+              },
+              state: 'paused',
+              paused: true,
+              secondsLeft: 300,
+            },
+          ],
+          nextCursor: null,
+          hasMore: false,
+        },
+      }),
+    );
+    await TestBed.compileComponents();
+    const fixture = TestBed.createComponent(ConversationsComponent);
+    fixture.detectChanges();
+
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(fixture.nativeElement.querySelectorAll('.sla-badge')).toHaveLength(3);
+    });
+    expect(fixture.nativeElement.querySelector('[aria-label="SLA breached"]')).toBeTruthy();
+    expect(fixture.nativeElement.textContent).toContain('Due soon');
+    expect(fixture.nativeElement.textContent).toContain('SLA paused');
+  });
+
+  it('keeps inbox content when the SLA lookup fails', async () => {
+    apiList.mockReturnValue(
+      of({ data: { items: MOCK_CONVERSATIONS, nextCursor: null, hasMore: false } }),
+    );
+    apiSla.mockReturnValue(throwError(() => new Error('SLA unavailable')));
+    await TestBed.compileComponents();
+    const fixture = TestBed.createComponent(ConversationsComponent);
+    fixture.detectChanges();
+
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(fixture.nativeElement.textContent).toContain('Maya Chen');
+    });
+    expect(fixture.nativeElement.querySelector('.sla-badge')).toBeNull();
+    expect(fixture.nativeElement.textContent).not.toContain('SLA unavailable');
+  });
+
+  it('removes stale badges when a successful SLA refresh returns no entries', async () => {
+    apiList.mockReturnValue(
+      of({ data: { items: [MOCK_CONVERSATIONS[0]], nextCursor: null, hasMore: false } }),
+    );
+    const slaEntry = {
+      escalationId: 'e1',
+      conversation: { id: 'c1', customer: { id: 'cu1', name: 'Maya Chen' }, channel: 'web_chat' },
+      state: 'at_risk',
+      paused: false,
+      secondsLeft: 40,
+    };
+    apiSla.mockReturnValue(of({ data: { items: [slaEntry], nextCursor: null, hasMore: false } }));
+    await TestBed.compileComponents();
+    const fixture = TestBed.createComponent(ConversationsComponent);
+    fixture.detectChanges();
+    const store = fixture.debugElement.injector.get(ConversationsStore);
+    await vi.waitFor(() => expect(store.slaByConversation()['c1']).toBeDefined());
+
+    apiSla.mockReturnValue(of({ data: { items: [], nextCursor: null, hasMore: false } }));
+    store.refreshSla();
+    await vi.waitFor(() => expect(store.slaByConversation()['c1']).toBeUndefined());
+  });
+
+  it('keeps cached ids when an SLA refresh chunk fails', async () => {
+    apiList.mockReturnValue(
+      of({ data: { items: [MOCK_CONVERSATIONS[0]], nextCursor: null, hasMore: false } }),
+    );
+    const slaEntry = {
+      escalationId: 'e1',
+      conversation: { id: 'c1', customer: { id: 'cu1', name: 'Maya Chen' }, channel: 'web_chat' },
+      state: 'at_risk',
+      paused: false,
+      secondsLeft: 40,
+    };
+    apiSla.mockReturnValue(of({ data: { items: [slaEntry], nextCursor: null, hasMore: false } }));
+    await TestBed.compileComponents();
+    const fixture = TestBed.createComponent(ConversationsComponent);
+    fixture.detectChanges();
+    const store = fixture.debugElement.injector.get(ConversationsStore);
+    await vi.waitFor(() => expect(store.slaByConversation()['c1']).toBeDefined());
+
+    apiSla.mockReturnValue(throwError(() => new Error('unavailable')));
+    store.refreshSla();
+    await vi.waitFor(() => expect(apiSla).toHaveBeenCalledTimes(2));
+    expect(store.slaByConversation()['c1']).toEqual(slaEntry);
+  });
+
+  it('keeps page-one SLA fetches concurrent with load-more and ignores fresh-list responses', async () => {
+    const firstSla = new Subject<unknown>();
+    const secondSla = new Subject<unknown>();
+    const staleFreshSla = new Subject<unknown>();
+    const currentFreshSla = new Subject<unknown>();
+    let listCalls = 0;
+    let slaCalls = 0;
+    apiList.mockImplementation(() => {
+      listCalls += 1;
+      return of(
+        listCalls === 1
+          ? { data: { items: [MOCK_CONVERSATIONS[0]], nextCursor: 'page-2', hasMore: true } }
+          : { data: { items: [MOCK_CONVERSATIONS[1]], nextCursor: null, hasMore: false } },
+      );
+    });
+    apiSla.mockImplementation(() => {
+      slaCalls += 1;
+      return [firstSla, secondSla, staleFreshSla, currentFreshSla][slaCalls - 1].asObservable();
+    });
+    await TestBed.compileComponents();
+    const fixture = TestBed.createComponent(ConversationsComponent);
+    fixture.detectChanges();
+    const store = fixture.debugElement.injector.get(ConversationsStore);
+    await vi.waitFor(() => expect(apiSla).toHaveBeenCalledTimes(1));
+
+    store.nextPage();
+    await vi.waitFor(() => expect(apiSla).toHaveBeenCalledTimes(2));
+    secondSla.next({
+      data: {
+        items: [
+          {
+            escalationId: 'e2',
+            conversation: { id: 'c2', customer: { id: 'cu2', name: 'Jon Bell' }, channel: 'email' },
+            state: 'breached',
+            paused: false,
+            secondsLeft: 0,
+          },
+        ],
+        nextCursor: null,
+        hasMore: false,
+      },
+    });
+    firstSla.next({
+      data: {
+        items: [
+          {
+            escalationId: 'e1',
+            conversation: {
+              id: 'c1',
+              customer: { id: 'cu1', name: 'Maya Chen' },
+              channel: 'web_chat',
+            },
+            state: 'at_risk',
+            paused: false,
+            secondsLeft: 20,
+          },
+        ],
+        nextCursor: null,
+        hasMore: false,
+      },
+    });
+    await vi.waitFor(() => {
+      expect(store.slaByConversation()['c1']).toBeDefined();
+      expect(store.slaByConversation()['c2']).toBeDefined();
+    });
+
+    store.loadInbox();
+    await vi.waitFor(() => expect(apiSla).toHaveBeenCalledTimes(3));
+    store.loadInbox();
+    await vi.waitFor(() => expect(apiSla).toHaveBeenCalledTimes(4));
+    currentFreshSla.next({
+      data: {
+        items: [
+          {
+            escalationId: 'new-e1',
+            conversation: {
+              id: 'c1',
+              customer: { id: 'cu1', name: 'Maya Chen' },
+              channel: 'web_chat',
+            },
+            state: 'breached',
+            paused: false,
+            secondsLeft: 0,
+          },
+        ],
+        nextCursor: null,
+        hasMore: false,
+      },
+    });
+    staleFreshSla.next({ data: { items: [], nextCursor: null, hasMore: false } });
+    await vi.waitFor(() => expect(store.slaByConversation()['c1']?.escalationId).toBe('new-e1'));
+  });
+
+  it('loads urgent pages and opens a selected urgent conversation', async () => {
+    apiList.mockReturnValue(of({ data: { items: [], nextCursor: null, hasMore: false } }));
+    apiSla.mockImplementation((query: { cursor?: string }) =>
+      of({
+        data: query.cursor
+          ? {
+              items: [
+                {
+                  escalationId: 'e2',
+                  conversation: {
+                    id: 'c2',
+                    customer: { id: 'cu2', name: 'Jon Bell' },
+                    channel: 'email',
+                  },
+                  state: 'breached',
+                  paused: false,
+                  secondsLeft: 0,
+                },
+              ],
+              nextCursor: null,
+              hasMore: false,
+            }
+          : {
+              items: [
+                {
+                  escalationId: 'e1',
+                  conversation: {
+                    id: 'c1',
+                    customer: { id: 'cu1', name: 'Maya Chen' },
+                    channel: 'web_chat',
+                  },
+                  state: 'at_risk',
+                  paused: false,
+                  secondsLeft: 40,
+                },
+              ],
+              nextCursor: 'cursor-2',
+              hasMore: true,
+            },
+      }),
+    );
+    await TestBed.compileComponents();
+    const fixture = TestBed.createComponent(ConversationsComponent);
+    fixture.detectChanges();
+    await vi.waitFor(() => fixture.detectChanges());
+    fixture.nativeElement.querySelector('.urgent-toggle').click();
+
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(fixture.nativeElement.textContent).toContain('Maya Chen');
+    });
+    fixture.nativeElement.querySelector('.pagination button').click();
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(fixture.nativeElement.textContent).toContain('Jon Bell');
+    });
+    const navigate = vi.spyOn(TestBed.inject(Router), 'navigateByUrl').mockResolvedValue(true);
+    fixture.nativeElement.querySelector('.urgent-row').click();
+    expect(navigate).toHaveBeenCalledWith('/tenant/conversations/c1');
+  });
+
+  it('shows urgent empty and error states', async () => {
+    apiList.mockReturnValue(of({ data: { items: [], nextCursor: null, hasMore: false } }));
+    apiSla.mockReturnValue(of({ data: { items: [], nextCursor: null, hasMore: false } }));
+    await TestBed.compileComponents();
+    const emptyFixture = TestBed.createComponent(ConversationsComponent);
+    emptyFixture.detectChanges();
+    emptyFixture.nativeElement.querySelector('.urgent-toggle').click();
+    await vi.waitFor(() => {
+      emptyFixture.detectChanges();
+      expect(emptyFixture.nativeElement.textContent).toContain('No urgent conversations');
+    });
+
+    apiSla.mockReturnValue(
+      throwError(() => ({ code: 'internal_error', status: 500, requestId: 'req_sla' })),
+    );
+    const errorFixture = TestBed.createComponent(ConversationsComponent);
+    errorFixture.detectChanges();
+    errorFixture.nativeElement.querySelector('.urgent-toggle').click();
+    await vi.waitFor(() => {
+      errorFixture.detectChanges();
+      expect(errorFixture.nativeElement.textContent).toContain(
+        'Urgent conversations could not be loaded',
+      );
+    });
+  });
+
+  it('resets SLA state on tenant switch and refreshes badges on sla.breached', async () => {
+    apiList.mockReturnValue(
+      of({ data: { items: MOCK_CONVERSATIONS, nextCursor: null, hasMore: false } }),
+    );
+    const slaEntry = {
+      escalationId: 'e1',
+      conversation: { id: 'c1', customer: { id: 'cu1', name: 'Maya Chen' }, channel: 'web_chat' },
+      state: 'at_risk',
+      paused: false,
+      secondsLeft: 40,
+    };
+    apiSla.mockReturnValue(of({ data: { items: [slaEntry], nextCursor: null, hasMore: false } }));
+    await TestBed.compileComponents();
+    const fixture = TestBed.createComponent(ConversationsComponent);
+    fixture.detectChanges();
+    const store = fixture.debugElement.injector.get(ConversationsStore);
+    await vi.waitFor(() => expect(store.slaByConversation()['c1']).toBeDefined());
+
+    const pending = new Subject<unknown>();
+    apiSla.mockReturnValue(pending.asObservable());
+    store.refreshSla();
+    apiSla.mockReturnValue(of({ data: { items: [], nextCursor: null, hasMore: false } }));
+    tenantStore().switchTo(testTenant('tenant-2'));
+    expect(store.slaByConversation()).toEqual({});
+    pending.next({ data: { items: [slaEntry], nextCursor: null, hasMore: false } });
+    expect(store.slaByConversation()).toEqual({});
+    apiList.mockReturnValue(
+      of({ data: { items: MOCK_CONVERSATIONS, nextCursor: null, hasMore: false } }),
+    );
+    const callsBeforeEvent = apiSla.mock.calls.length;
+    events.next({ event: 'sla.breached', id: '', data: '{}' });
+    expect(apiSla).toHaveBeenCalledTimes(callsBeforeEvent + 1);
   });
 });
