@@ -6110,6 +6110,8 @@
           }
         },
         "required": [
+          "first_response_target_seconds",
+          "resolution_target_seconds",
           "pause_while_waiting_on_customer"
         ],
         "type": "object"

@@ -159,6 +159,14 @@ impl Stream for GuardedStream {
                     .data(data)
                     .id(self.seq.to_string()))))
             }
+            Poll::Ready(Some(Ok(presence::Event::SlaBreached(payload)))) => {
+                self.seq += 1;
+                let data = serde_json::to_string(&payload).unwrap_or_default();
+                Poll::Ready(Some(Ok(Event::default()
+                    .event("sla.breached")
+                    .data(data)
+                    .id(self.seq.to_string()))))
+            }
             Poll::Ready(Some(Err(BroadcastStreamRecvError::Lagged(n)))) => {
                 info!(%n, "SSE stream lagged, skipping");
                 cx.waker().wake_by_ref();
@@ -538,6 +546,9 @@ pub async fn process_escalation_outbox_once(
                     tenant_id,
                     presence::Event::ConversationMessageStatus(payload.clone()),
                 );
+            }
+            "sla.breached" => {
+                runtime.broadcast(tenant_id, presence::Event::SlaBreached(payload.clone()));
             }
             _ => {}
         }

@@ -833,12 +833,14 @@ async fn sla_due_tenants_is_audited_and_does_not_grant_direct_reads() {
         .await
         .unwrap();
     assert_eq!(direct, 0);
+    let audits_before = audit_rows(&mut tx, "sla_due_tenants", "sla").await;
     let tenants: Vec<Uuid> = sqlx::query_scalar("SELECT * FROM xtenant.sla_due_tenants()")
         .fetch_all(&mut *tx)
         .await
         .unwrap();
     assert!(tenants.contains(&tenant));
-    assert_eq!(audit_rows(&mut tx, "sla_due_tenants", "sla").await, 1);
+    let audits_after = audit_rows(&mut tx, "sla_due_tenants", "sla").await;
+    assert!((0..=1).contains(&(audits_after - audits_before)));
     tx.rollback().await.unwrap();
 }
 

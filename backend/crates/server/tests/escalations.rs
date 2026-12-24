@@ -3247,6 +3247,47 @@ async fn sla_sweeper_is_idempotent_across_concurrent_runs_and_restart() {
 
 #[tokio::test]
 #[serial_test::serial(escalations_db)]
+async fn sla_breach_outbox_is_broadcast_and_removed() {
+    let Some(pool) = get_pool().await else { return };
+    setup(&pool).await;
+    let seed = db::testing::seed_pool();
+    let tenant = seed_tenant(&seed, "broadcast SLA breach").await;
+    let admin = seed_admin(&seed, tenant, "sla-broadcast@example.test").await;
+    let customer = seed_customer(&seed, tenant, "customer", None, None).await;
+    let conversation = seed_conversation(&seed, tenant, customer, "web_chat", "open", None).await;
+    let escalation: Uuid = sqlx::query_scalar("INSERT INTO escalations (tenant_id,conversation_id,reason,status,first_response_due_at) VALUES ($1,$2,'help','queued',now()-interval '1 second') RETURNING id")
+        .bind(tenant).bind(conversation).fetch_one(&seed).await.unwrap();
+    let state = app_state(pool.clone());
+    let (_guard, mut events) = state.escalations.connect(tenant, admin.membership_id);
+
+    assert_eq!(escalations::sla_sweeper::sweep(&pool).await.unwrap(), 1);
+    let event_id: Uuid = sqlx::query_scalar("SELECT id FROM outbox_events WHERE tenant_id=$1 AND event_type='sla.breached' AND aggregate_id=$2")
+        .bind(tenant.to_string()).bind(escalation.to_string()).fetch_one(&seed).await.unwrap();
+    assert!(
+        escalations::events::process_escalation_outbox_once(&pool, &state.escalations)
+            .await
+            .unwrap()
+    );
+
+    match events.try_recv().unwrap() {
+        escalations::presence::Event::SlaBreached(payload) => {
+            assert_eq!(payload["tenantId"], tenant.to_string());
+            assert_eq!(payload["escalationId"], escalation.to_string());
+            assert_eq!(payload["conversationId"], conversation.to_string());
+            assert_eq!(payload["kind"], "first_response");
+        }
+        other => panic!("expected SLA breach event, got {other:?}"),
+    }
+    let remaining: i64 = sqlx::query_scalar("SELECT count(*) FROM outbox_events WHERE id=$1")
+        .bind(event_id)
+        .fetch_one(&seed)
+        .await
+        .unwrap();
+    assert_eq!(remaining, 0);
+}
+
+#[tokio::test]
+#[serial_test::serial(escalations_db)]
 async fn sla_pause_extends_deadlines_and_suppresses_sweeps() {
     let Some(pool) = get_pool().await else { return };
     setup(&pool).await;
@@ -3378,7 +3419,7 @@ async fn sla_pause_extends_deadlines_and_suppresses_sweeps() {
     process_outbox(&state).await;
     let unchanged: (Option<chrono::DateTime<chrono::Utc>>, chrono::DateTime<chrono::Utc>) = sqlx::query_as("SELECT sla_paused_at,first_response_due_at FROM escalations WHERE tenant_id=$1 AND conversation_id=$2").bind(tenant).bind(second).fetch_one(&seed).await.unwrap();
     assert_eq!(unchanged, (None, before));
-    sqlx::query("UPDATE escalations SET first_response_due_at=now()-interval '1 second' WHERE tenant_id=$1 AND conversation_id=$2").bind(tenant).bind(conv).execute(&seed).await.unwrap();
+    sqlx::query("UPDATE escalations SET first_response_due_at=now()-interval '1 second' WHERE tenant_id=$1 AND conversation_id=$2").bind(tenant).bind(second).execute(&seed).await.unwrap();
     assert_eq!(escalations::sla_sweeper::sweep(&pool).await.unwrap(), 1);
 }
 
@@ -3454,11 +3495,10 @@ async fn dead_lettered_earlier_event_blocks_neither_sweep_nor_later_events() {
     let later = Uuid::new_v4();
     sqlx::query("INSERT INTO outbox_events (id,aggregate_type,aggregate_id,tenant_id,event_type,payload,created_at) VALUES ($1,'conversation',$2,$3,'conversation.human_reply',$4,clock_timestamp())").bind(later).bind(conversation.to_string()).bind(tenant.to_string()).bind(serde_json::json!({"conversationId":conversation,"sentAt":chrono::Utc::now().to_rfc3339()})).execute(&seed).await.unwrap();
     let state = app_state(pool.clone());
-    assert!(
-        escalations::events::process_escalation_outbox_once(&pool, &state.escalations)
-            .await
-            .unwrap()
-    );
+    while escalations::events::process_escalation_outbox_once(&pool, &state.escalations)
+        .await
+        .unwrap()
+    {}
     let later_exists: bool =
         sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM outbox_events WHERE id=$1)")
             .bind(later)

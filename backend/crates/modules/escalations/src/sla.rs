@@ -13,8 +13,10 @@ use utoipa::ToSchema;
 #[derive(Debug, Clone, Default, Serialize, Deserialize, sqlx::FromRow, ToSchema)]
 pub struct SlaSettings {
     #[serde(deserialize_with = "required_nullable")]
+    #[schema(required = true)]
     pub first_response_target_seconds: Option<i32>,
     #[serde(deserialize_with = "required_nullable")]
+    #[schema(required = true)]
     pub resolution_target_seconds: Option<i32>,
     pub pause_while_waiting_on_customer: bool,
 }

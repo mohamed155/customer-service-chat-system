@@ -94,7 +94,8 @@ BEGIN
                    'conversation.status_changed',
                    'conversation.assignment_changed',
                    'conversation.message_status',
-                   'conversation.human_reply'
+                   'conversation.human_reply',
+                   'sla.breached'
                ])
            AND candidate.processed_at IS NULL
            AND candidate.dead_lettered_at IS NULL

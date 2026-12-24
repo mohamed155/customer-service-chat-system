@@ -4492,10 +4492,10 @@ export interface components {
     };
     SlaSettings: {
       /** Format: int32 */
-      first_response_target_seconds?: number | null;
+      first_response_target_seconds: number | null;
       pause_while_waiting_on_customer: boolean;
       /** Format: int32 */
-      resolution_target_seconds?: number | null;
+      resolution_target_seconds: number | null;
     };
     StartPlatformAccessRequest: {
       /**
