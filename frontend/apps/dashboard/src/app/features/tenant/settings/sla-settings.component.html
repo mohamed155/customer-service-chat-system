@@ -1,0 +1,138 @@
+<app-page-container>
+  <app-page-header
+    [title]="'settings.sla.page.title' | transloco"
+    [description]="'settings.sla.page.description' | transloco"
+  />
+  <app-dashboard-card>
+    <app-section-header
+      card-header
+      [title]="'settings.sla.section.title' | transloco"
+      [subtitle]="'settings.sla.section.subtitle' | transloco"
+    />
+    @if (store.status() === 'pending' || store.status() === 'loading') {
+      <p role="status">{{ 'settings.sla.loading' | transloco }}</p>
+    } @else if (store.status() === 'error') {
+      <app-inline-alert tone="error" [requestId]="store.error()?.requestId">
+        {{ errorKey(store.error()) | transloco }}
+      </app-inline-alert>
+      @if (store.error()?.requestId; as id) {
+        <app-error-reference [requestId]="id" />
+      }
+      <app-button variant="ghost" (pressed)="store.retry()">
+        {{ 'settings.sla.retry' | transloco }}
+      </app-button>
+    } @else {
+      @if (!canManage()) {
+        <p class="hint">{{ 'settings.sla.readOnly' | transloco }}</p>
+      }
+      <div class="form">
+        <div class="target">
+          <label for="sla-first-response">{{ 'settings.sla.firstResponse' | transloco }}</label>
+          <input
+            id="sla-first-response"
+            type="number"
+            min="0"
+            step="any"
+            [value]="firstValue()"
+            [disabled]="!canManage() || store.saveStatus() === 'saving'"
+            [attr.aria-invalid]="firstError() !== null"
+            [attr.aria-describedby]="
+              firstError() ? 'sla-first-help sla-first-error' : 'sla-first-help'
+            "
+            (input)="setValue('firstResponse', $event)"
+          />
+          <select
+            aria-label="{{ 'settings.sla.unitForFirst' | transloco }}"
+            [value]="firstUnit()"
+            [disabled]="!canManage() || store.saveStatus() === 'saving'"
+            (change)="setUnit('firstResponse', $event)"
+          >
+            @for (unit of units; track unit.value) {
+              <option [value]="unit.value">{{ unit.key | transloco }}</option>
+            }
+          </select>
+          <p class="hint" id="sla-first-help">{{ 'settings.sla.targetHelp' | transloco }}</p>
+          @if (firstError(); as error) {
+            <p class="field-error" id="sla-first-error" role="alert">{{ error | transloco }}</p>
+          }
+        </div>
+        <div class="target">
+          <label for="sla-resolution">{{ 'settings.sla.resolution' | transloco }}</label>
+          <input
+            id="sla-resolution"
+            type="number"
+            min="0"
+            step="any"
+            [value]="resolutionValue()"
+            [disabled]="!canManage() || store.saveStatus() === 'saving'"
+            [attr.aria-invalid]="resolutionError() !== null"
+            [attr.aria-describedby]="
+              resolutionError() ? 'sla-resolution-help sla-resolution-error' : 'sla-resolution-help'
+            "
+            (input)="setValue('resolution', $event)"
+          />
+          <select
+            aria-label="{{ 'settings.sla.unitForResolution' | transloco }}"
+            [value]="resolutionUnit()"
+            [disabled]="!canManage() || store.saveStatus() === 'saving'"
+            (change)="setUnit('resolution', $event)"
+          >
+            @for (unit of units; track unit.value) {
+              <option [value]="unit.value">{{ unit.key | transloco }}</option>
+            }
+          </select>
+          <p class="hint" id="sla-resolution-help">{{ 'settings.sla.targetHelp' | transloco }}</p>
+          @if (resolutionError(); as error) {
+            <p class="field-error" id="sla-resolution-error" role="alert">
+              {{ error | transloco }}
+            </p>
+          }
+        </div>
+        <label class="pause" for="sla-pause">
+          <input
+            id="sla-pause"
+            type="checkbox"
+            [checked]="pause()"
+            [disabled]="!canManage() || store.saveStatus() === 'saving'"
+            (change)="setPause($event)"
+          />
+          <span>{{ 'settings.sla.pause' | transloco }}</span>
+        </label>
+        @if (store.saveStatus() === 'error') {
+          <app-inline-alert tone="error" [requestId]="store.saveError()?.requestId">
+            {{ errorKey(store.saveError()) | transloco }}
+          </app-inline-alert>
+          @if (store.saveError()?.requestId; as id) {
+            <app-error-reference [requestId]="id" />
+          }
+        }
+        <div class="actions">
+          @if (canManage()) {
+            <app-button
+              variant="primary"
+              [disabled]="!dirty() || !valid() || store.saveStatus() === 'saving'"
+              (pressed)="save()"
+            >
+              {{
+                (store.saveStatus() === 'saving' ? 'settings.sla.saving' : 'settings.sla.save')
+                  | transloco
+              }}
+            </app-button>
+            @if (dirty()) {
+              <app-button
+                variant="ghost"
+                [disabled]="store.saveStatus() === 'saving'"
+                (pressed)="discard()"
+              >
+                {{ 'settings.sla.discard' | transloco }}
+              </app-button>
+            }
+          }
+          @if (store.saveStatus() === 'success') {
+            <span role="status" aria-live="polite">{{ 'settings.sla.saved' | transloco }}</span>
+          }
+        </div>
+      </div>
+    }
+  </app-dashboard-card>
+</app-page-container>

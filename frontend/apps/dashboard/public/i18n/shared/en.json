@@ -204,6 +204,10 @@
       "title": "AI Tool Settings",
       "subtitle": "Manage built-in and custom AI tools"
     },
+    "slaSettings": {
+      "title": "Service level agreements",
+      "subtitle": "Set first response and resolution targets"
+    },
     "team": {
       "title": "Team",
       "subtitle": "Manage team members and invitations"
