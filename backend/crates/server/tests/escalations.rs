@@ -3050,6 +3050,337 @@ async fn sla_settings_validate_permissions_audit_and_snapshot_deadlines() {
     assert!(!format!("{audit:?}").contains("SLA customer"));
 }
 
+async fn seed_sla_row(
+    seed: &sqlx::PgPool,
+    tenant: Uuid,
+    conversation: Uuid,
+    status: &str,
+    first_seconds: Option<i64>,
+    resolution_seconds: Option<i64>,
+    paused: bool,
+) -> Uuid {
+    let assigned = if status == "assigned" {
+        Some(
+            seed_member(
+                seed,
+                tenant,
+                &format!("sla-agent-{}@test", Uuid::new_v4()),
+                "agent",
+            )
+            .await
+            .membership_id,
+        )
+    } else {
+        None
+    };
+    sqlx::query_scalar("INSERT INTO escalations (tenant_id, conversation_id, reason, status, assigned_membership_id, routing_reason, assigned_at, first_response_due_at, resolution_due_at, sla_paused_at) VALUES ($1,$2,'sla test',$3,$4,CASE WHEN $4::uuid IS NULL THEN NULL ELSE 'manual_claim' END,CASE WHEN $4::uuid IS NULL THEN NULL ELSE now() END, CASE WHEN $5::bigint IS NULL THEN NULL ELSE now() + ($5 * interval '1 second') END, CASE WHEN $6::bigint IS NULL THEN NULL ELSE now() + ($6 * interval '1 second') END, CASE WHEN $7 THEN now() ELSE NULL END) RETURNING id")
+        .bind(tenant).bind(conversation).bind(status).bind(assigned).bind(first_seconds).bind(resolution_seconds).bind(paused).fetch_one(seed).await.unwrap()
+}
+
+#[tokio::test]
+#[serial_test::serial(escalations_db)]
+async fn sla_list_returns_only_active_escalations_with_deadlines() {
+    let Some(pool) = get_pool().await else { return };
+    setup(&pool).await;
+    let seed = db::testing::seed_pool();
+    let tenant = seed_tenant(&seed, "sla list active").await;
+    let admin = seed_admin(&seed, tenant, "sla-active@test").await;
+    let customer = seed_customer(&seed, tenant, "customer", None, None).await;
+    let active = seed_conversation(&seed, tenant, customer, "web_chat", "open", None).await;
+    let absent = seed_conversation(&seed, tenant, customer, "web_chat", "open", None).await;
+    let closed = seed_conversation(&seed, tenant, customer, "web_chat", "open", None).await;
+    let active_id = seed_sla_row(&seed, tenant, active, "assigned", Some(3600), None, false).await;
+    seed_sla_row(&seed, tenant, absent, "assigned", None, None, false).await;
+    seed_sla_row(&seed, tenant, closed, "closed", Some(3600), None, false).await;
+    let response = send_get(
+        &app_state(pool),
+        admin.user_id,
+        tenant,
+        "/api/v1/tenant/escalations/sla",
+    )
+    .await;
+    let status = response.status();
+    let body = body_json(response).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["data"].as_array().unwrap().len(), 1);
+    assert_eq!(body["data"][0]["escalationId"], active_id.to_string());
+    let pagination = body["pagination"].as_object().unwrap();
+    assert_eq!(pagination.len(), 2);
+    assert!(pagination.contains_key("nextCursor"));
+    assert!(pagination.contains_key("hasMore"));
+}
+
+#[tokio::test]
+#[serial_test::serial(escalations_db)]
+async fn sla_list_filters_by_conversation_ids_and_ignores_other_tenants() {
+    let Some(pool) = get_pool().await else { return };
+    setup(&pool).await;
+    let seed = db::testing::seed_pool();
+    let tenant = seed_tenant(&seed, "sla filter").await;
+    let other = seed_tenant(&seed, "sla filter other").await;
+    let admin = seed_admin(&seed, tenant, "sla-filter@test").await;
+    let c = seed_customer(&seed, tenant, "c", None, None).await;
+    let own = seed_conversation(&seed, tenant, c, "web_chat", "open", None).await;
+    seed_sla_row(&seed, tenant, own, "assigned", Some(600), None, false).await;
+    let oc = seed_customer(&seed, other, "o", None, None).await;
+    let foreign = seed_conversation(&seed, other, oc, "web_chat", "open", None).await;
+    seed_sla_row(&seed, other, foreign, "assigned", Some(600), None, false).await;
+    let state = app_state(pool);
+    let url = format!("/api/v1/tenant/escalations/sla?conversationIds={own},{foreign}");
+    let body = body_json(send_get(&state, admin.user_id, tenant, &url).await).await;
+    assert_eq!(body["data"].as_array().unwrap().len(), 1);
+    assert_eq!(body["data"][0]["conversation"]["id"], own.to_string());
+    let body = body_json(
+        send_get(
+            &state,
+            admin.user_id,
+            tenant,
+            &format!("/api/v1/tenant/escalations/sla?conversationIds={foreign}"),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(body["data"].as_array().unwrap().len(), 0);
+}
+
+#[tokio::test]
+#[serial_test::serial(escalations_db)]
+async fn sla_list_rejects_malformed_or_too_many_conversation_ids() {
+    let Some(pool) = get_pool().await else { return };
+    setup(&pool).await;
+    let seed = db::testing::seed_pool();
+    let tenant = seed_tenant(&seed, "sla bad ids").await;
+    let admin = seed_admin(&seed, tenant, "sla-bad@test").await;
+    let state = app_state(pool);
+    for query in [
+        "conversationIds=nope",
+        &format!(
+            "conversationIds={}",
+            (0..101)
+                .map(|_| Uuid::new_v4().to_string())
+                .collect::<Vec<_>>()
+                .join(",")
+        ),
+    ] {
+        let response = send_get(
+            &state,
+            admin.user_id,
+            tenant,
+            &format!("/api/v1/tenant/escalations/sla?{query}"),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let body = body_json(response).await;
+        assert!(body.get("type").is_some() || body.get("error").is_some());
+    }
+}
+
+#[tokio::test]
+#[serial_test::serial(escalations_db)]
+async fn sla_list_orders_by_nearest_deadline_and_pages_every_row_once() {
+    let Some(pool) = get_pool().await else { return };
+    setup(&pool).await;
+    let seed = db::testing::seed_pool();
+    let tenant = seed_tenant(&seed, "sla pages").await;
+    let admin = seed_admin(&seed, tenant, "sla-pages@test").await;
+    let c = seed_customer(&seed, tenant, "c", None, None).await;
+    let mut expected = Vec::new();
+    for (seconds, paused, status) in [
+        (300, false, "assigned"),
+        (100, false, "assigned"),
+        (100, false, "queued"),
+        (500, false, "assigned"),
+        (200, false, "assigned"),
+        (400, false, "assigned"),
+        (50, true, "queued"),
+    ] {
+        let conv = seed_conversation(&seed, tenant, c, "web_chat", "open", None).await;
+        expected.push((
+            seed_sla_row(&seed, tenant, conv, status, Some(seconds), None, paused).await,
+            seconds,
+            paused,
+        ));
+    }
+    sqlx::query("UPDATE escalations SET first_response_due_at = now() + interval '100 seconds' WHERE id = ANY($1)")
+        .bind(vec![expected[1].0, expected[2].0]).execute(&seed).await.unwrap();
+    let mut tie_ids = [expected[1].0, expected[2].0];
+    tie_ids.sort();
+    let expected_order = vec![
+        tie_ids[0],
+        tie_ids[1],
+        expected[4].0,
+        expected[0].0,
+        expected[5].0,
+        expected[3].0,
+        expected[6].0,
+    ];
+    let state = app_state(pool);
+    let mut cursor: Option<String> = None;
+    let mut actual = Vec::new();
+    loop {
+        let mut url = "/api/v1/tenant/escalations/sla?limit=2".to_string();
+        if let Some(c) = cursor {
+            url.push_str("&cursor=");
+            url.push_str(&c);
+        }
+        let body = body_json(send_get(&state, admin.user_id, tenant, &url).await).await;
+        actual.extend(
+            body["data"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| Uuid::parse_str(v["escalationId"].as_str().unwrap()).unwrap()),
+        );
+        if !body["pagination"]["hasMore"].as_bool().unwrap() {
+            break;
+        }
+        cursor = Some(
+            body["pagination"]["nextCursor"]
+                .as_str()
+                .unwrap()
+                .to_string(),
+        );
+    }
+    assert_eq!(
+        actual, expected_order,
+        "SLA pages must order by deadline then id, with paused rows last"
+    );
+}
+
+#[tokio::test]
+#[serial_test::serial(escalations_db)]
+async fn sla_list_reports_ok_at_risk_breached_and_paused_states() {
+    let Some(pool) = get_pool().await else { return };
+    setup(&pool).await;
+    let seed = db::testing::seed_pool();
+    let tenant = seed_tenant(&seed, "sla states").await;
+    let admin = seed_admin(&seed, tenant, "sla-states@test").await;
+    let c = seed_customer(&seed, tenant, "c", None, None).await;
+    let mut ids = Vec::new();
+    for (seconds, paused, status, has_breach) in [
+        (3600, false, "assigned", false),
+        (600, false, "queued", false),
+        (0, false, "assigned", true),
+        (3600, true, "assigned", false),
+        (3600, true, "queued", true),
+        (-60, false, "assigned", false),
+    ] {
+        let conv = seed_conversation(&seed, tenant, c, "web_chat", "open", None).await;
+        let id = seed_sla_row(&seed, tenant, conv, status, Some(seconds), None, paused).await;
+        if has_breach {
+            sqlx::query("INSERT INTO sla_breaches (id,tenant_id,escalation_id,conversation_id,kind,due_at,breached_at) SELECT $1,$2,$3,$4,'first_response',now()-interval '1 minute',now() ").bind(Uuid::new_v4()).bind(tenant).bind(id).bind(conv).execute(&seed).await.unwrap();
+        }
+        ids.push(id);
+    }
+    let body = body_json(
+        send_get(
+            &app_state(pool),
+            admin.user_id,
+            tenant,
+            "/api/v1/tenant/escalations/sla?limit=10",
+        )
+        .await,
+    )
+    .await;
+    let states: std::collections::HashMap<String, String> = body["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| {
+            (
+                v["escalationId"].as_str().unwrap().to_string(),
+                v["state"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    assert_eq!(states[&ids[0].to_string()], "ok");
+    assert_eq!(states[&ids[1].to_string()], "at_risk");
+    assert_eq!(states[&ids[2].to_string()], "breached");
+    assert_eq!(states[&ids[3].to_string()], "paused");
+    assert_eq!(
+        states[&ids[4].to_string()],
+        "breached",
+        "a recorded breach takes precedence over paused"
+    );
+    assert_eq!(
+        states[&ids[5].to_string()],
+        "breached",
+        "elapsed deadlines breach before the sweeper runs"
+    );
+    assert_eq!(
+        body["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["escalationId"] == ids[3].to_string())
+            .unwrap()["paused"],
+        true
+    );
+}
+
+#[tokio::test]
+#[serial_test::serial(escalations_db)]
+async fn sla_list_requires_authentication_and_tenant_membership() {
+    let Some(pool) = get_pool().await else { return };
+    setup(&pool).await;
+    let seed = db::testing::seed_pool();
+    let tenant = seed_tenant(&seed, "sla auth").await;
+    let other = seed_tenant(&seed, "sla auth other").await;
+    let outsider = seed_member(&seed, other, "sla-outsider@test", "viewer").await;
+    let member = seed_member(&seed, tenant, "sla-member@test", "viewer").await;
+    let state = app_state(pool);
+    let req = Request::builder()
+        .uri("/api/v1/tenant/escalations/sla")
+        .method(Method::GET)
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(send(&state, req).await.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        send_get(
+            &state,
+            outsider.user_id,
+            tenant,
+            "/api/v1/tenant/escalations/sla"
+        )
+        .await
+        .status(),
+        StatusCode::FORBIDDEN
+    );
+    let response = send_get(
+        &state,
+        member.user_id,
+        tenant,
+        "/api/v1/tenant/escalations/sla",
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+#[serial_test::serial(escalations_db)]
+async fn sla_list_never_leaks_another_tenants_escalations() {
+    let Some(pool) = get_pool().await else { return };
+    setup(&pool).await;
+    let seed = db::testing::seed_pool();
+    let a = seed_tenant(&seed, "sla tenant a").await;
+    let b = seed_tenant(&seed, "sla tenant b").await;
+    let admin = seed_admin(&seed, b, "sla-b-admin@test").await;
+    let c = seed_customer(&seed, a, "c", None, None).await;
+    let conv = seed_conversation(&seed, a, c, "web_chat", "open", None).await;
+    seed_sla_row(&seed, a, conv, "assigned", Some(600), None, false).await;
+    let body = body_json(
+        send_get(
+            &app_state(pool),
+            admin.user_id,
+            b,
+            "/api/v1/tenant/escalations/sla",
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(body["data"].as_array().unwrap().len(), 0);
+}
+
 #[tokio::test]
 #[serial_test::serial(escalations_db)]
 async fn sla_replies_and_resolution_clear_their_deadlines() {

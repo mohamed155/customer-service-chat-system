@@ -571,6 +571,7 @@ if none  → enqueue in shared queue
   pause stops the clock while the customer is awaited (`pending`); resuming extends the deadlines.
   The worker scans indexed deadlines and records and emits each breach once, notifying the assigned
   agent and members allowed to manage team settings.
+  `GET /api/v1/tenant/escalations/sla` exposes tenant-scoped active deadlines and state for inbox badges.
 - Offer/accept with timeout: if the agent doesn't accept within N seconds, re-route and record.
 - Property-based tests: capacity never exceeded, skilled agents preferred, no conversation lost.
 

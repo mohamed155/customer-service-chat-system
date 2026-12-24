@@ -1696,6 +1696,23 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/tenant/escalations/sla': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** List active escalation SLA deadlines */
+    get: operations['list_escalation_sla'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/tenant/escalations/{id}/claim': {
     parameters: {
       query?: never;
@@ -3529,6 +3546,11 @@ export interface components {
     EscalationStatus: 'queued' | 'assigned' | 'closed';
     /** @enum {string} */
     EscalationTrigger: 'human_request' | 'topic_keywords';
+    /** @description Pagination metadata returned alongside a keyset-paginated list. */
+    EscalationsPagination: {
+      hasMore: boolean;
+      nextCursor?: string | null;
+    };
     /** @enum {string} */
     EventType:
       | 'connected'
@@ -4370,7 +4392,7 @@ export interface components {
     /** @description `GET /tenant/escalations/queue` response envelope (`{data, pagination}`). */
     QueueListResponse: {
       data: components['schemas']['QueueEntry'][];
-      pagination: components['schemas']['Pagination'];
+      pagination: components['schemas']['EscalationsPagination'];
     };
     RecoveryCodesResponse: {
       /** @description Ten single-use codes. Shown once, here; only their hashes are kept. */
@@ -4490,6 +4512,29 @@ export interface components {
     SkillListResponse: {
       data: components['schemas']['Skill'][];
     };
+    SlaEntry: {
+      /** Format: uuid */
+      assignedMembershipId?: string | null;
+      conversation: components['schemas']['QueueEntryConversationRef'];
+      /** Format: uuid */
+      escalationId: string;
+      /** Format: date-time */
+      firstResponseBreachedAt?: string | null;
+      /** Format: date-time */
+      firstResponseDueAt?: string | null;
+      paused: boolean;
+      /** Format: date-time */
+      resolutionBreachedAt?: string | null;
+      /** Format: date-time */
+      resolutionDueAt?: string | null;
+      /** Format: int64 */
+      secondsLeft?: number | null;
+      state: components['schemas']['SlaState'];
+    };
+    SlaListResponse: {
+      data: components['schemas']['SlaEntry'][];
+      pagination: components['schemas']['EscalationsPagination'];
+    };
     SlaSettings: {
       /** Format: int32 */
       first_response_target_seconds: number | null;
@@ -4497,6 +4542,12 @@ export interface components {
       /** Format: int32 */
       resolution_target_seconds: number | null;
     };
+    /**
+     * @description SLA state precedence is `breached` over `paused`; elapsed unpaused deadlines
+     *     are breached even before the background sweeper records a breach row.
+     * @enum {string}
+     */
+    SlaState: 'ok' | 'at_risk' | 'breached' | 'paused';
     StartPlatformAccessRequest: {
       /**
        * Format: int32
@@ -11727,6 +11778,70 @@ export interface operations {
         };
       };
       /** @description Validation failed (invalid cursor). */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorEnvelope'];
+          'application/problem+json': components['schemas']['ProblemDetails'];
+        };
+      };
+      /** @description Authentication required. */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorEnvelope'];
+          'application/problem+json': components['schemas']['ProblemDetails'];
+        };
+      };
+      /** @description Insufficient permissions. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorEnvelope'];
+          'application/problem+json': components['schemas']['ProblemDetails'];
+        };
+      };
+      /** @description Internal server error. */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorEnvelope'];
+          'application/problem+json': components['schemas']['ProblemDetails'];
+        };
+      };
+    };
+  };
+  list_escalation_sla: {
+    parameters: {
+      query?: {
+        conversationIds?: string;
+        limit?: number;
+        cursor?: string;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description SLA entries and pagination. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['SlaListResponse'];
+        };
+      };
+      /** @description Invalid ids or cursor. */
       400: {
         headers: {
           [name: string]: unknown;

@@ -16,6 +16,7 @@ The escalations module routes human handoffs to available team members, limits a
 | -- | -- | -- | -- |
 | `POST` | `/api/v1/tenant/conversations/{id}/escalate` | `conversations.manage` | Create and route or queue a handoff. |
 | `GET` | `/api/v1/tenant/escalations/queue` | `conversations.view` | List queued handoffs. |
+| `GET` | `/api/v1/tenant/escalations/sla` | `conversations.view` | SLA deadlines and state for active escalations; filter by `conversationIds`. |
 | `POST` | `/api/v1/tenant/escalations/{id}/claim` | `conversations.manage` | Manually claim a queued handoff. |
 | `GET`, `PUT` | `/api/v1/tenant/availability/me` | `conversations.manage` | Read or change the calling member's availability. |
 | `GET` | `/api/v1/tenant/skills` | `members.view` | List tenant skills. |

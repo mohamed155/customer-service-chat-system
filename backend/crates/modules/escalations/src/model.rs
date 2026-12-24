@@ -81,6 +81,32 @@ pub struct QueueEntry {
     pub waiting_seconds: i64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, ToSchema)]
+/// SLA state precedence is `breached` over `paused`; elapsed unpaused deadlines
+/// are breached even before the background sweeper records a breach row.
+#[serde(rename_all = "snake_case")]
+pub enum SlaState {
+    Ok,
+    AtRisk,
+    Breached,
+    Paused,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SlaEntry {
+    pub escalation_id: Uuid,
+    pub conversation: QueueEntryConversationRef,
+    pub assigned_membership_id: Option<Uuid>,
+    pub first_response_due_at: Option<DateTime<Utc>>,
+    pub resolution_due_at: Option<DateTime<Utc>>,
+    pub first_response_breached_at: Option<DateTime<Utc>>,
+    pub resolution_breached_at: Option<DateTime<Utc>>,
+    pub paused: bool,
+    pub state: SlaState,
+    pub seconds_left: Option<i64>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Skill {
