@@ -119,7 +119,7 @@ describe('ConversationsApiService', () => {
                 secondsLeft: 45,
               },
             ],
-            pagination: { next_cursor: 'next', has_more: true },
+            pagination: { nextCursor: 'next', hasMore: true },
           },
         }),
       );

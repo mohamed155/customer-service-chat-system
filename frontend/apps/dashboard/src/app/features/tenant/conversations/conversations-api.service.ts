@@ -81,8 +81,8 @@ export class ConversationsApiService {
           ...response,
           data: {
             items: data.data,
-            nextCursor: data.pagination.next_cursor ?? null,
-            hasMore: data.pagination.has_more,
+            nextCursor: data.pagination.nextCursor ?? null,
+            hasMore: data.pagination.hasMore,
           },
         })),
       );
