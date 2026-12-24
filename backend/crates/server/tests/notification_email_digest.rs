@@ -422,7 +422,9 @@ async fn due_digests_are_delayed_idempotent_and_roll_over_by_utc_day() {
         NotificationKind::ConversationAssigned,
     )
     .await;
-    let tomorrow = now + chrono::Duration::days(1);
+    // The first digest was made for today (real time), so "tomorrow" must follow that day,
+    // not the fixed date used for the delay checks above.
+    let tomorrow = eligible_digest_time() + chrono::Duration::days(1);
     assert_eq!(
         notifications::email_channel::infrastructure::digest::create_due_digests(
             &pool, tomorrow, 8
