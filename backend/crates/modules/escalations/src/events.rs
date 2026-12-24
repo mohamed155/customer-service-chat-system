@@ -618,13 +618,18 @@ async fn fail_escalation_event(
     error: &str,
 ) -> sqlx::Result<()> {
     if attempts >= 20 {
-        sqlx::query("SELECT xtenant.escalation_outbox_dead_letter($1, $2, $3)")
-            .bind(event_id)
-            .bind(claim_token)
-            .bind(error)
-            .execute(pool)
-            .await?;
-        tracing::error!(%event_id, "escalation outbox event dead-lettered");
+        let dead_lettered: bool =
+            sqlx::query_scalar("SELECT xtenant.escalation_outbox_dead_letter($1, $2, $3)")
+                .bind(event_id)
+                .bind(claim_token)
+                .bind(error)
+                .fetch_one(pool)
+                .await?;
+        if dead_lettered {
+            tracing::error!(%event_id, "escalation outbox event dead-lettered");
+        } else {
+            tracing::warn!(%event_id, "escalation outbox claim was lost before dead-lettering");
+        }
         Ok(())
     } else {
         reschedule_escalation_event(pool, event_id, claim_token, error).await

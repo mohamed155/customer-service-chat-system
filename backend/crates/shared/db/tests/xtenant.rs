@@ -826,6 +826,10 @@ async fn sla_due_tenants_is_audited_and_does_not_grant_direct_reads() {
     .unwrap();
     let conversation: Uuid = sqlx::query_scalar("INSERT INTO conversations (tenant_id, customer_id, channel, status) VALUES ($1,$2,'web_chat','open') RETURNING id").bind(tenant).bind(customer).fetch_one(&mut *tx).await.unwrap();
     sqlx::query("INSERT INTO escalations (tenant_id, conversation_id, reason, status, first_response_due_at) VALUES ($1,$2,'help','queued',now()-interval '1 second')").bind(tenant).bind(conversation).execute(&mut *tx).await.unwrap();
+    sqlx::query("DELETE FROM audit_logs WHERE action='xtenant.sla_due_tenants' AND resource_type='cross_tenant_access' AND resource_id='sla'")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
     db::testing::become_runtime(&mut tx).await;
     let direct: i64 = sqlx::query_scalar("SELECT count(*) FROM escalations WHERE tenant_id = $1")
         .bind(tenant)
@@ -840,7 +844,7 @@ async fn sla_due_tenants_is_audited_and_does_not_grant_direct_reads() {
         .unwrap();
     assert!(tenants.contains(&tenant));
     let audits_after = audit_rows(&mut tx, "sla_due_tenants", "sla").await;
-    assert!((0..=1).contains(&(audits_after - audits_before)));
+    assert_eq!(audits_after - audits_before, 1);
     tx.rollback().await.unwrap();
 }
 
@@ -855,9 +859,19 @@ async fn escalation_outbox_dead_letter_is_audited_and_uses_the_claim_token() {
     let tenant = seed_tenant(&mut tx).await;
     let event_id = Uuid::new_v4();
     let claim_token = Uuid::new_v4();
-    sqlx::query("INSERT INTO outbox_events (id,aggregate_type,aggregate_id,tenant_id,event_type,payload,created_at,attempts) VALUES ($1,'conversation',$2,$3,'conversation.status_changed',$4,clock_timestamp(),19)")
+    sqlx::query("DELETE FROM audit_logs WHERE action='xtenant.escalation_outbox_dead_letter' AND resource_type='cross_tenant_access' AND resource_id='conversation.status_changed'")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO outbox_events (id,aggregate_type,aggregate_id,tenant_id,event_type,payload,created_at,attempts) VALUES ($1,'conversation',$2,$3,'conversation.status_changed',$4,'epoch'::timestamptz,19)")
         .bind(event_id).bind(Uuid::new_v4().to_string()).bind(tenant.to_string())
         .bind(serde_json::json!({"conversationId":Uuid::new_v4()})).execute(&mut *tx).await.unwrap();
+    let audits_before = audit_rows(
+        &mut tx,
+        "escalation_outbox_dead_letter",
+        "conversation.status_changed",
+    )
+    .await;
     db::testing::become_runtime(&mut tx).await;
     let claimed: (Uuid, Option<String>, String, serde_json::Value, i32) = sqlx::query_as(
         "SELECT id, tenant_id, event_type, payload, attempts FROM xtenant.escalation_outbox_claim($1)",
@@ -872,6 +886,7 @@ async fn escalation_outbox_dead_letter_is_audited_and_uses_the_claim_token() {
         .await
         .unwrap();
     assert!(dead);
+    db::testing::become_platform(&mut tx).await;
     let recorded: (
         Option<chrono::DateTime<chrono::Utc>>,
         Option<Uuid>,
@@ -886,14 +901,12 @@ async fn escalation_outbox_dead_letter_is_audited_and_uses_the_claim_token() {
     assert!(recorded.0.is_some());
     assert!(recorded.1.is_none());
     assert_eq!(recorded.2.as_deref(), Some("test handler failure"));
-    assert_eq!(
-        audit_rows(
-            &mut tx,
-            "escalation_outbox_dead_letter",
-            "conversation.status_changed"
-        )
-        .await,
-        1
-    );
+    let audits_after = audit_rows(
+        &mut tx,
+        "escalation_outbox_dead_letter",
+        "conversation.status_changed",
+    )
+    .await;
+    assert_eq!(audits_after - audits_before, 1);
     tx.rollback().await.unwrap();
 }

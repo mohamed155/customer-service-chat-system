@@ -3288,6 +3288,129 @@ async fn sla_breach_outbox_is_broadcast_and_removed() {
 
 #[tokio::test]
 #[serial_test::serial(escalations_db)]
+async fn sla_sweeper_skips_busy_conversation_and_breaches_another() {
+    let Some(pool) = get_pool().await else { return };
+    setup(&pool).await;
+    let seed = db::testing::seed_pool();
+    let tenant = seed_tenant(&seed, "skip busy SLA conversation").await;
+    let customer = seed_customer(&seed, tenant, "customer", None, None).await;
+    let busy = seed_conversation(&seed, tenant, customer, "web_chat", "open", None).await;
+    let free = seed_conversation(&seed, tenant, customer, "web_chat", "open", None).await;
+    let busy_escalation: Uuid = sqlx::query_scalar("INSERT INTO escalations (tenant_id,conversation_id,reason,status,first_response_due_at) VALUES ($1,$2,'busy','queued',now()-interval '1 minute') RETURNING id")
+        .bind(tenant).bind(busy).fetch_one(&seed).await.unwrap();
+    let free_escalation: Uuid = sqlx::query_scalar("INSERT INTO escalations (tenant_id,conversation_id,reason,status,first_response_due_at) VALUES ($1,$2,'free','queued',now()-interval '1 minute') RETURNING id")
+        .bind(tenant).bind(free).fetch_one(&seed).await.unwrap();
+    let mut blocker = db::UnitOfWork::begin_for_tenant(&pool, tenant)
+        .await
+        .unwrap();
+    assert!(
+        conversations::directory::lock_for_update(blocker.conn(), tenant, busy)
+            .await
+            .unwrap()
+    );
+
+    assert_eq!(escalations::sla_sweeper::sweep(&pool).await.unwrap(), 1);
+    let breached: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT escalation_id FROM sla_breaches WHERE tenant_id=$1 ORDER BY escalation_id",
+    )
+    .bind(tenant)
+    .fetch_all(&seed)
+    .await
+    .unwrap();
+    assert_eq!(breached, vec![free_escalation]);
+    blocker.rollback().await.unwrap();
+    let still_due: Option<chrono::DateTime<chrono::Utc>> = sqlx::query_scalar(
+        "SELECT first_response_due_at FROM escalations WHERE tenant_id=$1 AND id=$2",
+    )
+    .bind(tenant)
+    .bind(busy_escalation)
+    .fetch_one(&seed)
+    .await
+    .unwrap();
+    assert!(still_due.is_some());
+}
+
+#[tokio::test]
+#[serial_test::serial(escalations_db)]
+async fn human_reply_timestamp_is_after_escalation_when_waiting_on_conversation_lock() {
+    let Some(pool) = get_pool().await else { return };
+    setup(&pool).await;
+    let seed = db::testing::seed_pool();
+    let tenant = seed_tenant(&seed, "reply waits for conversation lock").await;
+    let admin = seed_admin(&seed, tenant, "sla-reply-lock@example.test").await;
+    let customer = seed_customer(&seed, tenant, "customer", None, None).await;
+    let conversation = seed_conversation(&seed, tenant, customer, "web_chat", "open", None).await;
+    let escalation: Uuid = sqlx::query_scalar("INSERT INTO escalations (tenant_id,conversation_id,reason,status) VALUES ($1,$2,'reply lock','queued') RETURNING id")
+        .bind(tenant).bind(conversation).fetch_one(&seed).await.unwrap();
+    let mut blocker = db::UnitOfWork::begin_for_tenant(&pool, tenant)
+        .await
+        .unwrap();
+    assert!(
+        conversations::directory::lock_for_update(blocker.conn(), tenant, conversation)
+            .await
+            .unwrap()
+    );
+
+    let reply_pool = pool.clone();
+    let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+    let membership_id = admin.membership_id;
+    let user_id = admin.user_id;
+    let reply = tokio::spawn(async move {
+        let mut tx = db::UnitOfWork::begin_for_tenant(&reply_pool, tenant)
+            .await
+            .unwrap();
+        let transaction_started: chrono::DateTime<chrono::Utc> =
+            sqlx::query_scalar("SELECT transaction_timestamp()")
+                .fetch_one(tx.conn())
+                .await
+                .unwrap();
+        started_tx.send(transaction_started).unwrap();
+        let (message, _) = conversations::queries::add_message_in_tx(
+            &mut tx,
+            tenant,
+            conversation,
+            "reply",
+            "The customer reply arrived after the escalation.",
+            Some(membership_id),
+            None,
+            conversations::queries::ConversationActor::Staff {
+                user_id,
+                membership_id,
+            },
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        message.created_at
+    });
+    let transaction_started = started_rx.await.unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let escalated_at: chrono::DateTime<chrono::Utc> = sqlx::query_scalar("UPDATE escalations SET first_response_due_at=clock_timestamp()-interval '1 second',escalated_at=clock_timestamp() WHERE tenant_id=$1 AND id=$2 RETURNING escalated_at")
+        .bind(tenant).bind(escalation).fetch_one(&seed).await.unwrap();
+    assert!(escalated_at > transaction_started);
+    blocker.commit().await.unwrap();
+    let sent_at = reply.await.unwrap();
+    assert!(sent_at >= escalated_at);
+
+    let state = app_state(pool.clone());
+    assert!(
+        escalations::events::process_escalation_outbox_once(&pool, &state.escalations)
+            .await
+            .unwrap()
+    );
+    let met: Option<chrono::DateTime<chrono::Utc>> = sqlx::query_scalar(
+        "SELECT first_response_met_at FROM escalations WHERE tenant_id=$1 AND conversation_id=$2",
+    )
+    .bind(tenant)
+    .bind(conversation)
+    .fetch_one(&seed)
+    .await
+    .unwrap();
+    assert_eq!(met, Some(sent_at));
+}
+
+#[tokio::test]
+#[serial_test::serial(escalations_db)]
 async fn sla_pause_extends_deadlines_and_suppresses_sweeps() {
     let Some(pool) = get_pool().await else { return };
     setup(&pool).await;

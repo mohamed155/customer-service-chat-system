@@ -26,8 +26,12 @@ pub async fn sweep(pool: &PgPool) -> sqlx::Result<u64> {
             .bind(tenant_id).fetch_all(tx.conn()).await?;
         let now = Utc::now();
         for row in rows {
-            if !conversations::directory::lock_for_update(tx.conn(), tenant_id, row.conversation_id)
-                .await?
+            if !conversations::directory::try_lock_for_update(
+                tx.conn(),
+                tenant_id,
+                row.conversation_id,
+            )
+            .await?
             {
                 continue;
             }
