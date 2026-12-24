@@ -29,6 +29,10 @@ import { marker } from '../../../core/i18n/marker';
         background: var(--app-red-soft);
         color: var(--app-red-text);
       }
+      .sla-badge.paused {
+        background: var(--app-panel-2);
+        color: var(--app-text-2);
+      }
     `,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -58,6 +62,8 @@ export class SlaBadgeComponent {
       ? 'breached'
       : this.entry().state === 'at_risk'
         ? 'at-risk'
-        : '';
+        : this.entry().state === 'paused'
+          ? 'paused'
+          : '';
   }
 }

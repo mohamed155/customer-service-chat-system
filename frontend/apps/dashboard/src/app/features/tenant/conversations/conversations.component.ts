@@ -14,7 +14,7 @@ import { PageContainerComponent } from '../../../layout/page-container/page-cont
 import { PageHeaderComponent } from '../../../layout/page-header/page-header.component';
 import { ConversationsApiService } from './conversations-api.service';
 import { ConversationsStore } from './conversations.store';
-import { InboxListComponent } from './inbox-list.component';
+import { channelBadgeChannel, InboxListComponent } from './inbox-list.component';
 import { NewConversationDialogComponent } from './new-conversation-dialog.component';
 import { SatisfactionSummaryComponent } from './satisfaction-summary.component';
 import { ApiError } from '../../../core/api/api.models';
@@ -77,6 +77,21 @@ import { SlaBadgeComponent } from './sla-badge.component';
       .filter-chip.active {
         background: var(--app-accent);
         color: var(--app-accent-ink);
+        border-color: var(--app-accent);
+      }
+      .urgent-toggle {
+        height: 34px;
+        margin-bottom: var(--app-space-3);
+        padding: 0 var(--app-space-3);
+        border: 1px solid var(--app-border);
+        border-radius: 999px;
+        background: var(--app-accent-soft);
+        color: var(--app-accent-strong);
+        font-size: var(--app-font-sm);
+        font-weight: 700;
+        cursor: pointer;
+      }
+      .urgent-toggle.active {
         border-color: var(--app-accent);
       }
       .new-btn {
@@ -182,6 +197,6 @@ export class ConversationsComponent {
   }
 
   protected channelBadge(channel: string): ChannelBadgeChannel {
-    return channel as ChannelBadgeChannel;
+    return channelBadgeChannel(channel);
   }
 }

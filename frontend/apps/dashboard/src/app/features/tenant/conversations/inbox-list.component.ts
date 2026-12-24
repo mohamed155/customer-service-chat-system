@@ -183,7 +183,7 @@ export class InboxListComponent {
   ];
 
   protected channelBadge(channel: string): ChannelBadgeChannel {
-    return channel as ChannelBadgeChannel;
+    return channelBadgeChannel(channel);
   }
 
   protected customerInitials(conversation: Conversation): string {
@@ -206,4 +206,22 @@ export class InboxListComponent {
     if (status === 'open') return 'amber';
     return 'neutral';
   }
+}
+
+export function channelBadgeChannel(channel: string): ChannelBadgeChannel {
+  if (isChannelBadgeChannel(channel)) return channel;
+  return 'web';
+}
+
+function isChannelBadgeChannel(channel: string): channel is ChannelBadgeChannel {
+  return [
+    'web',
+    'web_chat',
+    'whatsapp',
+    'telegram',
+    'mobile-sdk',
+    'email',
+    'phone',
+    'widget',
+  ].includes(channel);
 }

@@ -427,7 +427,9 @@ describe('ConversationsComponent', () => {
       return of(
         listCalls === 1
           ? { data: { items: [MOCK_CONVERSATIONS[0]], nextCursor: 'page-2', hasMore: true } }
-          : { data: { items: [MOCK_CONVERSATIONS[1]], nextCursor: null, hasMore: false } },
+          : listCalls === 2
+            ? { data: { items: [MOCK_CONVERSATIONS[1]], nextCursor: null, hasMore: false } }
+            : { data: { items: [MOCK_CONVERSATIONS[0]], nextCursor: null, hasMore: false } },
       );
     });
     apiSla.mockImplementation(() => {
@@ -439,6 +441,7 @@ describe('ConversationsComponent', () => {
     fixture.detectChanges();
     const store = fixture.debugElement.injector.get(ConversationsStore);
     await vi.waitFor(() => expect(apiSla).toHaveBeenCalledTimes(1));
+    expect(apiSla.mock.calls[0][0]).toEqual({ conversationIds: ['c1'], limit: 100 });
 
     store.nextPage();
     await vi.waitFor(() => expect(apiSla).toHaveBeenCalledTimes(2));
@@ -516,10 +519,10 @@ describe('ConversationsComponent', () => {
           ? {
               items: [
                 {
-                  escalationId: 'e2',
+                  escalationId: 'e1',
                   conversation: {
-                    id: 'c2',
-                    customer: { id: 'cu2', name: 'Jon Bell' },
+                    id: 'c1',
+                    customer: { id: 'cu1', name: 'Jon Bell' },
                     channel: 'email',
                   },
                   state: 'breached',
@@ -564,9 +567,112 @@ describe('ConversationsComponent', () => {
       fixture.detectChanges();
       expect(fixture.nativeElement.textContent).toContain('Jon Bell');
     });
+    expect(fixture.nativeElement.querySelectorAll('.urgent-row')).toHaveLength(1);
     const navigate = vi.spyOn(TestBed.inject(Router), 'navigateByUrl').mockResolvedValue(true);
     fixture.nativeElement.querySelector('.urgent-row').click();
     expect(navigate).toHaveBeenCalledWith('/tenant/conversations/c1');
+    fixture.nativeElement.querySelector('.urgent-toggle').click();
+    fixture.detectChanges();
+    expect(fixture.nativeElement.querySelector('.filter-bar')).not.toBeNull();
+    expect(fixture.nativeElement.querySelector('.urgent-list')).toBeNull();
+  });
+
+  it('follows SLA cursors past the first 100 entries', async () => {
+    apiList.mockReturnValue(
+      of({ data: { items: [MOCK_CONVERSATIONS[0]], nextCursor: null, hasMore: false } }),
+    );
+    apiSla
+      .mockReturnValueOnce(
+        of({
+          data: { items: [], nextCursor: 'sla-next', hasMore: true },
+        }),
+      )
+      .mockReturnValueOnce(
+        of({
+          data: {
+            items: [
+              {
+                escalationId: 'late-entry',
+                conversation: {
+                  id: 'c1',
+                  customer: { id: 'cu1', name: 'Maya Chen' },
+                  channel: 'email',
+                },
+                state: 'at_risk',
+                paused: false,
+                secondsLeft: 300,
+              },
+            ],
+            nextCursor: null,
+            hasMore: false,
+          },
+        }),
+      );
+    await TestBed.compileComponents();
+    const fixture = TestBed.createComponent(ConversationsComponent);
+    fixture.detectChanges();
+    const store = fixture.debugElement.injector.get(ConversationsStore);
+    await vi.waitFor(() =>
+      expect(store.slaByConversation()['c1']?.escalationId).toBe('late-entry'),
+    );
+    expect(apiSla).toHaveBeenCalledTimes(2);
+    expect(apiSla.mock.calls[1][0]).toEqual({
+      conversationIds: ['c1'],
+      cursor: 'sla-next',
+      limit: 100,
+    });
+  });
+
+  it('keeps urgent rows and retries a failed load-more inline', async () => {
+    apiList.mockReturnValue(of({ data: { items: [], nextCursor: null, hasMore: false } }));
+    let calls = 0;
+    apiSla.mockImplementation((query: { cursor?: string }) => {
+      calls += 1;
+      if (query.cursor && calls === 2)
+        return throwError(() => ({ code: 'internal_error', status: 500 }));
+      return of({
+        data: {
+          items: [
+            {
+              escalationId: query.cursor ? 'e2' : 'e1',
+              conversation: {
+                id: query.cursor ? 'c2' : 'c1',
+                customer: {
+                  id: query.cursor ? 'cu2' : 'cu1',
+                  name: query.cursor ? 'Jon Bell' : 'Maya Chen',
+                },
+                channel: 'email',
+              },
+              state: 'breached',
+              paused: false,
+              secondsLeft: 0,
+            },
+          ],
+          nextCursor: query.cursor ? null : 'cursor-2',
+          hasMore: !query.cursor,
+        },
+      });
+    });
+    await TestBed.compileComponents();
+    const fixture = TestBed.createComponent(ConversationsComponent);
+    fixture.detectChanges();
+    fixture.nativeElement.querySelector('.urgent-toggle').click();
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(fixture.nativeElement.textContent).toContain('Maya Chen');
+    });
+    fixture.nativeElement.querySelector('.pagination button').click();
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(fixture.nativeElement.querySelector('.urgent-load-error')).not.toBeNull();
+    });
+    expect(fixture.nativeElement.textContent).toContain('Maya Chen');
+    fixture.nativeElement.querySelector('.urgent-load-error button').click();
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(fixture.nativeElement.textContent).toContain('Jon Bell');
+    });
+    expect(calls).toBe(3);
   });
 
   it('shows urgent empty and error states', async () => {

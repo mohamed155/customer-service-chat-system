@@ -10,7 +10,20 @@ import {
   withState,
 } from '@ngrx/signals';
 import { rxMethod } from '@ngrx/signals/rxjs-interop';
-import { EMPTY, catchError, from, map, mergeMap, of, pipe, switchMap, tap } from 'rxjs';
+import {
+  EMPTY,
+  catchError,
+  distinctUntilChanged,
+  expand,
+  from,
+  interval,
+  map,
+  mergeMap,
+  of,
+  pipe,
+  switchMap,
+  tap,
+} from 'rxjs';
 import { Conversation, ConversationListQuery, SlaEntry } from '../../../core/api/tenant-api.models';
 import { selectActiveTenant } from '../../../core/state/tenant-context.feature';
 import { withTenantScope } from '../../../core/state/tenant-scope';
@@ -79,6 +92,8 @@ export const ConversationsStore = signalStore(
     ) => {
       const activeTenant = globalStore?.selectSignal(selectActiveTenant) ?? (() => null);
       let slaEpoch = 0;
+      const slaRequestStamps = new Map<string, number>();
+      let nextSlaRequestStamp = 0;
 
       const fetchSla = rxMethod<{ ids: readonly string[]; epoch: number }>(
         pipe(
@@ -88,19 +103,43 @@ export const ConversationsStore = signalStore(
               chunks.push(ids.slice(index, index + 100));
             }
             return from(chunks).pipe(
-              mergeMap((conversationIds) =>
-                api.listSla({ conversationIds }).pipe(
+              mergeMap((conversationIds) => {
+                const stamps = new Map(
+                  conversationIds.map((id) => {
+                    const stamp = ++nextSlaRequestStamp;
+                    slaRequestStamps.set(id, stamp);
+                    return [id, stamp] as const;
+                  }),
+                );
+                let firstPage = true;
+                return api.listSla({ conversationIds, limit: 100 }).pipe(
+                  expand(({ data }) =>
+                    data.hasMore && data.nextCursor
+                      ? api.listSla({ conversationIds, cursor: data.nextCursor, limit: 100 })
+                      : EMPTY,
+                  ),
                   map(({ data }) => ({ requestedIds: conversationIds, entries: data.items })),
                   tap(({ requestedIds, entries }) => {
                     if (epoch !== slaEpoch) return;
                     const next = { ...store.slaByConversation() };
-                    for (const id of requestedIds) delete next[id];
-                    for (const entry of entries) next[entry.conversation.id] = entry;
+                    if (firstPage) {
+                      for (const id of requestedIds) {
+                        if (slaRequestStamps.get(id) === stamps.get(id)) delete next[id];
+                      }
+                    }
+                    firstPage = false;
+                    for (const entry of entries) {
+                      if (
+                        slaRequestStamps.get(entry.conversation.id) ===
+                        stamps.get(entry.conversation.id)
+                      )
+                        next[entry.conversation.id] = entry;
+                    }
                     patchState(store, { slaByConversation: next });
                   }),
                   catchError(() => EMPTY),
-                ),
-              ),
+                );
+              }),
             );
           }),
         ),
@@ -158,7 +197,7 @@ export const ConversationsStore = signalStore(
           ),
           switchMap(({ cursor, append }) => {
             if (!activeTenant()?.id) return of(null);
-            return api.listSla({ cursor: cursor ?? undefined, limit: 50 }).pipe(
+            return api.listSla({ cursor: cursor ?? undefined, limit: 100 }).pipe(
               map(({ data }) => data),
               catchError((err: unknown) => {
                 patchState(store, { urgentLoading: false, urgentError: toApiError(err) });
@@ -167,7 +206,9 @@ export const ConversationsStore = signalStore(
               tap((result) => {
                 if (!result) return;
                 patchState(store, {
-                  urgentItems: append ? [...store.urgentItems(), ...result.items] : result.items,
+                  urgentItems: append
+                    ? mergeUrgentEntries(store.urgentItems(), result.items)
+                    : mergeUrgentEntries([], result.items),
                   urgentCursor: result.nextCursor,
                   urgentHasMore: result.hasMore,
                   urgentLoading: false,
@@ -261,13 +302,30 @@ export const ConversationsStore = signalStore(
     },
   ),
   withHooks({
-    onInit(store, realtime = inject(RealtimeService)) {
+    onInit(
+      store,
+      realtime = inject(RealtimeService),
+      globalStore = inject(Store, { optional: true }),
+    ) {
       realtime
         .events()
         .pipe(takeUntilDestroyed())
         .subscribe((event) => {
           if (event.event === 'sla.breached') store.refreshSla();
         });
+      if (globalStore) {
+        globalStore
+          .select(selectActiveTenant)
+          .pipe(
+            map((tenant) => tenant?.id ?? null),
+            distinctUntilChanged(),
+            switchMap((tenantId) =>
+              tenantId ? interval(60_000).pipe(tap(() => store.refreshSla())) : EMPTY,
+            ),
+            takeUntilDestroyed(),
+          )
+          .subscribe();
+      }
     },
   }),
   withTenantScope({
@@ -280,3 +338,12 @@ export const ConversationsStore = signalStore(
     },
   }),
 );
+
+function mergeUrgentEntries(
+  existing: readonly SlaEntry[],
+  incoming: readonly SlaEntry[],
+): SlaEntry[] {
+  const entries = new Map(existing.map((entry) => [entry.escalationId, entry]));
+  for (const entry of incoming) entries.set(entry.escalationId, entry);
+  return [...entries.values()];
+}
