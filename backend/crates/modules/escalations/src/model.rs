@@ -82,6 +82,8 @@ pub struct QueueEntry {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, ToSchema)]
+/// SLA state precedence is `breached` over `paused`; elapsed unpaused deadlines
+/// are breached even before the background sweeper records a breach row.
 #[serde(rename_all = "snake_case")]
 pub enum SlaState {
     Ok,

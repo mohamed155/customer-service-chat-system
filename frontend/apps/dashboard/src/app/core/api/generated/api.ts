@@ -3546,6 +3546,11 @@ export interface components {
     EscalationStatus: 'queued' | 'assigned' | 'closed';
     /** @enum {string} */
     EscalationTrigger: 'human_request' | 'topic_keywords';
+    /** @description Pagination metadata returned alongside a keyset-paginated list. */
+    EscalationsPagination: {
+      hasMore: boolean;
+      nextCursor?: string | null;
+    };
     /** @enum {string} */
     EventType:
       | 'connected'
@@ -4387,7 +4392,7 @@ export interface components {
     /** @description `GET /tenant/escalations/queue` response envelope (`{data, pagination}`). */
     QueueListResponse: {
       data: components['schemas']['QueueEntry'][];
-      pagination: components['schemas']['Pagination'];
+      pagination: components['schemas']['EscalationsPagination'];
     };
     RecoveryCodesResponse: {
       /** @description Ten single-use codes. Shown once, here; only their hashes are kept. */
@@ -4528,7 +4533,7 @@ export interface components {
     };
     SlaListResponse: {
       data: components['schemas']['SlaEntry'][];
-      pagination: components['schemas']['Pagination'];
+      pagination: components['schemas']['EscalationsPagination'];
     };
     SlaSettings: {
       /** Format: int32 */
@@ -4537,7 +4542,11 @@ export interface components {
       /** Format: int32 */
       resolution_target_seconds: number | null;
     };
-    /** @enum {string} */
+    /**
+     * @description SLA state precedence is `breached` over `paused`; elapsed unpaused deadlines
+     *     are breached even before the background sweeper records a breach row.
+     * @enum {string}
+     */
     SlaState: 'ok' | 'at_risk' | 'breached' | 'paused';
     StartPlatformAccessRequest: {
       /**

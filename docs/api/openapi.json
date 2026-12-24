@@ -2860,6 +2860,24 @@
         ],
         "type": "string"
       },
+      "EscalationsPagination": {
+        "description": "Pagination metadata returned alongside a keyset-paginated list.",
+        "properties": {
+          "hasMore": {
+            "type": "boolean"
+          },
+          "nextCursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "hasMore"
+        ],
+        "type": "object"
+      },
       "EventType": {
         "enum": [
           "connected",
@@ -5705,7 +5723,7 @@
             "type": "array"
           },
           "pagination": {
-            "$ref": "#/components/schemas/Pagination"
+            "$ref": "#/components/schemas/EscalationsPagination"
           }
         },
         "required": [
@@ -6164,7 +6182,7 @@
             "type": "array"
           },
           "pagination": {
-            "$ref": "#/components/schemas/Pagination"
+            "$ref": "#/components/schemas/EscalationsPagination"
           }
         },
         "required": [
@@ -6201,6 +6219,7 @@
         "type": "object"
       },
       "SlaState": {
+        "description": "SLA state precedence is `breached` over `paused`; elapsed unpaused deadlines\nare breached even before the background sweeper records a breach row.",
         "enum": [
           "ok",
           "at_risk",
@@ -18175,7 +18194,8 @@
             "required": false,
             "schema": {
               "format": "int32",
-              "minimum": 0,
+              "maximum": 100,
+              "minimum": 1,
               "type": "integer"
             }
           },

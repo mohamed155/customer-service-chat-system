@@ -26,6 +26,32 @@ pub fn decode_queue_cursor(cursor: &str) -> Option<(DateTime<Utc>, Uuid)> {
     Some((escalated_at, id))
 }
 
+pub fn encode_sla_cursor(paused: bool, due_at: &DateTime<Utc>, id: &Uuid) -> String {
+    hex::encode(format!(
+        "{}|{}|{}",
+        u8::from(paused),
+        due_at.to_rfc3339(),
+        id
+    ))
+}
+
+pub fn decode_sla_cursor(cursor: &str) -> Option<(bool, DateTime<Utc>, Uuid)> {
+    let decoded = hex::decode(cursor).ok()?;
+    let s = std::str::from_utf8(&decoded).ok()?;
+    let (paused, rest) = s.split_once('|')?;
+    let (date_str, id_str) = rest.split_once('|')?;
+    let paused = match paused {
+        "0" => false,
+        "1" => true,
+        _ => return None,
+    };
+    let due_at = DateTime::parse_from_rfc3339(date_str)
+        .ok()?
+        .with_timezone(&Utc);
+    let id = Uuid::parse_str(id_str).ok()?;
+    Some((paused, due_at, id))
+}
+
 // ---------------------------------------------------------------------------
 // Escalation queries
 // ---------------------------------------------------------------------------
@@ -790,6 +816,7 @@ pub struct SlaEntryRow {
     pub paused: bool,
     pub seconds_left: Option<i64>,
     pub is_breached: bool,
+    pub sort_due: DateTime<Utc>,
 }
 
 pub async fn list_sla_entries(
@@ -797,7 +824,7 @@ pub async fn list_sla_entries(
     tenant_id: Uuid,
     conversation_ids: Option<&[Uuid]>,
     limit: i64,
-    cursor: Option<(DateTime<Utc>, Uuid)>,
+    cursor: Option<(bool, DateTime<Utc>, Uuid)>,
 ) -> sqlx::Result<Vec<SlaEntryRow>> {
     sqlx::query_as::<_, SlaEntryRow>(
         r#"SELECT e.id, e.conversation_id, e.assigned_membership_id,
@@ -806,14 +833,16 @@ pub async fn list_sla_entries(
                   e.sla_paused_at IS NOT NULL AS paused,
                   CASE WHEN e.sla_paused_at IS NOT NULL OR EXISTS (SELECT 1 FROM sla_breaches b WHERE b.tenant_id=e.tenant_id AND b.escalation_id=e.id) THEN NULL
                        ELSE GREATEST(0, EXTRACT(EPOCH FROM LEAST(COALESCE(CASE WHEN e.first_response_met_at IS NULL THEN e.first_response_due_at END, e.resolution_due_at), e.resolution_due_at, CASE WHEN e.first_response_met_at IS NULL THEN e.first_response_due_at END) - now())::bigint) END AS seconds_left,
-                  EXISTS (SELECT 1 FROM sla_breaches b WHERE b.tenant_id=e.tenant_id AND b.escalation_id=e.id) AS is_breached,
+                  (EXISTS (SELECT 1 FROM sla_breaches b WHERE b.tenant_id=e.tenant_id AND b.escalation_id=e.id)
+                   OR (e.sla_paused_at IS NULL AND LEAST(COALESCE(CASE WHEN e.first_response_met_at IS NULL THEN e.first_response_due_at END, e.resolution_due_at), e.resolution_due_at, CASE WHEN e.first_response_met_at IS NULL THEN e.first_response_due_at END) <= now())) AS is_breached,
                   LEAST(COALESCE(CASE WHEN e.first_response_met_at IS NULL THEN e.first_response_due_at END, e.resolution_due_at), e.resolution_due_at, CASE WHEN e.first_response_met_at IS NULL THEN e.first_response_due_at END) AS sort_due
            FROM escalations e WHERE e.tenant_id=$1 AND e.status IN ('queued','assigned')
              AND (e.first_response_due_at IS NOT NULL OR e.resolution_due_at IS NOT NULL)
              AND ($2::uuid[] IS NULL OR e.conversation_id = ANY($2))
-             AND ($3::timestamptz IS NULL OR (LEAST(COALESCE(CASE WHEN e.first_response_met_at IS NULL THEN e.first_response_due_at END, e.resolution_due_at), e.resolution_due_at, CASE WHEN e.first_response_met_at IS NULL THEN e.first_response_due_at END), e.id) > ($3,$4))
-           ORDER BY sort_due ASC, e.id ASC LIMIT $5"#
-    ).bind(tenant_id).bind(conversation_ids).bind(cursor.map(|c| c.0)).bind(cursor.map(|c| c.1)).bind(limit).fetch_all(&mut **tx).await
+             AND ($3::boolean IS NULL OR (e.sla_paused_at IS NOT NULL,
+                 LEAST(COALESCE(CASE WHEN e.first_response_met_at IS NULL THEN e.first_response_due_at END, e.resolution_due_at), e.resolution_due_at, CASE WHEN e.first_response_met_at IS NULL THEN e.first_response_due_at END), e.id) > ($3,$4,$5))
+           ORDER BY paused ASC, sort_due ASC, e.id ASC LIMIT $6"#
+    ).bind(tenant_id).bind(conversation_ids).bind(cursor.map(|c| c.0)).bind(cursor.map(|c| c.1)).bind(cursor.map(|c| c.2)).bind(limit).fetch_all(&mut **tx).await
 }
 
 pub fn row_to_escalation(row: EscalationRow) -> Escalation {

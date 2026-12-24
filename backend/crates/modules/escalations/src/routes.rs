@@ -40,6 +40,8 @@ use crate::routing;
 
 /// Pagination metadata returned alongside a keyset-paginated list.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+#[schema(as = EscalationsPagination, rename_all = "camelCase")]
 pub struct Pagination {
     pub next_cursor: Option<String>,
     pub has_more: bool,
@@ -455,6 +457,7 @@ pub async fn list_queue(
 pub struct SlaQueryParams {
     #[serde(rename = "conversationIds")]
     pub conversation_ids: Option<String>,
+    #[param(minimum = 1, maximum = 100)]
     pub limit: Option<u32>,
     pub cursor: Option<String>,
 }
@@ -485,7 +488,7 @@ pub async fn list_sla(
     };
     let limit = params.limit.unwrap_or(50).clamp(1, 100) as i64;
     let cursor = match params.cursor.as_deref() {
-        Some(s) => match queries::decode_queue_cursor(s) {
+        Some(s) => match queries::decode_sla_cursor(s) {
             Some(c) => Some(c),
             None => {
                 return ApiError::new_with_code(
@@ -538,6 +541,9 @@ pub async fn list_sla(
                     .into_response();
             }
         };
+    let next_cursor = rows
+        .last()
+        .map(|row| queries::encode_sla_cursor(row.paused, &row.sort_due, &row.id));
     let entries: Vec<SlaEntry> = rows
         .into_iter()
         .filter_map(|r| {
@@ -572,13 +578,6 @@ pub async fn list_sla(
             })
         })
         .collect();
-    let next_cursor = entries.last().and_then(|e| {
-        let due = [e.first_response_due_at, e.resolution_due_at]
-            .into_iter()
-            .flatten()
-            .min()?;
-        Some(queries::encode_queue_cursor(&due, &e.escalation_id))
-    });
     tx.commit().await.ok();
     Json(json!({"data":entries,"pagination":{"nextCursor":next_cursor,"hasMore":has_more}}))
         .into_response()

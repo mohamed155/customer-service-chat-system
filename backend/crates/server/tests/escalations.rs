@@ -3059,13 +3059,22 @@ async fn seed_sla_row(
     resolution_seconds: Option<i64>,
     paused: bool,
 ) -> Uuid {
-    let status = if status == "assigned" {
-        "queued"
+    let assigned = if status == "assigned" {
+        Some(
+            seed_member(
+                seed,
+                tenant,
+                &format!("sla-agent-{}@test", Uuid::new_v4()),
+                "agent",
+            )
+            .await
+            .membership_id,
+        )
     } else {
-        status
+        None
     };
-    sqlx::query_scalar("INSERT INTO escalations (tenant_id, conversation_id, reason, status, first_response_due_at, resolution_due_at, sla_paused_at) VALUES ($1,$2,'sla test',$3, CASE WHEN $4::bigint IS NULL THEN NULL ELSE now() + ($4 * interval '1 second') END, CASE WHEN $5::bigint IS NULL THEN NULL ELSE now() + ($5 * interval '1 second') END, CASE WHEN $6 THEN now() ELSE NULL END) RETURNING id")
-        .bind(tenant).bind(conversation).bind(status).bind(first_seconds).bind(resolution_seconds).bind(paused).fetch_one(seed).await.unwrap()
+    sqlx::query_scalar("INSERT INTO escalations (tenant_id, conversation_id, reason, status, assigned_membership_id, routing_reason, assigned_at, first_response_due_at, resolution_due_at, sla_paused_at) VALUES ($1,$2,'sla test',$3,$4,CASE WHEN $4::uuid IS NULL THEN NULL ELSE 'manual_claim' END,CASE WHEN $4::uuid IS NULL THEN NULL ELSE now() END, CASE WHEN $5::bigint IS NULL THEN NULL ELSE now() + ($5 * interval '1 second') END, CASE WHEN $6::bigint IS NULL THEN NULL ELSE now() + ($6 * interval '1 second') END, CASE WHEN $7 THEN now() ELSE NULL END) RETURNING id")
+        .bind(tenant).bind(conversation).bind(status).bind(assigned).bind(first_seconds).bind(resolution_seconds).bind(paused).fetch_one(seed).await.unwrap()
 }
 
 #[tokio::test]
@@ -3095,6 +3104,10 @@ async fn sla_list_returns_only_active_escalations_with_deadlines() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["data"].as_array().unwrap().len(), 1);
     assert_eq!(body["data"][0]["escalationId"], active_id.to_string());
+    let pagination = body["pagination"].as_object().unwrap();
+    assert_eq!(pagination.len(), 2);
+    assert!(pagination.contains_key("nextCursor"));
+    assert!(pagination.contains_key("hasMore"));
 }
 
 #[tokio::test]
@@ -3172,11 +3185,35 @@ async fn sla_list_orders_by_nearest_deadline_and_pages_every_row_once() {
     let admin = seed_admin(&seed, tenant, "sla-pages@test").await;
     let c = seed_customer(&seed, tenant, "c", None, None).await;
     let mut expected = Vec::new();
-    for seconds in [300, 100, 100, 500, 200, 400] {
+    for (seconds, paused, status) in [
+        (300, false, "assigned"),
+        (100, false, "assigned"),
+        (100, false, "queued"),
+        (500, false, "assigned"),
+        (200, false, "assigned"),
+        (400, false, "assigned"),
+        (50, true, "queued"),
+    ] {
         let conv = seed_conversation(&seed, tenant, c, "web_chat", "open", None).await;
-        expected
-            .push(seed_sla_row(&seed, tenant, conv, "assigned", Some(seconds), None, false).await);
+        expected.push((
+            seed_sla_row(&seed, tenant, conv, status, Some(seconds), None, paused).await,
+            seconds,
+            paused,
+        ));
     }
+    sqlx::query("UPDATE escalations SET first_response_due_at = now() + interval '100 seconds' WHERE id = ANY($1)")
+        .bind(vec![expected[1].0, expected[2].0]).execute(&seed).await.unwrap();
+    let mut tie_ids = [expected[1].0, expected[2].0];
+    tie_ids.sort();
+    let expected_order = vec![
+        tie_ids[0],
+        tie_ids[1],
+        expected[4].0,
+        expected[0].0,
+        expected[5].0,
+        expected[3].0,
+        expected[6].0,
+    ];
     let state = app_state(pool);
     let mut cursor: Option<String> = None;
     let mut actual = Vec::new();
@@ -3204,10 +3241,10 @@ async fn sla_list_orders_by_nearest_deadline_and_pages_every_row_once() {
                 .to_string(),
         );
     }
-    assert_eq!(actual.len(), 6);
-    let unique: std::collections::HashSet<_> = actual.iter().copied().collect();
-    assert_eq!(unique.len(), 6);
-    assert_eq!(unique, std::collections::HashSet::from_iter(expected));
+    assert_eq!(
+        actual, expected_order,
+        "SLA pages must order by deadline then id, with paused rows last"
+    );
 }
 
 #[tokio::test]
@@ -3220,10 +3257,17 @@ async fn sla_list_reports_ok_at_risk_breached_and_paused_states() {
     let admin = seed_admin(&seed, tenant, "sla-states@test").await;
     let c = seed_customer(&seed, tenant, "c", None, None).await;
     let mut ids = Vec::new();
-    for (seconds, paused) in [(3600, false), (600, false), (0, false), (3600, true)] {
+    for (seconds, paused, status, has_breach) in [
+        (3600, false, "assigned", false),
+        (600, false, "queued", false),
+        (0, false, "assigned", true),
+        (3600, true, "assigned", false),
+        (3600, true, "queued", true),
+        (-60, false, "assigned", false),
+    ] {
         let conv = seed_conversation(&seed, tenant, c, "web_chat", "open", None).await;
-        let id = seed_sla_row(&seed, tenant, conv, "assigned", Some(seconds), None, paused).await;
-        if seconds == 0 {
+        let id = seed_sla_row(&seed, tenant, conv, status, Some(seconds), None, paused).await;
+        if has_breach {
             sqlx::query("INSERT INTO sla_breaches (id,tenant_id,escalation_id,conversation_id,kind,due_at,breached_at) SELECT $1,$2,$3,$4,'first_response',now()-interval '1 minute',now() ").bind(Uuid::new_v4()).bind(tenant).bind(id).bind(conv).execute(&seed).await.unwrap();
         }
         ids.push(id);
@@ -3253,6 +3297,16 @@ async fn sla_list_reports_ok_at_risk_breached_and_paused_states() {
     assert_eq!(states[&ids[1].to_string()], "at_risk");
     assert_eq!(states[&ids[2].to_string()], "breached");
     assert_eq!(states[&ids[3].to_string()], "paused");
+    assert_eq!(
+        states[&ids[4].to_string()],
+        "breached",
+        "a recorded breach takes precedence over paused"
+    );
+    assert_eq!(
+        states[&ids[5].to_string()],
+        "breached",
+        "elapsed deadlines breach before the sweeper runs"
+    );
     assert_eq!(
         body["data"]
             .as_array()
