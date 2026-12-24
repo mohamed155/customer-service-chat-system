@@ -149,6 +149,7 @@ export class SettingsComponent {
   protected readonly billingLink = `/${APP_PATHS.tenant.base}/${APP_PATHS.tenant.billing}`;
   protected readonly toolsLink = `/${APP_PATHS.tenant.base}/${APP_PATHS.tenant.settingsTools}`;
   protected readonly notificationPreferencesLink = `/${APP_PATHS.tenant.base}/${APP_PATHS.tenant.settingsNotifications}`;
+  protected readonly slaSettingsLink = `/${APP_PATHS.tenant.base}/${APP_PATHS.tenant.settings}/${APP_PATHS.tenant.settingsSla}`;
 
   protected errorKey(error: ApiError | null): string {
     return errorMessageKey(error ?? { code: 'unknown_error', message: '', status: 0 });

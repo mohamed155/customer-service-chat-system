@@ -238,6 +238,13 @@ export const TENANT_ROUTES: Routes = [
         loadComponent: () =>
           import('./settings/settings.component').then((m) => m.SettingsComponent),
       },
+      {
+        path: APP_PATHS.tenant.settingsSla,
+        loadComponent: () =>
+          import('./settings/sla-settings.component').then((m) => m.SlaSettingsComponent),
+        data: { pageTitle: 'slaSettings' },
+        title: PAGE_TITLES.slaSettings.title,
+      },
     ],
   },
   {

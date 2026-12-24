@@ -36,7 +36,38 @@
     "tools": "AI tools",
     "toolsHint": "Which tools the AI agent may use",
     "notifications": "Email notifications",
-    "notificationsHint": "Choose email preferences and delivery timing"
+    "notificationsHint": "Choose email preferences and delivery timing",
+    "sla": "Service level agreements",
+    "slaHint": "Set first response and resolution targets"
+  },
+  "sla": {
+    "page": {
+      "title": "Service level agreements",
+      "description": "Set response and resolution targets for this workspace"
+    },
+    "section": {
+      "title": "SLA targets",
+      "subtitle": "Leave a target empty to turn it off"
+    },
+    "loading": "Loading SLA settings…",
+    "retry": "Try again",
+    "readOnly": "You have read-only access to these settings.",
+    "firstResponse": "First response target",
+    "resolution": "Resolution target",
+    "unitForFirst": "First response target unit",
+    "unitForResolution": "Resolution target unit",
+    "minutes": "Minutes",
+    "hours": "Hours",
+    "targetHelp": "Use a value from 1 minute through 720 hours, or leave empty to turn this target off.",
+    "pause": "Pause SLA timers while waiting for the customer",
+    "save": "Save changes",
+    "saving": "Saving…",
+    "saved": "Your SLA settings have been saved.",
+    "discard": "Discard changes",
+    "validation": {
+      "wholeSecond": "Enter a value that converts to a whole number of seconds.",
+      "range": "Enter a target from 1 minute through 720 hours."
+    }
   },
   "tools": {
     "title": "AI Tool Settings",

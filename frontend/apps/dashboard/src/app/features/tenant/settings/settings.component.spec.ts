@@ -94,6 +94,7 @@ describe('SettingsComponent', () => {
       '/tenant/team',
       '/tenant/settings/tools',
       '/tenant/settings/notifications',
+      '/tenant/settings/sla',
     ]);
   });
 
