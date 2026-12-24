@@ -931,6 +931,10 @@ fn tenant_routes(include_test_routes: bool) -> OpenApiRouter<sqlx::PgPool> {
                 .layer(require_permission(Permission::ConversationsView)),
         )
         .routes(
+            routes!(escalations::routes::list_sla)
+                .layer(require_permission(Permission::ConversationsView)),
+        )
+        .routes(
             routes!(escalations::routes::claim)
                 .layer(require_permission(Permission::ConversationsManage)),
         )

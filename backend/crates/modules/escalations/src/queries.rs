@@ -778,6 +778,44 @@ pub struct QueueEntryRow {
     pub waiting_seconds: i64,
 }
 
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct SlaEntryRow {
+    pub id: Uuid,
+    pub conversation_id: Uuid,
+    pub assigned_membership_id: Option<Uuid>,
+    pub first_response_due_at: Option<DateTime<Utc>>,
+    pub resolution_due_at: Option<DateTime<Utc>>,
+    pub first_response_breached_at: Option<DateTime<Utc>>,
+    pub resolution_breached_at: Option<DateTime<Utc>>,
+    pub paused: bool,
+    pub seconds_left: Option<i64>,
+    pub is_breached: bool,
+}
+
+pub async fn list_sla_entries(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+    conversation_ids: Option<&[Uuid]>,
+    limit: i64,
+    cursor: Option<(DateTime<Utc>, Uuid)>,
+) -> sqlx::Result<Vec<SlaEntryRow>> {
+    sqlx::query_as::<_, SlaEntryRow>(
+        r#"SELECT e.id, e.conversation_id, e.assigned_membership_id,
+                  CASE WHEN e.first_response_met_at IS NULL THEN e.first_response_due_at END AS first_response_due_at,
+                  e.resolution_due_at, e.first_response_breached_at, e.resolution_breached_at,
+                  e.sla_paused_at IS NOT NULL AS paused,
+                  CASE WHEN e.sla_paused_at IS NOT NULL OR EXISTS (SELECT 1 FROM sla_breaches b WHERE b.tenant_id=e.tenant_id AND b.escalation_id=e.id) THEN NULL
+                       ELSE GREATEST(0, EXTRACT(EPOCH FROM LEAST(COALESCE(CASE WHEN e.first_response_met_at IS NULL THEN e.first_response_due_at END, e.resolution_due_at), e.resolution_due_at, CASE WHEN e.first_response_met_at IS NULL THEN e.first_response_due_at END) - now())::bigint) END AS seconds_left,
+                  EXISTS (SELECT 1 FROM sla_breaches b WHERE b.tenant_id=e.tenant_id AND b.escalation_id=e.id) AS is_breached,
+                  LEAST(COALESCE(CASE WHEN e.first_response_met_at IS NULL THEN e.first_response_due_at END, e.resolution_due_at), e.resolution_due_at, CASE WHEN e.first_response_met_at IS NULL THEN e.first_response_due_at END) AS sort_due
+           FROM escalations e WHERE e.tenant_id=$1 AND e.status IN ('queued','assigned')
+             AND (e.first_response_due_at IS NOT NULL OR e.resolution_due_at IS NOT NULL)
+             AND ($2::uuid[] IS NULL OR e.conversation_id = ANY($2))
+             AND ($3::timestamptz IS NULL OR (LEAST(COALESCE(CASE WHEN e.first_response_met_at IS NULL THEN e.first_response_due_at END, e.resolution_due_at), e.resolution_due_at, CASE WHEN e.first_response_met_at IS NULL THEN e.first_response_due_at END), e.id) > ($3,$4))
+           ORDER BY sort_due ASC, e.id ASC LIMIT $5"#
+    ).bind(tenant_id).bind(conversation_ids).bind(cursor.map(|c| c.0)).bind(cursor.map(|c| c.1)).bind(limit).fetch_all(&mut **tx).await
+}
+
 pub fn row_to_escalation(row: EscalationRow) -> Escalation {
     let required_skills: Vec<RequiredSkillRef> = row
         .required_skill_ids

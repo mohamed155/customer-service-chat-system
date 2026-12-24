@@ -22,7 +22,7 @@ use crate::model::{
     Availability, AvailabilityState, CreateSkillPayload, CustomerRef, EscalatePayload, Escalation,
     EscalationAssignedEvent, EscalationQueuedEvent, EscalationRemovedEvent, EscalationStatus,
     QueueEntry, QueueEntryConversationRef, RenameSkillPayload, RequiredSkillRef,
-    SetAvailabilityPayload, SetMemberSkillsPayload, Skill, ToolRequestUpdated,
+    SetAvailabilityPayload, SetMemberSkillsPayload, Skill, SlaEntry, SlaState, ToolRequestUpdated,
 };
 use crate::presence;
 use crate::queries;
@@ -49,6 +49,12 @@ pub struct Pagination {
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct QueueListResponse {
     pub data: Vec<QueueEntry>,
+    pub pagination: Pagination,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct SlaListResponse {
+    pub data: Vec<SlaEntry>,
     pub pagination: Pagination,
 }
 
@@ -442,6 +448,140 @@ pub async fn list_queue(
         }
     }))
     .into_response()
+}
+
+#[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct SlaQueryParams {
+    #[serde(rename = "conversationIds")]
+    pub conversation_ids: Option<String>,
+    pub limit: Option<u32>,
+    pub cursor: Option<String>,
+}
+
+#[utoipa::path(get, path = "/tenant/escalations/sla", tag = "escalations", operation_id = "list_escalation_sla", summary = "List active escalation SLA deadlines", params(SlaQueryParams), responses((status = 200, description = "SLA entries and pagination.", body = SlaListResponse), (status = 400, description = "Invalid ids or cursor.", body = ErrorEnvelope), (status = 401, description = "Authentication required.", body = ErrorEnvelope), (status = 403, description = "Insufficient permissions.", body = ErrorEnvelope), (status = 500, description = "Internal server error.", body = ErrorEnvelope)), security(("session_cookie" = [])))]
+pub async fn list_sla(
+    State(pool): State<PgPool>,
+    ctx: TenantContext,
+    Query(params): Query<SlaQueryParams>,
+) -> Response {
+    let ids = match params.conversation_ids {
+        Some(raw) => {
+            let parsed: Result<Vec<Uuid>, _> = raw.split(',').map(str::parse).collect();
+            match parsed {
+                Ok(v) if !v.is_empty() && v.len() <= 100 => Some(v),
+                _ => {
+                    return ApiError::new_with_code(
+                        StatusCode::BAD_REQUEST,
+                        "invalid_request",
+                        "Invalid conversationIds",
+                    )
+                    .with_request_id(&ctx.request_id)
+                    .into_response()
+                }
+            }
+        }
+        None => None,
+    };
+    let limit = params.limit.unwrap_or(50).clamp(1, 100) as i64;
+    let cursor = match params.cursor.as_deref() {
+        Some(s) => match queries::decode_queue_cursor(s) {
+            Some(c) => Some(c),
+            None => {
+                return ApiError::new_with_code(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_request",
+                    "Invalid cursor",
+                )
+                .with_request_id(&ctx.request_id)
+                .into_response()
+            }
+        },
+        None => None,
+    };
+    let mut tx = match db::UnitOfWork::begin(&pool, &ctx).await {
+        Ok(tx) => tx,
+        Err(e) => {
+            tracing::error!(%e, "list_sla: begin tx failed");
+            return ApiError::internal_error("Failed to load SLA entries")
+                .with_request_id(&ctx.request_id)
+                .into_response();
+        }
+    };
+    let rows =
+        match queries::list_sla_entries(&mut tx, ctx.tenant_id, ids.as_deref(), limit + 1, cursor)
+            .await
+        {
+            Ok(r) => r,
+            Err(e) => {
+                tracing::error!(%e, "list_sla: query failed");
+                return ApiError::new_with_code(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "internal_error",
+                    "Failed to load SLA entries",
+                )
+                .with_request_id(&ctx.request_id)
+                .into_response();
+            }
+        };
+    let mut rows = rows;
+    let has_more = rows.len() > limit as usize;
+    rows.truncate(limit as usize);
+    let ids: Vec<Uuid> = rows.iter().map(|r| r.conversation_id).collect();
+    let cards =
+        match conversations::directory::conversation_cards(tx.conn(), ctx.tenant_id, &ids).await {
+            Ok(c) => c,
+            Err(e) => {
+                tracing::error!(%e, "list_sla: conversation lookup failed");
+                return ApiError::internal_error("Failed to load SLA entries")
+                    .with_request_id(&ctx.request_id)
+                    .into_response();
+            }
+        };
+    let entries: Vec<SlaEntry> = rows
+        .into_iter()
+        .filter_map(|r| {
+            let card = cards.get(&r.conversation_id)?;
+            let state = if r.is_breached {
+                SlaState::Breached
+            } else if r.paused {
+                SlaState::Paused
+            } else if r.seconds_left.is_some_and(|s| s <= 900) {
+                SlaState::AtRisk
+            } else {
+                SlaState::Ok
+            };
+            Some(SlaEntry {
+                escalation_id: r.id,
+                conversation: QueueEntryConversationRef {
+                    id: r.conversation_id,
+                    channel: card.channel.clone(),
+                    customer: CustomerRef {
+                        id: card.customer_id,
+                        name: card.customer_name.clone(),
+                    },
+                },
+                assigned_membership_id: r.assigned_membership_id,
+                first_response_due_at: r.first_response_due_at,
+                resolution_due_at: r.resolution_due_at,
+                first_response_breached_at: r.first_response_breached_at,
+                resolution_breached_at: r.resolution_breached_at,
+                paused: r.paused,
+                state,
+                seconds_left: r.seconds_left,
+            })
+        })
+        .collect();
+    let next_cursor = entries.last().and_then(|e| {
+        let due = [e.first_response_due_at, e.resolution_due_at]
+            .into_iter()
+            .flatten()
+            .min()?;
+        Some(queries::encode_queue_cursor(&due, &e.escalation_id))
+    });
+    tx.commit().await.ok();
+    Json(json!({"data":entries,"pagination":{"nextCursor":next_cursor,"hasMore":has_more}}))
+        .into_response()
 }
 
 // ---------------------------------------------------------------------------

@@ -108,6 +108,7 @@ const EXPECTED: &[(&str, &str)] = &[
     ("GET", "/tenant/events"),
     ("POST", "/tenant/conversations/{id}/escalate"),
     ("GET", "/tenant/escalations/queue"),
+    ("GET", "/tenant/escalations/sla"),
     ("POST", "/tenant/escalations/{id}/claim"),
     ("GET", "/tenant/routing/capacity"),
     ("PUT", "/tenant/routing/capacity/default"),

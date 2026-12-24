@@ -6089,6 +6089,90 @@
         ],
         "type": "object"
       },
+      "SlaEntry": {
+        "properties": {
+          "assignedMembershipId": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "conversation": {
+            "$ref": "#/components/schemas/QueueEntryConversationRef"
+          },
+          "escalationId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "firstResponseBreachedAt": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "firstResponseDueAt": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "paused": {
+            "type": "boolean"
+          },
+          "resolutionBreachedAt": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "resolutionDueAt": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "secondsLeft": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "state": {
+            "$ref": "#/components/schemas/SlaState"
+          }
+        },
+        "required": [
+          "escalationId",
+          "conversation",
+          "paused",
+          "state"
+        ],
+        "type": "object"
+      },
+      "SlaListResponse": {
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/SlaEntry"
+            },
+            "type": "array"
+          },
+          "pagination": {
+            "$ref": "#/components/schemas/Pagination"
+          }
+        },
+        "required": [
+          "data",
+          "pagination"
+        ],
+        "type": "object"
+      },
       "SlaSettings": {
         "properties": {
           "first_response_target_seconds": {
@@ -6115,6 +6199,15 @@
           "pause_while_waiting_on_customer"
         ],
         "type": "object"
+      },
+      "SlaState": {
+        "enum": [
+          "ok",
+          "at_risk",
+          "breached",
+          "paused"
+        ],
+        "type": "string"
       },
       "StartPlatformAccessRequest": {
         "additionalProperties": false,
@@ -18059,6 +18152,124 @@
           }
         ],
         "summary": "List queued escalations",
+        "tags": [
+          "escalations"
+        ]
+      }
+    },
+    "/tenant/escalations/sla": {
+      "get": {
+        "operationId": "list_escalation_sla",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "conversationIds",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SlaListResponse"
+                }
+              }
+            },
+            "description": "SLA entries and pagination."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                },
+                "x-deprecated": true
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Invalid ids or cursor."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                },
+                "x-deprecated": true
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Authentication required."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                },
+                "x-deprecated": true
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Insufficient permissions."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                },
+                "x-deprecated": true
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Internal server error."
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ],
+        "summary": "List active escalation SLA deadlines",
         "tags": [
           "escalations"
         ]
