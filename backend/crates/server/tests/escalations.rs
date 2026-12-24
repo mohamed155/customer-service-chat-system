@@ -3140,7 +3140,15 @@ async fn sla_sweeper_is_idempotent_across_concurrent_runs_and_restart() {
     let other = seed_tenant(&seed, "other SLA").await;
     let other_admin = seed_admin(&seed, other, "sla-other@example.test").await;
     let customer = seed_customer(&seed, tenant, "customer", None, None).await;
-    let conv = seed_conversation(&seed, tenant, customer, "web_chat", "open", None).await;
+    let conv = seed_conversation(
+        &seed,
+        tenant,
+        customer,
+        "web_chat",
+        "open",
+        Some(viewer.membership_id),
+    )
+    .await;
     let escalation: Uuid = sqlx::query_scalar("INSERT INTO escalations (tenant_id, conversation_id, reason, status, assigned_membership_id, routing_reason, assigned_at, first_response_due_at, resolution_due_at) VALUES ($1,$2,'help','assigned',$3,'manual_claim',now(),now()-interval '1 minute',now()-interval '1 minute') RETURNING id").bind(tenant).bind(conv).bind(agent.membership_id).fetch_one(&seed).await.unwrap();
     let (a, b) = tokio::join!(
         escalations::sla_sweeper::sweep(&pool),
@@ -3182,20 +3190,58 @@ async fn sla_sweeper_is_idempotent_across_concurrent_runs_and_restart() {
     assert_eq!(
         recipients
             .iter()
-            .filter(|id| **id == agent.membership_id)
+            .filter(|id| **id == viewer.membership_id)
             .count(),
         2
     );
-    assert!(!recipients.contains(&viewer.membership_id));
+    assert!(!recipients.contains(&agent.membership_id));
     assert!(!recipients.contains(&other_admin.membership_id));
+    let sla_subject_rows: i64 = sqlx::query_scalar("SELECT count(*) FROM notifications WHERE tenant_id=$1 AND subject_type='conversation' AND subject_id=$2 AND kind='sla.breached'")
+        .bind(tenant).bind(conv).fetch_one(&seed).await.unwrap();
+    assert_eq!(sla_subject_rows, 4);
+    let unrelated_notification: Uuid = sqlx::query_scalar("INSERT INTO notifications (tenant_id,recipient_membership_id,kind,title,subject_type,subject_id,dedupe_key) VALUES ($1,$2,'escalation.new','Other conversation alert','conversation',$3,$4) RETURNING id")
+        .bind(tenant).bind(manager.membership_id).bind(conv).bind(format!("unrelated:{conv}")).fetch_one(&seed).await.unwrap();
+    assert_eq!(
+        send(
+            &state,
+            json_patch(
+                &format!("/api/v1/tenant/conversations/{conv}"),
+                manager.user_id,
+                tenant,
+                serde_json::json!({"status":"resolved"})
+            )
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    process_outbox(&state).await;
+    while notifications::worker::process_notification_outbox_once(&pool, &state.escalations)
+        .await
+        .unwrap()
+    {}
+    let states: Vec<(String, String)> = sqlx::query_as("SELECT kind,state FROM notifications WHERE tenant_id=$1 AND subject_type='conversation' AND subject_id=$2")
+        .bind(tenant).bind(conv).fetch_all(&seed).await.unwrap();
+    assert!(states
+        .iter()
+        .filter(|(kind, _)| kind == "sla.breached")
+        .all(|(_, state)| state == "resolved"));
+    let unrelated_state: String =
+        sqlx::query_scalar("SELECT state FROM notifications WHERE tenant_id=$1 AND id=$2")
+            .bind(tenant)
+            .bind(unrelated_notification)
+            .fetch_one(&seed)
+            .await
+            .unwrap();
+    assert_eq!(unrelated_state, "unread");
     let queued_conv = seed_conversation(&seed, tenant, customer, "web_chat", "open", None).await;
-    let queued: Uuid = sqlx::query_scalar("INSERT INTO escalations (tenant_id, conversation_id, reason, status, resolution_due_at) VALUES ($1,$2,'help','queued',now()-interval '1 minute') RETURNING id").bind(tenant).bind(queued_conv).fetch_one(&seed).await.unwrap();
+    let _queued: Uuid = sqlx::query_scalar("INSERT INTO escalations (tenant_id, conversation_id, reason, status, resolution_due_at) VALUES ($1,$2,'help','queued',now()-interval '1 minute') RETURNING id").bind(tenant).bind(queued_conv).fetch_one(&seed).await.unwrap();
     escalations::sla_sweeper::sweep(&pool).await.unwrap();
     while notifications::worker::process_notification_outbox_once(&pool, &state.escalations)
         .await
         .unwrap()
     {}
-    let queued_recipients: Vec<Uuid> = sqlx::query_scalar("SELECT recipient_membership_id FROM notifications WHERE tenant_id=$1 AND subject_id=$2 AND kind='sla.breached'").bind(tenant).bind(queued).fetch_all(&seed).await.unwrap();
+    let queued_recipients: Vec<Uuid> = sqlx::query_scalar("SELECT recipient_membership_id FROM notifications WHERE tenant_id=$1 AND subject_type='conversation' AND subject_id=$2 AND kind='sla.breached'").bind(tenant).bind(queued_conv).fetch_all(&seed).await.unwrap();
     assert_eq!(queued_recipients, vec![manager.membership_id]);
 }
 
@@ -3334,6 +3380,132 @@ async fn sla_pause_extends_deadlines_and_suppresses_sweeps() {
     assert_eq!(unchanged, (None, before));
     sqlx::query("UPDATE escalations SET first_response_due_at=now()-interval '1 second' WHERE tenant_id=$1 AND conversation_id=$2").bind(tenant).bind(conv).execute(&seed).await.unwrap();
     assert_eq!(escalations::sla_sweeper::sweep(&pool).await.unwrap(), 1);
+}
+
+#[tokio::test]
+#[serial_test::serial(escalations_db)]
+async fn sla_concurrent_status_changes_are_processed_in_commit_order() {
+    let Some(pool) = get_pool().await else { return };
+    setup(&pool).await;
+    let seed = db::testing::seed_pool();
+    let tenant = seed_tenant(&seed, "sla commit order").await;
+    let customer = seed_customer(&seed, tenant, "customer", None, None).await;
+    let conversation = seed_conversation(&seed, tenant, customer, "web_chat", "open", None).await;
+    let escalation: Uuid = sqlx::query_scalar("INSERT INTO escalations (tenant_id,conversation_id,reason,status,first_response_due_at,sla_pause_enabled,sla_paused_at) VALUES ($1,$2,'ordered','queued',now()+interval '1 hour',true,NULL) RETURNING id").bind(tenant).bind(conversation).fetch_one(&seed).await.unwrap();
+    let mut tx_a = db::UnitOfWork::begin_for_tenant(&pool, tenant)
+        .await
+        .unwrap();
+    let mut tx_b = db::UnitOfWork::begin_for_tenant(&pool, tenant)
+        .await
+        .unwrap();
+    assert!(
+        conversations::directory::lock_for_update(tx_b.conn(), tenant, conversation)
+            .await
+            .unwrap()
+    );
+    sqlx::query("UPDATE conversations SET status='pending' WHERE tenant_id=$1 AND id=$2")
+        .bind(tenant)
+        .bind(conversation)
+        .execute(tx_b.conn())
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO outbox_events (id,aggregate_type,aggregate_id,tenant_id,event_type,payload,created_at) VALUES ($1,'conversation',$2,$3,'conversation.status_changed',$4,clock_timestamp())").bind(Uuid::new_v4()).bind(conversation.to_string()).bind(tenant.to_string()).bind(serde_json::json!({"conversationId":conversation,"oldStatus":"open","newStatus":"pending"})).execute(tx_b.conn()).await.unwrap();
+    tx_b.commit().await.unwrap();
+    assert!(
+        conversations::directory::lock_for_update(tx_a.conn(), tenant, conversation)
+            .await
+            .unwrap()
+    );
+    sqlx::query("UPDATE conversations SET status='open' WHERE tenant_id=$1 AND id=$2")
+        .bind(tenant)
+        .bind(conversation)
+        .execute(tx_a.conn())
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO outbox_events (id,aggregate_type,aggregate_id,tenant_id,event_type,payload,created_at) VALUES ($1,'conversation',$2,$3,'conversation.status_changed',$4,clock_timestamp())").bind(Uuid::new_v4()).bind(conversation.to_string()).bind(tenant.to_string()).bind(serde_json::json!({"conversationId":conversation,"oldStatus":"pending","newStatus":"open"})).execute(tx_a.conn()).await.unwrap();
+    tx_a.commit().await.unwrap();
+    let state = app_state(pool.clone());
+    process_outbox(&state).await;
+    let paused: Option<chrono::DateTime<chrono::Utc>> =
+        sqlx::query_scalar("SELECT sla_paused_at FROM escalations WHERE tenant_id=$1 AND id=$2")
+            .bind(tenant)
+            .bind(escalation)
+            .fetch_one(&seed)
+            .await
+            .unwrap();
+    assert!(
+        paused.is_none(),
+        "the later reopen must resume the SLA clock"
+    );
+}
+
+#[tokio::test]
+#[serial_test::serial(escalations_db)]
+async fn dead_lettered_earlier_event_blocks_neither_sweep_nor_later_events() {
+    let Some(pool) = get_pool().await else { return };
+    setup(&pool).await;
+    let seed = db::testing::seed_pool();
+    let tenant = seed_tenant(&seed, "dead letter order").await;
+    let customer = seed_customer(&seed, tenant, "customer", None, None).await;
+    let conversation = seed_conversation(&seed, tenant, customer, "web_chat", "open", None).await;
+    let escalation: Uuid = sqlx::query_scalar("INSERT INTO escalations (tenant_id,conversation_id,reason,status,resolution_due_at) VALUES ($1,$2,'ordered','queued',now()-interval '1 minute') RETURNING id").bind(tenant).bind(conversation).fetch_one(&seed).await.unwrap();
+    sqlx::query("INSERT INTO outbox_events (id,aggregate_type,aggregate_id,tenant_id,event_type,payload,created_at,dead_lettered_at) VALUES ($1,'conversation',$2,$3,'conversation.status_changed',$4,now()-interval '2 minutes',now())").bind(Uuid::new_v4()).bind(conversation.to_string()).bind(tenant.to_string()).bind(serde_json::json!({"conversationId":conversation,"oldStatus":"open","newStatus":"pending"})).execute(&seed).await.unwrap();
+    assert_eq!(escalations::sla_sweeper::sweep(&pool).await.unwrap(), 1);
+    let later = Uuid::new_v4();
+    sqlx::query("INSERT INTO outbox_events (id,aggregate_type,aggregate_id,tenant_id,event_type,payload,created_at) VALUES ($1,'conversation',$2,$3,'conversation.human_reply',$4,clock_timestamp())").bind(later).bind(conversation.to_string()).bind(tenant.to_string()).bind(serde_json::json!({"conversationId":conversation,"sentAt":chrono::Utc::now().to_rfc3339()})).execute(&seed).await.unwrap();
+    let state = app_state(pool.clone());
+    assert!(
+        escalations::events::process_escalation_outbox_once(&pool, &state.escalations)
+            .await
+            .unwrap()
+    );
+    let later_exists: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM outbox_events WHERE id=$1)")
+            .bind(later)
+            .fetch_one(&seed)
+            .await
+            .unwrap();
+    let breached: bool = sqlx::query_scalar(
+        "SELECT resolution_breached_at IS NOT NULL FROM escalations WHERE tenant_id=$1 AND id=$2",
+    )
+    .bind(tenant)
+    .bind(escalation)
+    .fetch_one(&seed)
+    .await
+    .unwrap();
+    assert!(!later_exists);
+    assert!(breached);
+}
+
+#[tokio::test]
+#[serial_test::serial(escalations_db)]
+async fn escalation_consumer_dead_letters_the_twentieth_handler_failure() {
+    let Some(pool) = get_pool().await else { return };
+    setup(&pool).await;
+    let seed = db::testing::seed_pool();
+    let tenant = seed_tenant(&seed, "dead letter retry").await;
+    let customer = seed_customer(&seed, tenant, "customer", None, None).await;
+    let conversation = seed_conversation(&seed, tenant, customer, "web_chat", "open", None).await;
+    sqlx::query("INSERT INTO escalations (tenant_id,conversation_id,reason,status) VALUES ($1,$2,'retry','queued')").bind(tenant).bind(conversation).execute(&seed).await.unwrap();
+    let event_id = Uuid::new_v4();
+    sqlx::query("INSERT INTO outbox_events (id,aggregate_type,aggregate_id,tenant_id,event_type,payload,created_at,attempts) VALUES ($1,'conversation',$2,$3,'conversation.assignment_changed',$4,clock_timestamp(),19)")
+        .bind(event_id).bind(conversation.to_string()).bind(tenant.to_string()).bind(serde_json::json!({"conversationId":conversation,"newMembershipId":Uuid::new_v4()})).execute(&seed).await.unwrap();
+    let state = app_state(pool.clone());
+    assert!(
+        escalations::events::process_escalation_outbox_once(&pool, &state.escalations)
+            .await
+            .is_err()
+    );
+    let row: (Option<chrono::DateTime<chrono::Utc>>, i32, Option<Uuid>) = sqlx::query_as(
+        "SELECT dead_lettered_at,attempts,claim_token FROM outbox_events WHERE id=$1",
+    )
+    .bind(event_id)
+    .fetch_one(&seed)
+    .await
+    .unwrap();
+    assert!(row.0.is_some());
+    assert_eq!(row.1, 20);
+    assert!(row.2.is_none());
 }
 
 #[tokio::test]

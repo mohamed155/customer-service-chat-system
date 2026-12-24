@@ -53,6 +53,12 @@ pub async fn route_new_escalation_in_tx(
         .await
         .map_err(|e| RouteError::Internal(e.to_string()))?;
 
+    if !conversations::directory::lock_for_update(tx, tenant_id, conversation_id)
+        .await
+        .map_err(|e| RouteError::Internal(e.to_string()))?
+    {
+        return Err(RouteError::Internal("Conversation not found".into()));
+    }
     let pending =
         conversations::directory::status_and_assignee(&mut **tx, tenant_id, conversation_id)
             .await

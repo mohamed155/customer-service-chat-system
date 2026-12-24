@@ -396,6 +396,11 @@ pub async fn add_message<U: ConversationUnit>(
     logged_by_membership_id: Option<Uuid>,
     actor: ConversationActor,
 ) -> Outcome<AddMessageResponse> {
+    // Serialize reply events with status changes before assigning their outbox timestamp.
+    // The lock stays held through the caller's transaction commit.
+    let _ = unit
+        .lock_status_and_assignee(tenant_id, conversation_id)
+        .await?;
     let inserted = unit
         .insert_message(
             tenant_id,

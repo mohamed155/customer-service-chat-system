@@ -414,14 +414,14 @@ pub async fn process_escalation_outbox_once(
     // outbox_events.id is UUID and tenant_id is TEXT (0002_outbox.sql).
     // Across tenants, so it goes through the audited, escalation-specific claim function. It
     // keeps conversation events ordered and reclaims leases abandoned by crashed workers.
-    let maybe_row: Option<(Uuid, Option<String>, String, serde_json::Value)> = sqlx::query_as(
-        "SELECT id, tenant_id, event_type, payload FROM xtenant.escalation_outbox_claim($1)",
+    let maybe_row: Option<(Uuid, Option<String>, String, serde_json::Value, i32)> = sqlx::query_as(
+        "SELECT id, tenant_id, event_type, payload, attempts FROM xtenant.escalation_outbox_claim($1)",
     )
     .bind(claim_token)
     .fetch_optional(pool)
     .await?;
 
-    let (event_id, tenant_text, event_type, payload) = match maybe_row {
+    let (event_id, tenant_text, event_type, payload, attempts) = match maybe_row {
         Some(row) => row,
         None => return Ok(false),
     };
@@ -448,6 +448,7 @@ pub async fn process_escalation_outbox_once(
         event_id,
         claim_token,
         db::UnitOfWork::begin_for_tenant(pool, tenant_id),
+        attempts,
     )
     .await?;
 
@@ -456,7 +457,7 @@ pub async fn process_escalation_outbox_once(
         let occurred_at: chrono::DateTime<chrono::Utc> = sqlx::query_scalar("SELECT created_at FROM outbox_events WHERE id = $1 AND tenant_id = $2")
             .bind(event_id).bind(tenant_id.to_string()).fetch_one(tx.conn()).await?;
         if event_type == "conversation.status_changed" || event_type == "conversation.human_reply" {
-            let earlier: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM outbox_events WHERE tenant_id = $1 AND payload->>'conversationId' = $2 AND event_type IN ('conversation.status_changed', 'conversation.human_reply') AND (created_at, id) < ($3, $4))")
+            let earlier: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM outbox_events WHERE tenant_id = $1 AND payload->>'conversationId' = $2 AND event_type IN ('conversation.status_changed', 'conversation.human_reply') AND processed_at IS NULL AND dead_lettered_at IS NULL AND (created_at, id) < ($3, $4))")
                 .bind(tenant_id.to_string()).bind(conversation_id.to_string()).bind(occurred_at).bind(event_id).fetch_one(tx.conn()).await?;
             if earlier {
                 defer = true;
@@ -559,7 +560,7 @@ pub async fn process_escalation_outbox_once(
         }
         Ok(()) => {
             if let Err(error) = tx.commit().await {
-                reschedule_escalation_event(pool, event_id, claim_token, &error.to_string())
+                fail_escalation_event(pool, event_id, claim_token, attempts, &error.to_string())
                     .await?;
                 return Err(error);
             }
@@ -568,7 +569,7 @@ pub async fn process_escalation_outbox_once(
         }
         Err(e) => {
             let rollback = tx.rollback().await;
-            reschedule_escalation_event(pool, event_id, claim_token, &e.to_string()).await?;
+            fail_escalation_event(pool, event_id, claim_token, attempts, &e.to_string()).await?;
             if let Err(rollback_error) = rollback {
                 error!(%rollback_error, %event_id, "escalation outbox rollback failed after event error");
             }
@@ -586,13 +587,36 @@ async fn begin_for_tenant_with_recovery<T>(
     event_id: Uuid,
     claim_token: Uuid,
     begin: impl Future<Output = sqlx::Result<T>>,
+    attempts: i32,
 ) -> sqlx::Result<T> {
     match begin.await {
         Ok(value) => Ok(value),
         Err(error) => {
-            reschedule_escalation_event(pool, event_id, claim_token, &error.to_string()).await?;
+            fail_escalation_event(pool, event_id, claim_token, attempts, &error.to_string())
+                .await?;
             Err(error)
         }
+    }
+}
+
+async fn fail_escalation_event(
+    pool: &sqlx::PgPool,
+    event_id: Uuid,
+    claim_token: Uuid,
+    attempts: i32,
+    error: &str,
+) -> sqlx::Result<()> {
+    if attempts >= 20 {
+        sqlx::query("SELECT xtenant.escalation_outbox_dead_letter($1, $2, $3)")
+            .bind(event_id)
+            .bind(claim_token)
+            .bind(error)
+            .execute(pool)
+            .await?;
+        tracing::error!(%event_id, "escalation outbox event dead-lettered");
+        Ok(())
+    } else {
+        reschedule_escalation_event(pool, event_id, claim_token, error).await
     }
 }
 
@@ -653,6 +677,12 @@ async fn close_active_escalation_in_tx(
     if let Some(eid) = escalation_id {
         conversations::queries::set_escalated_in_tx(tx, tenant_id, conversation_id, None).await?;
         audit::record_escalation_closed(tx, None, tenant_id, eid, cause).await?;
+        sqlx::query("INSERT INTO outbox_events (id, aggregate_type, aggregate_id, tenant_id, event_type, payload, created_at) VALUES ($1, 'notification', $2, $3, 'notification.resolved', $4, clock_timestamp())")
+            .bind(kernel::ids::new_id())
+            .bind(conversation_id)
+            .bind(tenant_id.to_string())
+            .bind(serde_json::json!({"tenantId":tenant_id,"subjectType":"conversation","subjectId":conversation_id,"resolvedByMembershipId":null,"kind":"sla.breached"}))
+            .execute(&mut **tx).await?;
         let notification =
             presence::Event::EscalationRemoved(crate::model::EscalationRemovedEvent {
                 v: 1,
@@ -808,11 +838,14 @@ mod tests {
             .await
             .expect("insert claimed outbox event");
 
-        let result: sqlx::Result<()> =
-            begin_for_tenant_with_recovery(&pool, event_id, claim_token, async {
-                Err(sqlx::Error::Protocol("simulated begin failure".into()))
-            })
-            .await;
+        let result: sqlx::Result<()> = begin_for_tenant_with_recovery(
+            &pool,
+            event_id,
+            claim_token,
+            async { Err(sqlx::Error::Protocol("simulated begin failure".into())) },
+            1,
+        )
+        .await;
         assert!(result.is_err());
         let state: (
             Option<chrono::DateTime<chrono::Utc>>,

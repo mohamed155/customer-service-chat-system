@@ -81,6 +81,7 @@ pub async fn resolve_subject(
     subject_type: &SubjectType,
     subject_id: Uuid,
     resolved_by: Option<Uuid>,
+    kind: Option<&str>,
 ) -> Result<Vec<Uuid>, sqlx::Error> {
     let mut uow = db::UnitOfWork::begin_for_tenant(pool, tenant_id).await?;
     let result: Result<Vec<Uuid>, sqlx::Error> = async {
@@ -89,12 +90,14 @@ pub async fn resolve_subject(
          WHERE tenant_id = $1 AND subject_type = $2 AND subject_id = $3 \
            AND state = 'unread' \
            AND recipient_membership_id IS DISTINCT FROM $4 \
+           AND ($5::text IS NULL OR kind = $5) \
          RETURNING recipient_membership_id",
         )
         .bind(tenant_id)
         .bind(subject_type.as_str())
         .bind(subject_id)
         .bind(resolved_by)
+        .bind(kind)
         .fetch_all(uow.conn())
         .await?;
 

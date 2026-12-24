@@ -76,7 +76,7 @@ GRANT EXECUTE ON FUNCTION xtenant.sla_due_tenants() TO app_runtime;
 -- temporarily failing event block work for unrelated conversations or tenants. Claims older
 -- than five minutes are leases and may be recovered after a worker crash.
 CREATE FUNCTION xtenant.escalation_outbox_claim(p_claim_token uuid)
-RETURNS TABLE (id uuid, tenant_id text, event_type text, payload jsonb)
+RETURNS TABLE (id uuid, tenant_id text, event_type text, payload jsonb, attempts integer)
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = pg_catalog, public, pg_temp
@@ -86,7 +86,7 @@ DECLARE
     r record;
 BEGIN
     UPDATE outbox_events event
-       SET claimed_at = now(), claim_token = p_claim_token
+       SET claimed_at = now(), claim_token = p_claim_token, attempts = event.attempts + 1
      WHERE event.id = (
         SELECT candidate.id
           FROM outbox_events candidate
@@ -118,13 +118,13 @@ BEGIN
          FOR UPDATE SKIP LOCKED
          LIMIT 1
      )
-    RETURNING event.id, event.tenant_id, event.event_type, event.payload INTO r;
+    RETURNING event.id, event.tenant_id, event.event_type, event.payload, event.attempts INTO r;
     IF NOT FOUND THEN
         RETURN;
     END IF;
     PERFORM xtenant._audit('escalation_outbox_claim', NULL, NULL,
                            'conversation_events', '{}'::jsonb, interval '1 minute');
-    RETURN QUERY SELECT r.id, r.tenant_id, r.event_type, r.payload;
+    RETURN QUERY SELECT r.id, r.tenant_id, r.event_type, r.payload, r.attempts;
 END
 $$;
 REVOKE ALL ON FUNCTION xtenant.escalation_outbox_claim(uuid) FROM PUBLIC;
@@ -151,4 +151,27 @@ END
 $$;
 REVOKE ALL ON FUNCTION xtenant.escalation_outbox_ack(uuid, uuid) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION xtenant.escalation_outbox_ack(uuid, uuid) TO app_runtime;
+
+CREATE FUNCTION xtenant.escalation_outbox_dead_letter(p_id uuid, p_claim_token uuid, p_error text)
+RETURNS boolean
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE
+    v_type text;
+BEGIN
+    UPDATE outbox_events
+       SET dead_lettered_at = now(), last_error = left(p_error, 2000), claimed_at = NULL, claim_token = NULL
+     WHERE id = p_id AND claim_token = p_claim_token
+     RETURNING event_type INTO v_type;
+    IF NOT FOUND THEN
+        RETURN false;
+    END IF;
+    PERFORM xtenant._audit('escalation_outbox_dead_letter', NULL, NULL, v_type, '{}'::jsonb, interval '1 minute');
+    RETURN true;
+END
+$$;
+REVOKE ALL ON FUNCTION xtenant.escalation_outbox_dead_letter(uuid, uuid, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION xtenant.escalation_outbox_dead_letter(uuid, uuid, text) TO app_runtime;
 RESET ROLE;
