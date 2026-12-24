@@ -85,6 +85,7 @@
   },
   "pnpm": {
     "overrides": {
+      "parse5": "8.1.1",
       "@tiptap/core": "3.30.5",
       "@tiptap/extension-blockquote": "3.30.5",
       "@tiptap/extension-bold": "3.30.5",
