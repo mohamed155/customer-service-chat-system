@@ -12,92 +12,177 @@
     [feedbackCount]="store.feedbackCount()"
   />
 
-  @if (store.loading() && !store.items().length) {
+  <button
+    type="button"
+    class="urgent-toggle"
+    [class.active]="store.urgentMode()"
+    [attr.aria-pressed]="store.urgentMode()"
+    (click)="store.setUrgentMode(!store.urgentMode())"
+  >
+    {{ 'conversations.sla.urgentFirst' | transloco }}
+  </button>
+
+  @if (store.loading() && !store.items().length && !store.urgentMode()) {
     <app-loading-state />
-  } @else if (store.error(); as err) {
-    <app-empty-state
-      icon="@tui.alert-circle"
-      [title]="'conversations.page.errorTitle' | transloco"
-      [description]="errorKey(err) | transloco"
-    >
-      <button type="button" (click)="store.loadInbox()">
-        {{ 'conversations.page.retry' | transloco }}
-      </button>
-      @if (err.requestId; as id) {
-        <app-error-reference [requestId]="id" />
-      }
-    </app-empty-state>
-  } @else if (store.items().length) {
-    <div class="filter-bar">
-      <select
-        class="filter-select"
-        [attr.aria-label]="'conversations.filters.channelLabel' | transloco"
-        [value]="store.filters().channel ?? ''"
-        (change)="onChannelChange($event)"
+  } @else if (store.error() && !store.urgentMode()) {
+    @if (store.error(); as err) {
+      <app-empty-state
+        icon="@tui.alert-circle"
+        [title]="'conversations.page.errorTitle' | transloco"
+        [description]="errorKey(err) | transloco"
       >
-        <option value="">{{ 'conversations.filters.allChannels' | transloco }}</option>
-        <option value="email">{{ 'conversations.channels.email' | transloco }}</option>
-        <option value="web_chat">{{ 'conversations.channels.webChat' | transloco }}</option>
-        <option value="whatsapp">{{ 'conversations.channels.whatsapp' | transloco }}</option>
-        <option value="telegram">{{ 'conversations.channels.telegram' | transloco }}</option>
-        <option value="phone">{{ 'conversations.channels.phone' | transloco }}</option>
-      </select>
-      <select
-        class="filter-select"
-        [attr.aria-label]="'conversations.filters.assigneeLabel' | transloco"
-        [value]="store.filters().assignee ?? ''"
-        (change)="onAssigneeChange($event)"
-      >
-        <option value="">{{ 'conversations.filters.allAssignees' | transloco }}</option>
-        <option value="me">{{ 'conversations.filters.me' | transloco }}</option>
-        <option value="unassigned">{{ 'common.unassigned' | transloco }}</option>
-        @for (member of members(); track member.id) {
-          <option [value]="member.id">{{ member.displayName }}</option>
+        <button type="button" (click)="store.loadInbox()">
+          {{ 'conversations.page.retry' | transloco }}
+        </button>
+        @if (err.requestId; as id) {
+          <app-error-reference [requestId]="id" />
         }
-      </select>
-      <button
-        type="button"
-        class="filter-chip"
-        [class.active]="store.filters().escalated === 'true'"
-        (click)="onEscalatedToggle()"
-      >
-        {{ 'conversations.filters.escalated' | transloco }}
-      </button>
-    </div>
-
-    <section class="inbox-shell">
-      <app-inbox-list
-        [conversations]="store.items()"
-        [selectedId]="store.selectedId()"
-        [statusFilter]="store.statusFilter()"
-        (selected)="onSelectConversation($event)"
-        (filterChanged)="store.setFilter({ status: $event })"
-      />
-    </section>
-
-    @if (store.hasMore()) {
-      <div class="pagination">
-        <button type="button" class="load-more" (click)="store.nextPage()">
-          {{ 'conversations.page.loadMore' | transloco }}
+      </app-empty-state>
+    }
+  } @else {
+    @if (!store.urgentMode()) {
+      <div class="filter-bar">
+        <select
+          class="filter-select"
+          [attr.aria-label]="'conversations.filters.channelLabel' | transloco"
+          [value]="store.filters().channel ?? ''"
+          (change)="onChannelChange($event)"
+        >
+          <option value="">{{ 'conversations.filters.allChannels' | transloco }}</option>
+          <option value="email">{{ 'conversations.channels.email' | transloco }}</option>
+          <option value="web_chat">{{ 'conversations.channels.webChat' | transloco }}</option>
+          <option value="whatsapp">{{ 'conversations.channels.whatsapp' | transloco }}</option>
+          <option value="telegram">{{ 'conversations.channels.telegram' | transloco }}</option>
+          <option value="phone">{{ 'conversations.channels.phone' | transloco }}</option>
+        </select>
+        <select
+          class="filter-select"
+          [attr.aria-label]="'conversations.filters.assigneeLabel' | transloco"
+          [value]="store.filters().assignee ?? ''"
+          (change)="onAssigneeChange($event)"
+        >
+          <option value="">{{ 'conversations.filters.allAssignees' | transloco }}</option>
+          <option value="me">{{ 'conversations.filters.me' | transloco }}</option>
+          <option value="unassigned">{{ 'common.unassigned' | transloco }}</option>
+          @for (member of members(); track member.id) {
+            <option [value]="member.id">{{ member.displayName }}</option>
+          }
+        </select>
+        <button
+          type="button"
+          class="filter-chip"
+          [class.active]="store.filters().escalated === 'true'"
+          (click)="onEscalatedToggle()"
+        >
+          {{ 'conversations.filters.escalated' | transloco }}
         </button>
       </div>
     }
-  } @else if (store.statusFilter() !== 'all') {
-    <app-empty-state
-      icon="@tui.message-circle"
-      [title]="'conversations.page.noMatchTitle' | transloco"
-      [description]="'conversations.page.noMatchDescription' | transloco"
-    >
-      <button type="button" (click)="store.resetFilters()">
-        {{ 'conversations.page.showAll' | transloco }}
-      </button>
-    </app-empty-state>
-  } @else {
-    <app-empty-state
-      icon="@tui.message-circle"
-      [title]="'conversations.page.emptyTitle' | transloco"
-      [description]="'conversations.page.emptyDescription' | transloco"
-    />
+
+    @if (store.urgentMode()) {
+      @if (store.urgentLoading() && !store.urgentItems().length) {
+        <app-loading-state />
+      } @else if (store.urgentError() && !store.urgentItems().length) {
+        @if (store.urgentError(); as err) {
+          <app-empty-state
+            icon="@tui.alert-circle"
+            [title]="'conversations.sla.errorTitle' | transloco"
+            [description]="errorKey(err) | transloco"
+          >
+            <button type="button" (click)="store.setUrgentMode(true)">
+              {{ 'conversations.page.retry' | transloco }}
+            </button>
+            @if (err.requestId; as id) {
+              <app-error-reference [requestId]="id" />
+            }
+          </app-empty-state>
+        }
+      } @else if (store.urgentItems().length) {
+        @if (store.urgentError(); as err) {
+          <div class="urgent-load-error" role="alert">
+            <span>{{ errorKey(err) | transloco }}</span>
+            <button type="button" (click)="store.loadUrgentMore()">
+              {{ 'conversations.page.retry' | transloco }}
+            </button>
+            @if (err.requestId; as id) {
+              <app-error-reference [requestId]="id" />
+            }
+          </div>
+        }
+        <section
+          class="inbox-shell urgent-list"
+          [attr.aria-label]="'conversations.sla.urgentFirst' | transloco"
+        >
+          @for (entry of store.urgentItems(); track entry.escalationId) {
+            <button
+              type="button"
+              class="urgent-row"
+              (click)="onSelectConversation(entry.conversation.id)"
+            >
+              <span class="urgent-copy">
+                <strong>{{ entry.conversation.customer.name }}</strong>
+                <span class="urgent-meta">
+                  <app-channel-badge [channel]="channelBadge(entry.conversation.channel)" />
+                  <app-sla-badge [entry]="entry" />
+                </span>
+              </span>
+            </button>
+          }
+        </section>
+        @if (store.urgentHasMore()) {
+          <div class="pagination">
+            <button
+              type="button"
+              class="load-more"
+              [disabled]="store.urgentLoading()"
+              (click)="store.loadUrgentMore()"
+            >
+              {{ 'conversations.page.loadMore' | transloco }}
+            </button>
+          </div>
+        }
+      } @else {
+        <app-empty-state
+          icon="@tui.message-circle"
+          [title]="'conversations.sla.emptyTitle' | transloco"
+          [description]="'conversations.sla.emptyDescription' | transloco"
+        />
+      }
+    } @else {
+      <section class="inbox-shell">
+        <app-inbox-list
+          [conversations]="store.items()"
+          [selectedId]="store.selectedId()"
+          [statusFilter]="store.statusFilter()"
+          [slaByConversation]="store.slaByConversation()"
+          (selected)="onSelectConversation($event)"
+          (filterChanged)="store.setFilter({ status: $event })"
+        />
+      </section>
+      @if (store.items().length && store.hasMore()) {
+        <div class="pagination">
+          <button type="button" class="load-more" (click)="store.nextPage()">
+            {{ 'conversations.page.loadMore' | transloco }}
+          </button>
+        </div>
+      } @else if (!store.items().length && store.statusFilter() !== 'all') {
+        <app-empty-state
+          icon="@tui.message-circle"
+          [title]="'conversations.page.noMatchTitle' | transloco"
+          [description]="'conversations.page.noMatchDescription' | transloco"
+        >
+          <button type="button" (click)="store.resetFilters()">
+            {{ 'conversations.page.showAll' | transloco }}
+          </button>
+        </app-empty-state>
+      } @else if (!store.items().length) {
+        <app-empty-state
+          icon="@tui.message-circle"
+          [title]="'conversations.page.emptyTitle' | transloco"
+          [description]="'conversations.page.emptyDescription' | transloco"
+        />
+      }
+    }
   }
 
   @defer (when showNewDialog(); prefetch on idle) {

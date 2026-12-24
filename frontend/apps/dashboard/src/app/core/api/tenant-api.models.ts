@@ -11,6 +11,8 @@ export type PlatformRole = 'super_admin' | 'developer' | 'sales' | 'support' | '
 
 export type TenantPlan = 'trial' | 'starter' | 'professional' | 'enterprise';
 
+export type SlaEntry = Schemas['SlaEntry'];
+
 export interface TenantSummary {
   readonly id: string;
   readonly name: string;

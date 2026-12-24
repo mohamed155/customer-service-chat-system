@@ -6,11 +6,12 @@ import {
 } from '../../../shared/components/channel-badge/channel-badge.component';
 import { SatisfactionBadgeComponent } from '../../../shared/components/satisfaction-badge/satisfaction-badge.component';
 import { StatusBadgeComponent } from '../../../shared/components/status-badge/status-badge.component';
-import { Conversation, ConversationListQuery } from '../../../core/api/tenant-api.models';
+import { Conversation, ConversationListQuery, SlaEntry } from '../../../core/api/tenant-api.models';
 import { marker } from '../../../core/i18n/marker';
 import { ownValue } from '../../../core/i18n/own-value';
 import { RelativeTimePipe } from '../../../core/i18n/relative-time.pipe';
 import { TranslocoPipe, provideTranslocoScope } from '@jsverse/transloco';
+import { SlaBadgeComponent } from './sla-badge.component';
 
 const FILTER_LABEL_KEYS: Readonly<Record<string, string>> = {
   all: marker('status.all'),
@@ -30,6 +31,7 @@ const FILTER_LABEL_KEYS: Readonly<Record<string, string>> = {
     StatusBadgeComponent,
     TranslocoPipe,
     RelativeTimePipe,
+    SlaBadgeComponent,
   ],
   templateUrl: './inbox-list.component.html',
   styles: [
@@ -62,6 +64,11 @@ const FILTER_LABEL_KEYS: Readonly<Record<string, string>> = {
       .filters button.active {
         background: var(--app-accent-soft);
         border-color: var(--app-accent);
+        color: var(--app-accent-strong);
+      }
+      .filters .urgent-toggle {
+        margin-inline-start: auto;
+        background: var(--app-accent-soft);
         color: var(--app-accent-strong);
       }
       .list {
@@ -162,8 +169,11 @@ export class InboxListComponent {
   readonly conversations = input.required<readonly Conversation[]>();
   readonly selectedId = input<string | null>(null);
   readonly statusFilter = input.required<ConversationListQuery['status']>();
+  readonly slaByConversation = input<Readonly<Record<string, SlaEntry>>>({});
+  readonly urgentMode = input(false);
   readonly selected = output<string>();
   readonly filterChanged = output<ConversationListQuery['status']>();
+  readonly urgentModeChanged = output<boolean>();
   protected readonly filters: readonly ConversationListQuery['status'][] = [
     'all',
     'open',
@@ -173,7 +183,7 @@ export class InboxListComponent {
   ];
 
   protected channelBadge(channel: string): ChannelBadgeChannel {
-    return channel as ChannelBadgeChannel;
+    return channelBadgeChannel(channel);
   }
 
   protected customerInitials(conversation: Conversation): string {
@@ -196,4 +206,22 @@ export class InboxListComponent {
     if (status === 'open') return 'amber';
     return 'neutral';
   }
+}
+
+export function channelBadgeChannel(channel: string): ChannelBadgeChannel {
+  if (isChannelBadgeChannel(channel)) return channel;
+  return 'web';
+}
+
+function isChannelBadgeChannel(channel: string): channel is ChannelBadgeChannel {
+  return [
+    'web',
+    'web_chat',
+    'whatsapp',
+    'telegram',
+    'mobile-sdk',
+    'email',
+    'phone',
+    'widget',
+  ].includes(channel);
 }
