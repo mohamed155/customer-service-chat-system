@@ -1172,6 +1172,21 @@ async fn sla_breach_analytics_counts_enabled_targets_by_creation_day_and_tenant(
         StatusCode::UNPROCESSABLE_ENTITY
     );
 
+    let maximum_date = chrono::NaiveDate::MAX.format("%Y-%m-%d");
+    let overflowing_end_date = send(
+        pool.clone(),
+        authenticated_request(
+            &format!("/api/v1/tenant/analytics/sla-breaches?to={maximum_date}"),
+            user,
+            tenant_a,
+        ),
+    )
+    .await;
+    assert_eq!(
+        overflowing_end_date.status(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+
     let denied_user = seed_member(&pool, tenant_a, "sla-analytics-agent@test.test", "agent").await;
     let denied = send(
         pool,

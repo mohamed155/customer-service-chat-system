@@ -250,6 +250,21 @@ describe('AnalyticsComponent', () => {
     });
   });
 
+  it('renders the SLA card when the summary request fails', async () => {
+    getSummary.mockReturnValue(throwError(() => new Error('summary failed')));
+    await TestBed.compileComponents();
+    const fixture = TestBed.createComponent(AnalyticsComponent);
+    fixture.componentRef.injector.get(AnalyticsStore).load();
+    fixture.detectChanges();
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      const text = (fixture.nativeElement as HTMLElement).textContent ?? '';
+      expect(text).toContain('SLA breach rate');
+      expect(text).toContain('Total');
+      expect(text).toContain('Something went wrong. Please try again.');
+    });
+  });
+
   it('renders four trend-chart elements when timeseries loaded', async () => {
     getSummary.mockReturnValue(of({ data: MOCK_SUMMARY }));
     getTimeseries.mockReturnValue(of({ data: MOCK_TIMESERIES }));

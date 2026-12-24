@@ -145,6 +145,20 @@ describe('AnalyticsStore', () => {
     });
   });
 
+  it('clears stale SLA analytics when a retry fails', async () => {
+    const store = TestBed.inject(AnalyticsStore);
+    store.retrySlaBreachAnalytics();
+    await vi.waitFor(() => expect(store.slaBreachAnalytics()).toEqual(MOCK_SLA));
+
+    getSlaBreachAnalytics.mockReturnValue(throwError(() => new Error('boom')));
+    store.retrySlaBreachAnalytics();
+    await vi.waitFor(() => {
+      expect(store.slaBreachError()).toMatchObject({ code: 'unknown_error' });
+      expect(store.slaBreachAnalytics()).toBeNull();
+      expect(store.slaBreachLoading()).toBe(false);
+    });
+  });
+
   it("setPreset('7') produces 7-day window and calls getSummary", async () => {
     getSummary.mockReturnValue(of({ data: MOCK_SUMMARY }));
     getTimeseries.mockReturnValue(of({ data: MOCK_TIMESERIES }));

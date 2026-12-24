@@ -3,6 +3,7 @@ import { TranslocoPipe, provideTranslocoScope } from '@jsverse/transloco';
 import { ApiError } from '../../../core/api/api.models';
 import { errorMessageKey } from '../../../core/errors/error-message';
 import { LocaleService } from '../../../core/i18n/locale.service';
+import { LocaleDatePipe, LocaleNumberPipe } from '../../../core/i18n/format';
 import { marker } from '../../../core/i18n/marker';
 import { ErrorReferenceComponent } from '../../../shared/components/error-reference/error-reference.component';
 import { InlineAlertComponent } from '../../../shared/components/inline-alert/inline-alert.component';
@@ -40,6 +41,8 @@ import { AnalyticsStore } from './analytics.store';
     ErrorReferenceComponent,
     InlineAlertComponent,
     LoadingStateComponent,
+    LocaleDatePipe,
+    LocaleNumberPipe,
     MetricCardComponent,
     PageContainerComponent,
     PageHeaderComponent,

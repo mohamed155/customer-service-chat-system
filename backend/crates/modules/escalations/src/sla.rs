@@ -177,6 +177,7 @@ fn breach_rate(handoffs: i64, breaches: i64) -> SlaBreachRate {
         (status = 200, description = "SLA breach rates by day and in total.", body = SlaBreachAnalytics),
         (status = 422, description = "Invalid query parameters."),
     ),
+    security(("session_cookie" = [])),
 )]
 pub async fn get_breach_analytics(
     State(pool): State<PgPool>,
@@ -210,7 +211,7 @@ pub async fn get_breach_analytics(
             }
         },
     };
-    if from > to || (to - from).num_days() + 1 > 366 {
+    if from > to || to.succ_opt().is_none() || (to - from).num_days() + 1 > 366 {
         return ApiError::unprocessable_entity("Invalid analytics date range").into_response();
     }
     match breach_rate_periods(&pool, ctx.tenant_id, from, to).await {

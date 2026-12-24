@@ -131,7 +131,11 @@ export const AnalyticsStore = signalStore(
           api.getSlaBreachAnalytics({ from, to }).pipe(
             map(({ data }) => data),
             catchError((err: unknown) => {
-              patchState(store, { slaBreachLoading: false, slaBreachError: toApiError(err) });
+              patchState(store, {
+                slaBreachAnalytics: null,
+                slaBreachLoading: false,
+                slaBreachError: toApiError(err),
+              });
               return of(null);
             }),
           ),
@@ -148,6 +152,9 @@ export const AnalyticsStore = signalStore(
       load(): void {
         loadSummary({ from: store.from(), to: store.to(), channel: store.channel() });
         loadTimeseries({ from: store.from(), to: store.to(), channel: store.channel() });
+        loadSlaBreachAnalytics({ from: store.from(), to: store.to() });
+      },
+      retrySlaBreachAnalytics(): void {
         loadSlaBreachAnalytics({ from: store.from(), to: store.to() });
       },
       setPreset(days: '7' | '30' | '90' | 'custom'): void {

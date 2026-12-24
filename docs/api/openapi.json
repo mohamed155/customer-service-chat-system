@@ -14256,6 +14256,11 @@
             "description": "Invalid query parameters."
           }
         },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ],
         "summary": "Tenant SLA breach rate by period",
         "tags": [
           "analytics"
