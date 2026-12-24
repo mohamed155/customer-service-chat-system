@@ -107,6 +107,10 @@ async fn get_pool() -> Option<sqlx::PgPool> {
 #[allow(dead_code)]
 async fn setup(_pool: &sqlx::PgPool) {
     db::testing::migrate().await;
+    sqlx::query("DELETE FROM sla_breaches")
+        .execute(&db::testing::seed_pool())
+        .await
+        .expect("failed to delete SLA breaches");
     sqlx::query("DELETE FROM escalations")
         .execute(&db::testing::seed_pool())
         .await
@@ -1005,6 +1009,195 @@ async fn timeseries_returns_one_zero_filled_entry_per_day() {
     assert!(days[2]["satisfaction_avg"].is_null());
     assert_eq!(days[2]["satisfaction_count"], 0);
     assert_eq!(days[2]["total_tokens"], 0);
+}
+
+#[tokio::test]
+async fn sla_breach_analytics_counts_enabled_targets_by_creation_day_and_tenant() {
+    let Some(pool) = get_pool().await else { return };
+    setup(&pool).await;
+    let tenant_a = seed_tenant(&pool, "SLA Analytics A").await;
+    let tenant_b = seed_tenant(&pool, "SLA Analytics B").await;
+    let user = seed_member(&pool, tenant_a, "sla-analytics-a@test.test", "admin").await;
+    let other_user = seed_member(&pool, tenant_b, "sla-analytics-b@test.test", "admin").await;
+
+    async fn escalation(
+        tenant_id: Uuid,
+        date: &str,
+        first_enabled: bool,
+        resolution_enabled: bool,
+    ) -> (Uuid, Uuid) {
+        let customer_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO customers (tenant_id, display_name) VALUES ($1, 'SLA analytics') RETURNING id",
+        )
+        .bind(tenant_id)
+        .fetch_one(&db::testing::seed_pool())
+        .await
+        .unwrap();
+        let conversation_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO conversations (tenant_id, customer_id, channel, status, created_at, last_activity_at, updated_at) \
+             VALUES ($1, $2, 'widget', 'closed', $3::timestamptz, $3::timestamptz, $3::timestamptz) RETURNING id",
+        )
+        .bind(tenant_id)
+        .bind(customer_id)
+        .bind(format!("{date}T12:00:00Z"))
+        .fetch_one(&db::testing::seed_pool())
+        .await
+        .unwrap();
+        let escalation_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO escalations (tenant_id, conversation_id, reason, status, created_at, first_response_sla_enabled, resolution_sla_enabled) \
+             VALUES ($1, $2, 'test', 'closed', $3::timestamptz, $4, $5) RETURNING id",
+        )
+        .bind(tenant_id)
+        .bind(conversation_id)
+        .bind(format!("{date}T12:00:00Z"))
+        .bind(first_enabled)
+        .bind(resolution_enabled)
+        .fetch_one(&db::testing::seed_pool())
+        .await
+        .unwrap();
+        (escalation_id, conversation_id)
+    }
+
+    let (breached, breached_conversation) = escalation(tenant_a, "2026-03-10", true, true).await;
+    escalation(tenant_a, "2026-03-10", true, false).await;
+    escalation(tenant_a, "2026-03-11", false, false).await;
+    let (other_tenant_escalation, other_tenant_conversation) =
+        escalation(tenant_b, "2026-03-10", true, true).await;
+    for (escalation_id, conversation_id, kind) in [
+        (breached, breached_conversation, "first_response"),
+        (breached, breached_conversation, "resolution"),
+        (
+            other_tenant_escalation,
+            other_tenant_conversation,
+            "first_response",
+        ),
+    ] {
+        sqlx::query(
+            "INSERT INTO sla_breaches (id, tenant_id, escalation_id, conversation_id, kind, due_at, breached_at) \
+             VALUES ($1, $2, $3, $4, $5, '2026-03-10T12:00:00Z', '2026-03-10T12:01:00Z')",
+        )
+        .bind(Uuid::now_v7())
+        .bind(if escalation_id == other_tenant_escalation { tenant_b } else { tenant_a })
+        .bind(escalation_id)
+        .bind(conversation_id)
+        .bind(kind)
+        .execute(&db::testing::seed_pool())
+        .await
+        .unwrap();
+    }
+
+    let response = send(
+        pool.clone(),
+        authenticated_request(
+            "/api/v1/tenant/analytics/sla-breaches?from=2026-03-10&to=2026-03-11",
+            user,
+            tenant_a,
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = body_json(response).await;
+    assert_eq!(body["periods"].as_array().unwrap().len(), 2);
+    assert_eq!(body["periods"][0]["first_response"]["handoffs"], 2);
+    assert_eq!(body["periods"][0]["first_response"]["breaches"], 1);
+    assert_eq!(body["periods"][0]["first_response"]["rate"], 0.5);
+    assert_eq!(body["periods"][0]["resolution"]["handoffs"], 1);
+    assert_eq!(body["periods"][0]["resolution"]["rate"], 1.0);
+    assert_eq!(
+        body["periods"][1]["first_response"]["rate"],
+        serde_json::Value::Null
+    );
+    assert_eq!(body["total"]["first_response"]["handoffs"], 2);
+    assert_eq!(body["total"]["first_response"]["breaches"], 1);
+    assert_eq!(body["total"]["resolution"]["rate"], 1.0);
+
+    let forbidden = send(
+        pool.clone(),
+        authenticated_request(
+            "/api/v1/tenant/analytics/sla-breaches?from=2026-03-10&to=2026-03-11",
+            other_user,
+            tenant_b,
+        ),
+    )
+    .await;
+    assert_eq!(forbidden.status(), StatusCode::OK);
+    let other_body = body_json(forbidden).await;
+    assert_eq!(other_body["total"]["first_response"]["handoffs"], 1);
+    assert_eq!(other_body["total"]["first_response"]["breaches"], 1);
+
+    let invalid = send(
+        pool.clone(),
+        authenticated_request(
+            "/api/v1/tenant/analytics/sla-breaches?from=notadate",
+            user,
+            tenant_a,
+        ),
+    )
+    .await;
+    assert_eq!(invalid.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+    let reversed_range = send(
+        pool.clone(),
+        authenticated_request(
+            "/api/v1/tenant/analytics/sla-breaches?from=2026-03-12&to=2026-03-10",
+            user,
+            tenant_a,
+        ),
+    )
+    .await;
+    assert_eq!(reversed_range.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+    let oversized_range = send(
+        pool.clone(),
+        authenticated_request(
+            "/api/v1/tenant/analytics/sla-breaches?from=2026-01-01&to=2027-01-02",
+            user,
+            tenant_a,
+        ),
+    )
+    .await;
+    assert_eq!(oversized_range.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+    let underflowing_default_range = send(
+        pool.clone(),
+        authenticated_request(
+            "/api/v1/tenant/analytics/sla-breaches?to=-262143-01-01",
+            user,
+            tenant_a,
+        ),
+    )
+    .await;
+    assert_eq!(
+        underflowing_default_range.status(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+
+    let maximum_date = chrono::NaiveDate::MAX.format("%Y-%m-%d");
+    let overflowing_end_date = send(
+        pool.clone(),
+        authenticated_request(
+            &format!("/api/v1/tenant/analytics/sla-breaches?to={maximum_date}"),
+            user,
+            tenant_a,
+        ),
+    )
+    .await;
+    assert_eq!(
+        overflowing_end_date.status(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+
+    let denied_user = seed_member(&pool, tenant_a, "sla-analytics-agent@test.test", "agent").await;
+    let denied = send(
+        pool,
+        authenticated_request(
+            "/api/v1/tenant/analytics/sla-breaches",
+            denied_user,
+            tenant_a,
+        ),
+    )
+    .await;
+    assert_eq!(denied.status(), StatusCode::FORBIDDEN);
 }
 
 #[tokio::test]

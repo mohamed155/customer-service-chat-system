@@ -1170,6 +1170,23 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/tenant/analytics/sla-breaches': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Tenant SLA breach rate by period */
+    get: operations['get_sla_breach_analytics'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/tenant/analytics/summary': {
     parameters: {
       query?: never;
@@ -4511,6 +4528,32 @@ export interface components {
     /** @description `GET /tenant/skills` response envelope (`{data}`). */
     SkillListResponse: {
       data: components['schemas']['Skill'][];
+    };
+    SlaBreachAnalytics: {
+      /** Format: date */
+      from: string;
+      periods: components['schemas']['SlaBreachPeriod'][];
+      /** Format: date */
+      to: string;
+      total: components['schemas']['SlaBreachPeriodTotal'];
+    };
+    SlaBreachPeriod: {
+      /** Format: date */
+      date: string;
+      first_response: components['schemas']['SlaBreachRate'];
+      resolution: components['schemas']['SlaBreachRate'];
+    };
+    SlaBreachPeriodTotal: {
+      first_response: components['schemas']['SlaBreachRate'];
+      resolution: components['schemas']['SlaBreachRate'];
+    };
+    SlaBreachRate: {
+      /** Format: int64 */
+      breaches: number;
+      /** Format: int64 */
+      handoffs: number;
+      /** Format: double */
+      rate?: number | null;
     };
     SlaEntry: {
       /** Format: uuid */
@@ -9318,6 +9361,38 @@ export interface operations {
           'application/json': components['schemas']['ErrorEnvelope'];
           'application/problem+json': components['schemas']['ProblemDetails'];
         };
+      };
+    };
+  };
+  get_sla_breach_analytics: {
+    parameters: {
+      query?: {
+        /** @description Inclusive UTC start date YYYY-MM-DD */
+        from?: string;
+        /** @description Inclusive UTC end date YYYY-MM-DD */
+        to?: string;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description SLA breach rates by day and in total. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['SlaBreachAnalytics'];
+        };
+      };
+      /** @description Invalid query parameters. */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
       };
     };
   };

@@ -42,6 +42,79 @@
       ) | transloco
     }}</app-inline-alert>
   }
+  <section class="breakdown">
+    <app-dashboard-card>
+      <app-section-header card-header [title]="'insights.analytics.slaBreachRate' | transloco" />
+      <p>{{ 'insights.analytics.slaBreachScope' | transloco }}</p>
+      @if (store.slaBreachLoading()) {
+        <app-loading-state />
+      } @else if (store.slaBreachError(); as slaError) {
+        <app-inline-alert tone="error">
+          {{ errorKey(slaError) | transloco }}
+          <button type="button" (click)="store.retrySlaBreachAnalytics()">
+            {{ 'insights.analytics.retry' | transloco }}
+          </button>
+        </app-inline-alert>
+        @if (slaError.requestId; as id) {
+          <app-error-reference [requestId]="id" />
+        }
+      } @else if (store.slaBreachAnalytics(); as sla) {
+        @if (sla.total.first_response.handoffs + sla.total.resolution.handoffs === 0) {
+          <app-empty-state
+            icon="@tui.chart-line"
+            [title]="'insights.analytics.slaEmptyTitle' | transloco"
+            [description]="'insights.analytics.slaEmptyDescription' | transloco"
+          />
+        } @else {
+          <div class="table-scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">{{ 'insights.analytics.period' | transloco }}</th>
+                  <th scope="col">{{ 'insights.analytics.firstResponse' | transloco }}</th>
+                  <th scope="col">{{ 'insights.analytics.resolution' | transloco }}</th>
+                </tr>
+              </thead>
+              <tbody>
+                @for (period of sla.periods; track period.date) {
+                  <tr>
+                    <th scope="row">{{ period.date | localeDate: 'utcDate' }}</th>
+                    <td>
+                      {{ rateLabel(period.first_response.rate) }}
+                      ({{ period.first_response.breaches | localeNumber }}/{{
+                        period.first_response.handoffs | localeNumber
+                      }})
+                    </td>
+                    <td>
+                      {{ rateLabel(period.resolution.rate) }}
+                      ({{ period.resolution.breaches | localeNumber }}/{{
+                        period.resolution.handoffs | localeNumber
+                      }})
+                    </td>
+                  </tr>
+                }
+                <tr>
+                  <th scope="row">{{ 'insights.analytics.total' | transloco }}</th>
+                  <td>
+                    {{ rateLabel(sla.total.first_response.rate) }}
+                    ({{ sla.total.first_response.breaches | localeNumber }}/{{
+                      sla.total.first_response.handoffs | localeNumber
+                    }})
+                  </td>
+                  <td>
+                    {{ rateLabel(sla.total.resolution.rate) }}
+                    ({{ sla.total.resolution.breaches | localeNumber }}/{{
+                      sla.total.resolution.handoffs | localeNumber
+                    }})
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        }
+      }
+    </app-dashboard-card>
+  </section>
   @if (store.loading()) {
     <app-loading-state />
   } @else if (store.error(); as err) {

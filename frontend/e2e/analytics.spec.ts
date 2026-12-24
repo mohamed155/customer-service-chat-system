@@ -122,6 +122,28 @@ const TIMESERIES_FIXTURE = {
   },
 };
 
+const SLA_BREACH_FIXTURE = {
+  periods: [
+    {
+      date: '2026-07-19',
+      first_response: { handoffs: 4, breaches: 1, rate: 0.25 },
+      resolution: { handoffs: 2, breaches: 0, rate: 0 },
+    },
+  ],
+  total: {
+    first_response: { handoffs: 4, breaches: 1, rate: 0.25 },
+    resolution: { handoffs: 2, breaches: 0, rate: 0 },
+  },
+};
+
+const EMPTY_SLA_BREACH_FIXTURE = {
+  periods: [],
+  total: {
+    first_response: { handoffs: 0, breaches: 0, rate: null },
+    resolution: { handoffs: 0, breaches: 0, rate: null },
+  },
+};
+
 const EMPTY_SUMMARY_FIXTURE = {
   data: {
     range: { from: '2026-07-19', to: '2026-07-19' },
@@ -170,7 +192,7 @@ function queryParams(url: URL): Record<string, string> {
   return params;
 }
 
-async function installAnalyticsApi(page: Page) {
+async function installAnalyticsApi(page: Page, failSlaBreachRequest = false) {
   await page.route('**/api/v1/**', async (route) => {
     const url = new URL(route.request().url());
     const path = url.pathname.replace('/api/v1', '');
@@ -205,6 +227,12 @@ async function installAnalyticsApi(page: Page) {
           channel: params['channel'] ?? null,
         },
       });
+    }
+
+    if (path === '/tenant/analytics/sla-breaches') {
+      return failSlaBreachRequest
+        ? json(route, { error: { code: 'internal_error', message: 'Unavailable' } }, 503)
+        : json(route, SLA_BREACH_FIXTURE);
     }
 
     return json(route, { data: null });
@@ -248,6 +276,9 @@ test.describe('Analytics', () => {
       if (path === '/tenant/analytics/timeseries') {
         return json(route, TIMESERIES_FIXTURE);
       }
+      if (path === '/tenant/analytics/sla-breaches') {
+        return json(route, SLA_BREACH_FIXTURE);
+      }
       return json(route, { data: null });
     });
 
@@ -289,6 +320,9 @@ test.describe('Analytics', () => {
       if (path === '/tenant/analytics/timeseries') {
         return json(route, TIMESERIES_FIXTURE);
       }
+      if (path === '/tenant/analytics/sla-breaches') {
+        return json(route, SLA_BREACH_FIXTURE);
+      }
       return json(route, { data: null });
     });
 
@@ -324,6 +358,26 @@ test.describe('Analytics', () => {
     await expect(legendItems).toHaveCount(2);
     await expect(legendItems.nth(0)).toContainText('AI resolved');
     await expect(legendItems.nth(1)).toContainText('Human handoff');
+
+    const slaCard = page.locator('app-dashboard-card').filter({ hasText: 'SLA breach rate' });
+    await expect(slaCard).toContainText('25%');
+    await expect(slaCard).toContainText('Total');
+  });
+
+  test('SLA analytics failure stays in its card and leaves the rest of analytics available', async ({
+    page,
+  }) => {
+    await installAnalyticsApi(page, true);
+    await page.addInitScript((tenant) => {
+      localStorage.setItem('app.tenant', JSON.stringify(tenant));
+    }, testTenant);
+
+    await page.goto('/tenant/analytics');
+
+    const slaCard = page.locator('app-dashboard-card').filter({ hasText: 'SLA breach rate' });
+    await expect(slaCard.getByRole('alert')).toBeVisible();
+    await expect(page.getByLabel('Channel', { exact: true })).toBeVisible();
+    await expect(page.locator('app-trend-chart')).toHaveCount(4);
   });
 
   test('Empty state: zeros with null rates show em dash not 0%', async ({ page }) => {
@@ -350,6 +404,13 @@ test.describe('Analytics', () => {
           status: 200,
           contentType: 'application/json',
           body: JSON.stringify(EMPTY_TIMESERIES_FIXTURE),
+        });
+      }
+      if (path === '/tenant/analytics/sla-breaches') {
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify(EMPTY_SLA_BREACH_FIXTURE),
         });
       }
       return route.fulfill({

@@ -3,6 +3,8 @@ import type { components } from './generated/api';
 
 type Schemas = components['schemas'];
 
+export type SlaBreachAnalyticsWire = Schemas['SlaBreachAnalytics'];
+
 export type TenantStatus = 'active' | 'suspended';
 
 export type MembershipRole = 'owner' | 'admin' | 'manager' | 'agent' | 'viewer';

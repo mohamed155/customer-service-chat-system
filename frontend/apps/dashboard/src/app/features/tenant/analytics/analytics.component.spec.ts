@@ -2,7 +2,11 @@ import { provideZonelessChangeDetection } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { provideTaiga } from '@taiga-ui/core';
 import { of, throwError } from 'rxjs';
-import { AnalyticsSummary, AnalyticsTimeseries } from '../../../core/api/tenant-api.models';
+import {
+  AnalyticsSummary,
+  AnalyticsTimeseries,
+  SlaBreachAnalyticsWire,
+} from '../../../core/api/tenant-api.models';
 import { AnalyticsApiService } from '../../../core/api/analytics-api.service';
 import { AnalyticsStore } from './analytics.store';
 import { AnalyticsComponent } from './analytics.component';
@@ -71,13 +75,32 @@ const MOCK_TIMESERIES: AnalyticsTimeseries = {
   ],
 };
 
+const MOCK_SLA: SlaBreachAnalyticsWire = {
+  from: '2026-07-17',
+  to: '2026-07-19',
+  periods: [
+    {
+      date: '2026-07-17',
+      first_response: { handoffs: 4, breaches: 1, rate: 0.25 },
+      resolution: { handoffs: 2, breaches: 0, rate: 0 },
+    },
+  ],
+  total: {
+    first_response: { handoffs: 4, breaches: 1, rate: 0.25 },
+    resolution: { handoffs: 2, breaches: 0, rate: 0 },
+  },
+};
+
 describe('AnalyticsComponent', () => {
   const getSummary = vi.fn();
   const getTimeseries = vi.fn();
+  const getSlaBreachAnalytics = vi.fn();
 
   beforeEach(() => {
     getSummary.mockReset();
     getTimeseries.mockReset();
+    getSlaBreachAnalytics.mockReset();
+    getSlaBreachAnalytics.mockReturnValue(of({ data: MOCK_SLA }));
     getTimeseries.mockReturnValue(of({ data: MOCK_TIMESERIES }));
     TestBed.configureTestingModule({
       imports: [AnalyticsComponent],
@@ -86,7 +109,7 @@ describe('AnalyticsComponent', () => {
         provideZonelessChangeDetection(),
         {
           provide: AnalyticsApiService,
-          useValue: { getSummary, getTimeseries },
+          useValue: { getSummary, getTimeseries, getSlaBreachAnalytics },
         },
       ],
     });
@@ -190,6 +213,18 @@ describe('AnalyticsComponent', () => {
 
   it('renders em dash for null metrics, not 0%', async () => {
     getSummary.mockReturnValue(of({ data: NULL_SUMMARY }));
+    getSlaBreachAnalytics.mockReturnValue(
+      of({
+        data: {
+          ...MOCK_SLA,
+          periods: [],
+          total: {
+            first_response: { handoffs: 0, breaches: 0, rate: null },
+            resolution: { handoffs: 0, breaches: 0, rate: null },
+          },
+        },
+      }),
+    );
     await TestBed.compileComponents();
     const fixture = TestBed.createComponent(AnalyticsComponent);
     const store = fixture.componentRef.injector.get(AnalyticsStore);
@@ -212,6 +247,21 @@ describe('AnalyticsComponent', () => {
     await vi.waitFor(() => {
       fixture.detectChanges();
       expect(fixture.nativeElement.textContent).toContain('Something went wrong');
+    });
+  });
+
+  it('renders the SLA card when the summary request fails', async () => {
+    getSummary.mockReturnValue(throwError(() => new Error('summary failed')));
+    await TestBed.compileComponents();
+    const fixture = TestBed.createComponent(AnalyticsComponent);
+    fixture.componentRef.injector.get(AnalyticsStore).load();
+    fixture.detectChanges();
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      const text = (fixture.nativeElement as HTMLElement).textContent ?? '';
+      expect(text).toContain('SLA breach rate');
+      expect(text).toContain('Total');
+      expect(text).toContain('Something went wrong. Please try again.');
     });
   });
 
@@ -249,6 +299,21 @@ describe('AnalyticsComponent', () => {
       expect(items[1].textContent).toContain('40');
       expect(items[2].textContent).toContain('Phone');
       expect(items[2].textContent).toContain('30');
+    });
+  });
+
+  it('shows SLA breach rate by day and in total', async () => {
+    getSummary.mockReturnValue(of({ data: MOCK_SUMMARY }));
+    getTimeseries.mockReturnValue(of({ data: MOCK_TIMESERIES }));
+    await TestBed.compileComponents();
+    const fixture = TestBed.createComponent(AnalyticsComponent);
+    fixture.componentRef.injector.get(AnalyticsStore).load();
+    fixture.detectChanges();
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(fixture.nativeElement.textContent).toContain('SLA breach rate');
+      expect(fixture.nativeElement.textContent).toContain('25%');
+      expect(fixture.nativeElement.textContent).toContain('Total');
     });
   });
 

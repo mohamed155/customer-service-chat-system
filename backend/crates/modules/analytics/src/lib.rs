@@ -10,11 +10,12 @@
 //! - Compute tenant-scoped aggregation metrics from conversations, messages,
 //!   escalations, conversation_feedback, ai_usage_records, and ai_generations.
 //! - Enforce tenant isolation on every query.
-//! - Expose two REST endpoints guarded by `analytics.view`.
+//! - Expose tenant analytics endpoints guarded by `analytics.view`.
 //!
 //! ## Public Interfaces
 //! - `GET /tenant/analytics/summary` — headline metrics + channel breakdown
 //! - `GET /tenant/analytics/timeseries` — daily per-metric series, zero-filled
+//! - SLA breach rates are served by the escalations module's public aggregate interface.
 //!
 //! ## Dependencies
 //! - `tenancy`: tenant context middleware

@@ -142,6 +142,10 @@ use utoipa::{openapi, Modify, OpenApi};
         escalations::capacity::AgentCapacity,
         escalations::capacity::RoutingCapacityResponse,
         escalations::sla::SlaSettings,
+        escalations::sla::SlaBreachRate,
+        escalations::sla::SlaBreachPeriod,
+        escalations::sla::SlaBreachAnalytics,
+        escalations::sla::SlaBreachPeriodTotal,
         // Server composite handlers
         crate::handlers::TeamMemberWithSkills,
         // AI
