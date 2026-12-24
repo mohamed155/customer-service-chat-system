@@ -6,6 +6,7 @@ import { OverviewApiService } from './overview-api.service';
 
 const WIRE: ConversationWire = {
   id: 'c1',
+  version: 1,
   customer: { id: 'cu1', display_name: 'Maya Chen' },
   channel: 'web_chat',
   status: 'open',

@@ -1552,6 +1552,10 @@
           "status": {
             "$ref": "#/components/schemas/ConversationStatus"
           },
+          "version": {
+            "format": "int64",
+            "type": "integer"
+          },
           "widget_instance": {
             "oneOf": [
               {
@@ -1565,6 +1569,7 @@
         },
         "required": [
           "id",
+          "version",
           "customer",
           "channel",
           "status",
@@ -1643,6 +1648,10 @@
           "status": {
             "$ref": "#/components/schemas/ConversationStatus"
           },
+          "version": {
+            "format": "int64",
+            "type": "integer"
+          },
           "widget_instance": {
             "oneOf": [
               {
@@ -1656,6 +1665,7 @@
         },
         "required": [
           "id",
+          "version",
           "customer",
           "channel",
           "status",
@@ -1730,11 +1740,16 @@
           },
           "status": {
             "$ref": "#/components/schemas/ConversationStatus"
+          },
+          "version": {
+            "format": "int64",
+            "type": "integer"
           }
         },
         "required": [
           "status",
-          "last_activity_at"
+          "last_activity_at",
+          "version"
         ],
         "type": "object"
       },
@@ -1758,10 +1773,15 @@
           },
           "status": {
             "type": "string"
+          },
+          "version": {
+            "format": "int64",
+            "type": "integer"
           }
         },
         "required": [
           "id",
+          "version",
           "channel",
           "status",
           "last_activity_at",
@@ -2233,10 +2253,15 @@
           "updated_at": {
             "format": "date-time",
             "type": "string"
+          },
+          "version": {
+            "format": "int64",
+            "type": "integer"
           }
         },
         "required": [
           "id",
+          "version",
           "display_name",
           "channels",
           "created_at",
@@ -2291,10 +2316,15 @@
           "updated_at": {
             "format": "date-time",
             "type": "string"
+          },
+          "version": {
+            "format": "int64",
+            "type": "integer"
           }
         },
         "required": [
           "id",
+          "version",
           "display_name",
           "channels",
           "created_at",

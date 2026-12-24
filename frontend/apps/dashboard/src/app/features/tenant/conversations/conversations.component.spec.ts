@@ -18,6 +18,7 @@ import { RealtimeService } from '../../../core/realtime/realtime.service';
 const MOCK_CONVERSATIONS: Conversation[] = [
   {
     id: 'c1',
+    version: 1,
     customer: { id: 'cu1', displayName: 'Maya Chen' },
     channel: 'web_chat',
     status: 'open',
@@ -28,6 +29,7 @@ const MOCK_CONVERSATIONS: Conversation[] = [
   },
   {
     id: 'c2',
+    version: 1,
     customer: { id: 'cu2', displayName: 'Jon Bell' },
     channel: 'email',
     status: 'open',
@@ -38,6 +40,7 @@ const MOCK_CONVERSATIONS: Conversation[] = [
   },
   {
     id: 'c3',
+    version: 1,
     customer: { id: 'cu3', displayName: 'Ava Patel' },
     channel: 'whatsapp',
     status: 'closed',

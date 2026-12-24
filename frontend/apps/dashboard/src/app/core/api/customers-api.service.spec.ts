@@ -35,6 +35,7 @@ describe('CustomersApiService', () => {
   it('maps the customer list wire response while forwarding query parameters', async () => {
     const wireCustomer = {
       id: 'customer-1',
+      version: 1,
       display_name: 'Sara Ali',
       email: 'sara@example.com',
       phone: '+201001234567',
@@ -64,6 +65,7 @@ describe('CustomersApiService', () => {
   it('fetches a customer detail via the targeted path and forwards the response', async () => {
     const wireDetail: CustomerDetailWire = {
       id: 'customer-1',
+      version: 1,
       display_name: 'Sara Ali',
       email: 'sara@example.com',
       phone: '+201001234567',
@@ -85,6 +87,7 @@ describe('CustomersApiService', () => {
   it('maps the conversation history wire response with has_more but no next_cursor', async () => {
     const wireSummary: ConversationSummaryWire = {
       id: 'conv-1',
+      version: 1,
       channel: 'web_chat',
       status: 'open',
       last_activity_at: '2026-07-13T09:30:00Z',
@@ -134,6 +137,7 @@ describe('CustomersApiService', () => {
 
     const buildWireDetail = (overrides: Partial<CustomerDetailWire> = {}): CustomerDetailWire => ({
       id: 'customer-1',
+      version: 1,
       display_name: 'Sara Ali',
       email: 'sara@example.com',
       phone: '+201001234567',
@@ -208,6 +212,7 @@ describe('CustomersApiService', () => {
 
     const buildWireDetail = (overrides: Partial<CustomerDetailWire> = {}): CustomerDetailWire => ({
       id: 'customer-1',
+      version: 1,
       display_name: 'Sara Updated',
       email: null,
       phone: '+201001234567',

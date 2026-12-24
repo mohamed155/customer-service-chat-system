@@ -134,6 +134,15 @@ pub async fn escalate(
 
     // assigned_membership_id is a UUID column; decoding it as String failed
     // (500) as soon as a conversation was assigned, e.g. on a second escalate.
+    if let Err(error) =
+        conversations::directory::lock_for_update(tx.conn(), ctx.tenant_id, conversation_id).await
+    {
+        tracing::error!(%error, "escalate: lock conversation failed");
+        return ApiError::internal_error("Failed to escalate conversation")
+            .with_request_id(&ctx.request_id)
+            .into_response();
+    }
+
     let conv = match conversations::directory::status_and_assignee(
         tx.conn(),
         ctx.tenant_id,

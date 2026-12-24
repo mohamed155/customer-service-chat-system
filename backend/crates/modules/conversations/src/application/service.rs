@@ -106,6 +106,7 @@ fn widget_of(id: Option<Uuid>, name: Option<String>) -> Option<WidgetInstanceRef
 fn inbox_row_to_conversation(row: InboxRecord, people: &HashMap<Uuid, Member>) -> Conversation {
     Conversation {
         id: row.id,
+        version: row.version,
         customer: CustomerRef {
             id: row.customer_id,
             display_name: row.customer_display_name,
@@ -233,6 +234,7 @@ fn detail_from(
             });
     ConversationDetail {
         id: row.id,
+        version: row.version,
         customer: CustomerRef {
             id: row.customer_id,
             display_name: row.customer_display_name,
@@ -441,7 +443,7 @@ pub async fn add_message<U: ConversationUnit>(
         }
         None => current_status,
     };
-    let last_activity_at = unit.last_activity_at(tenant_id, conversation_id).await?;
+    let (last_activity_at, version) = unit.last_activity_at(tenant_id, conversation_id).await?;
 
     let (customer_id, customer_name) = unit.customer_of(tenant_id, conversation_id).await?;
     let sender = match fixed_sender(kind.sender_role(), Some((Some(customer_id), customer_name))) {
@@ -502,6 +504,7 @@ pub async fn add_message<U: ConversationUnit>(
         conversation: ConversationStatusRef {
             status: ConversationStatus::from_stored(&final_status),
             last_activity_at,
+            version,
         },
     })
 }

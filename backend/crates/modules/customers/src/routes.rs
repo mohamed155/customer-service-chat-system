@@ -287,7 +287,7 @@ pub async fn list_customers(
     }
 
     let sql = format!(
-        "SELECT c.id, c.display_name, c.email::text AS email, c.phone, c.created_at, c.updated_at, \
+        "SELECT c.id, c.version, c.display_name, c.email::text AS email, c.phone, c.created_at, c.updated_at, \
                 COALESCE(array_agg(DISTINCT identifier.channel) \
                          FILTER (WHERE identifier.channel IS NOT NULL), ARRAY[]::text[]) AS channels \
          FROM customers c \
@@ -334,6 +334,7 @@ pub async fn list_customers(
         .take(limit as usize)
         .map(|row| CustomerListItem {
             id: row.get("id"),
+            version: row.get("version"),
             display_name: row.get("display_name"),
             email: row.get("email"),
             phone: row.get("phone"),
@@ -414,9 +415,10 @@ pub async fn get_customer(
             sqlx::types::chrono::DateTime<sqlx::types::chrono::Utc>,
             Option<sqlx::types::chrono::DateTime<sqlx::types::chrono::Utc>>,
             Option<sqlx::types::chrono::DateTime<sqlx::types::chrono::Utc>>,
+            i64,
         ),
     >(
-        "SELECT id, display_name, email::text AS email, phone, metadata, created_at, updated_at, erasure_pending_at, erased_at \
+        "SELECT id, display_name, email::text AS email, phone, metadata, created_at, updated_at, erasure_pending_at, erased_at, version \
          FROM customers \
          WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL",
     )
@@ -482,6 +484,7 @@ pub async fn get_customer(
     Json(serde_json::json!({
         "data": CustomerDetail {
             id: row.0,
+            version: row.9,
             display_name: row.1,
             email: row.2,
             phone: row.3,
@@ -621,11 +624,12 @@ pub async fn create_customer(
             serde_json::Value,
             DateTimeUtc,
             DateTimeUtc,
+            i64,
         ),
     >(
         "INSERT INTO customers (tenant_id, display_name, email, phone, metadata) \
          VALUES ($1, $2, $3, $4, $5) \
-         RETURNING id, display_name, email::text, phone, metadata, created_at, updated_at",
+         RETURNING id, display_name, email::text, phone, metadata, created_at, updated_at, version",
     )
     .bind(ctx.tenant_id)
     .bind(&display_name)
@@ -635,16 +639,24 @@ pub async fn create_customer(
     .fetch_one(tx.conn())
     .await;
 
-    let (customer_id, row_name, row_email, row_phone, row_metadata, created_at, updated_at) =
-        match customer_row {
-            Ok(row) => row,
-            Err(error) => {
-                tracing::error!(error = %error, "failed to insert customer row");
-                return ApiError::internal_error("Failed to create customer")
-                    .with_request_id(&ctx.request_id)
-                    .into_response();
-            }
-        };
+    let (
+        customer_id,
+        row_name,
+        row_email,
+        row_phone,
+        row_metadata,
+        created_at,
+        updated_at,
+        version,
+    ) = match customer_row {
+        Ok(row) => row,
+        Err(error) => {
+            tracing::error!(error = %error, "failed to insert customer row");
+            return ApiError::internal_error("Failed to create customer")
+                .with_request_id(&ctx.request_id)
+                .into_response();
+        }
+    };
 
     let mut inserted_identifiers: Vec<ChannelIdentifier> =
         Vec::with_capacity(normalized_identifiers.len());
@@ -716,6 +728,7 @@ pub async fn create_customer(
     let body = json!({
         "data": CustomerDetail {
             id: customer_id,
+            version,
             display_name: row_name,
             email: row_email,
             phone: row_phone,
@@ -1100,9 +1113,10 @@ pub async fn update_customer(
             serde_json::Value,
             DateTimeUtc,
             DateTimeUtc,
+            i64,
         ),
     >(
-        "SELECT display_name, email::text, phone, metadata, created_at, updated_at \
+        "SELECT display_name, email::text, phone, metadata, created_at, updated_at, version \
          FROM customers \
          WHERE id = $1 AND tenant_id = $2",
     )
@@ -1111,16 +1125,23 @@ pub async fn update_customer(
     .fetch_one(tx.conn())
     .await;
 
-    let (final_name, final_email, final_phone, final_metadata, final_created_at, final_updated_at) =
-        match row {
-            Ok(row) => row,
-            Err(error) => {
-                tracing::error!(error = %error, "failed to refetch customer after update");
-                return ApiError::internal_error("Failed to load customer")
-                    .with_request_id(&ctx.request_id)
-                    .into_response();
-            }
-        };
+    let (
+        final_name,
+        final_email,
+        final_phone,
+        final_metadata,
+        final_created_at,
+        final_updated_at,
+        final_version,
+    ) = match row {
+        Ok(row) => row,
+        Err(error) => {
+            tracing::error!(error = %error, "failed to refetch customer after update");
+            return ApiError::internal_error("Failed to load customer")
+                .with_request_id(&ctx.request_id)
+                .into_response();
+        }
+    };
 
     let identifier_rows = sqlx::query(
         "SELECT id, channel, identifier \
@@ -1163,6 +1184,7 @@ pub async fn update_customer(
     Json(json!({
         "data": CustomerDetail {
             id: customer_id,
+            version: final_version,
             display_name: final_name,
             email: final_email,
             phone: final_phone,

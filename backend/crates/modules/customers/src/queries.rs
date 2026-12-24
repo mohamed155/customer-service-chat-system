@@ -87,6 +87,16 @@ pub async fn update_contact_field_in_tx(
         }
     }
 
+    let _locked: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM customers WHERE tenant_id = $1 AND id = $2 \
+         AND deleted_at IS NULL AND erasure_pending_at IS NULL AND erased_at IS NULL \
+         FOR UPDATE",
+    )
+    .bind(tenant_id)
+    .bind(customer_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+
     let sql = format!(
         "UPDATE customers SET {field} = $1, updated_at = now() \
          WHERE tenant_id = $2 AND id = $3 AND deleted_at IS NULL \

@@ -15,6 +15,7 @@ import { CustomersApiService } from '../../../core/api/customers-api.service';
 
 const buildCustomer = (overrides: Partial<CustomerDetail> = {}): CustomerDetail => ({
   id: 'customer-1',
+  version: 1,
   displayName: 'Sara Ali',
   email: 'sara@example.com',
   phone: '+201001234567',
@@ -31,6 +32,7 @@ const buildCustomer = (overrides: Partial<CustomerDetail> = {}): CustomerDetail 
 
 const buildConversation = (overrides: Partial<ConversationSummary> = {}): ConversationSummary => ({
   id: 'conv-1',
+  version: 1,
   channel: 'web_chat',
   status: 'open',
   lastActivityAt: '2026-07-13T11:30:00Z',

@@ -54,6 +54,7 @@ struct ConversationRow {
     assigned_membership_id: Option<Uuid>,
     last_activity_at: DateTime<Utc>,
     created_at: DateTime<Utc>,
+    version: i64,
 }
 
 #[derive(sqlx::FromRow)]
@@ -72,6 +73,7 @@ struct InboxRow {
     widget_instance_id: Option<Uuid>,
     widget_instance_name: Option<String>,
     feedback_rating: Option<i16>,
+    version: i64,
 }
 
 #[derive(sqlx::FromRow)]
@@ -92,6 +94,7 @@ struct DetailRow {
     feedback_rating: Option<i16>,
     feedback_comment: Option<String>,
     feedback_submitted_at: Option<DateTime<Utc>>,
+    version: i64,
 }
 
 #[derive(sqlx::FromRow)]
@@ -119,6 +122,7 @@ impl From<ConversationRow> for ConversationRecord {
             assigned_membership_id: row.assigned_membership_id,
             last_activity_at: row.last_activity_at,
             created_at: row.created_at,
+            version: row.version,
         }
     }
 }
@@ -136,6 +140,7 @@ impl From<InboxRow> for InboxRecord {
             last_message_preview: row.last_message_preview,
             last_activity_at: row.last_activity_at,
             created_at: row.created_at,
+            version: row.version,
             ai_handling: row.ai_handling,
             widget_instance_id: row.widget_instance_id,
             widget_instance_name: row.widget_instance_name,
@@ -163,6 +168,7 @@ impl From<DetailRow> for DetailRecord {
             feedback_rating: row.feedback_rating,
             feedback_comment: row.feedback_comment,
             feedback_submitted_at: row.feedback_submitted_at,
+            version: row.version,
         }
     }
 }
@@ -193,7 +199,7 @@ impl ConversationStore for PgUnit<'_, '_> {
     ) -> StoreResult<Option<ConversationRecord>> {
         let row = sqlx::query_as::<_, ConversationRow>(
             "SELECT id, tenant_id, customer_id, channel, status, \
-                    assigned_membership_id, last_activity_at, created_at \
+                    assigned_membership_id, last_activity_at, created_at, version \
              FROM conversations \
              WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL",
         )
@@ -401,9 +407,9 @@ impl ConversationStore for PgUnit<'_, '_> {
         &mut self,
         tenant_id: Uuid,
         conversation_id: Uuid,
-    ) -> StoreResult<DateTime<Utc>> {
-        Ok(sqlx::query_scalar(
-            "SELECT last_activity_at FROM conversations WHERE tenant_id = $1 AND id = $2",
+    ) -> StoreResult<(DateTime<Utc>, i64)> {
+        Ok(sqlx::query_as(
+            "SELECT last_activity_at, version FROM conversations WHERE tenant_id = $1 AND id = $2",
         )
         .bind(tenant_id)
         .bind(conversation_id)
@@ -444,7 +450,7 @@ impl ConversationReader for PgUnit<'_, '_> {
                     c.channel, c.status, c.assigned_membership_id, \
                     preview.kind AS last_message_kind, \
                     LEFT(preview.body, 140) AS last_message_preview, \
-                    c.last_activity_at, c.created_at, \
+                    c.last_activity_at, c.created_at, c.version, \
                     c.ai_handling, \
                     wi.id AS widget_instance_id, \
                      wi.name AS widget_instance_name, \
@@ -556,7 +562,7 @@ impl ConversationReader for PgUnit<'_, '_> {
                     cv.channel, cv.status, cv.assigned_membership_id, \
                     preview.kind AS last_message_kind, \
                     LEFT(preview.body, 140) AS last_message_preview, \
-                    cv.last_activity_at, cv.created_at, \
+                    cv.last_activity_at, cv.created_at, cv.version, \
                     cv.ai_handling, \
                      wi.id AS widget_instance_id, \
                      wi.name AS widget_instance_name, \

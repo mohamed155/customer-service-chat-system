@@ -154,7 +154,7 @@ export class ConversationsApiService {
   ): Observable<
     ApiResponse<{
       message: Message;
-      conversation: { status: Conversation['status']; lastActivityAt: string };
+      conversation: { status: Conversation['status']; lastActivityAt: string; version: number };
     }>
   > {
     const wirePayload = addMessagePayloadToWire(payload);
@@ -162,7 +162,11 @@ export class ConversationsApiService {
       .post<{
         data: {
           message: MessageWire;
-          conversation: { status: Conversation['status']; last_activity_at: string };
+          conversation: {
+            status: Conversation['status'];
+            last_activity_at: string;
+            version: number;
+          };
         };
       }>(`/tenant/conversations/${conversationId}/messages`, wirePayload)
       .pipe(
@@ -173,6 +177,7 @@ export class ConversationsApiService {
             conversation: {
               status: data.data.conversation.status,
               lastActivityAt: data.data.conversation.last_activity_at,
+              version: data.data.conversation.version,
             },
           },
         })),

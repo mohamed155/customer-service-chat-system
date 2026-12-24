@@ -71,6 +71,7 @@ pub struct Participant {
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct Conversation {
     pub id: Uuid,
+    pub version: i64,
     pub customer: CustomerRef,
     pub channel: String,
     pub status: ConversationStatus,
@@ -94,6 +95,7 @@ pub struct Conversation {
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct ConversationDetail {
     pub id: Uuid,
+    pub version: i64,
     pub customer: CustomerRef,
     pub channel: String,
     pub status: ConversationStatus,
@@ -189,6 +191,7 @@ pub struct CitationToInsert {
 pub struct ConversationStatusRef {
     pub status: ConversationStatus,
     pub last_activity_at: DateTime<Utc>,
+    pub version: i64,
 }
 
 /// Response of `POST /tenant/conversations/{id}/messages`: the inserted

@@ -11,6 +11,7 @@ describe('NewConversationDialogComponent', () => {
   const mockCustomers: Customer[] = [
     {
       id: 'cu1',
+      version: 1,
       displayName: 'Maya Chen',
       email: 'maya@example.com',
       phone: null,

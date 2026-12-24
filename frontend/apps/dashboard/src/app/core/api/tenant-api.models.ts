@@ -208,6 +208,7 @@ export interface ChannelIdentifier {
 
 export interface Customer {
   readonly id: string;
+  readonly version: number;
   readonly displayName: string;
   readonly email: string | null;
   readonly phone: string | null;
@@ -225,6 +226,7 @@ export interface CustomerDetail extends Omit<Customer, 'identifiers' | 'metadata
 
 export interface ConversationSummary {
   readonly id: string;
+  readonly version: number;
   readonly channel: ChannelIdentifier['channel'];
   readonly status: 'open' | 'pending' | 'resolved' | 'closed';
   readonly lastActivityAt: string;
@@ -250,6 +252,7 @@ export interface UpdateCustomerPayload {
 // Wire DTOs matching the backend's snake_case serialization
 export interface CustomerWire {
   readonly id: string;
+  readonly version: number;
   readonly display_name: string;
   readonly email: string | null;
   readonly phone: string | null;
@@ -260,6 +263,7 @@ export interface CustomerWire {
 
 export interface CustomerDetailWire {
   readonly id: string;
+  readonly version: number;
   readonly display_name: string;
   readonly email: string | null;
   readonly phone: string | null;
@@ -278,6 +282,7 @@ export interface ChannelIdentifierWire {
 
 export interface ConversationSummaryWire {
   readonly id: string;
+  readonly version: number;
   readonly channel: string;
   readonly status: string;
   readonly last_activity_at: string;
@@ -303,6 +308,7 @@ export interface UpdateCustomerPayloadWire {
 export function customerFromWire(wire: CustomerWire): Customer {
   return {
     id: wire.id,
+    version: wire.version,
     displayName: wire.display_name,
     email: wire.email,
     phone: wire.phone,
@@ -315,6 +321,7 @@ export function customerFromWire(wire: CustomerWire): Customer {
 export function customerDetailFromWire(wire: CustomerDetailWire): CustomerDetail {
   return {
     id: wire.id,
+    version: wire.version,
     displayName: wire.display_name,
     email: wire.email,
     phone: wire.phone,
@@ -540,6 +547,7 @@ export interface WidgetInstanceRefWire {
 
 export interface ConversationWire {
   readonly id: string;
+  readonly version: number;
   readonly customer: { readonly id: string; readonly display_name: string };
   readonly channel: string;
   readonly status: ConversationStatus;
@@ -616,7 +624,11 @@ export interface MessageWire {
 
 export interface AddMessageResponseWire {
   readonly message: MessageWire;
-  readonly conversation: { readonly status: ConversationStatus; readonly last_activity_at: string };
+  readonly conversation: {
+    readonly status: ConversationStatus;
+    readonly last_activity_at: string;
+    readonly version: number;
+  };
 }
 
 export interface AddMessagePayloadWire {
@@ -642,6 +654,7 @@ export interface WidgetInstanceRef {
 
 export interface Conversation {
   readonly id: string;
+  readonly version: number;
   readonly customer: { readonly id: string; readonly displayName: string };
   readonly channel: string;
   readonly status: ConversationStatus;
@@ -669,6 +682,7 @@ export interface ConversationListQuery {
 export function conversationFromWire(wire: ConversationWire): Conversation {
   return {
     id: wire.id,
+    version: wire.version,
     customer: {
       id: wire.customer.id,
       displayName: wire.customer.display_name,
@@ -700,6 +714,7 @@ export function conversationFromWire(wire: ConversationWire): Conversation {
 export function conversationSummaryFromWire(wire: ConversationSummaryWire): ConversationSummary {
   return {
     id: wire.id,
+    version: wire.version,
     channel: wire.channel as ConversationSummary['channel'],
     status: wire.status as ConversationSummary['status'],
     lastActivityAt: wire.last_activity_at,
