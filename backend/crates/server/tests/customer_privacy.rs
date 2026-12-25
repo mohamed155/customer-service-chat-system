@@ -105,6 +105,251 @@ async fn catalog_subject_tables_are_in_inventory() {
     );
 }
 
+#[tokio::test]
+async fn legal_holds_block_erasure_submission_and_defer_queued_work() {
+    let Some((_, redis_cache)) = redis().await else {
+        return;
+    };
+    let _queue = PRIVACY_QUEUE.lock().await;
+    let Some(pool) = pool().await else { return };
+    let (tenant, actor, customer, conversation) = seed(&pool, "privacy-legal-hold").await;
+    let owner = db::testing::seed_pool();
+    let membership: Uuid = sqlx::query_scalar(
+        "INSERT INTO tenant_memberships (tenant_id,user_id,role) VALUES ($1,$2,'owner') RETURNING id",
+    )
+    .bind(tenant)
+    .bind(actor)
+    .fetch_one(&owner)
+    .await
+    .unwrap();
+
+    let mut work = db::UnitOfWork::begin_for_tenant(&pool, tenant)
+        .await
+        .unwrap();
+    conversations::customer_privacy::set_legal_hold(
+        work.conn(),
+        tenant,
+        conversation,
+        actor,
+        true,
+        Some("preserve evidence"),
+    )
+    .await
+    .unwrap();
+    work.commit().await.unwrap();
+    assert!(matches!(
+        privacy::request(&pool, tenant, customer, actor, privacy::Kind::Erase).await,
+        Err(privacy::RequestError::Held)
+    ));
+    let identifiers_while_held: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM customer_channel_identifiers WHERE tenant_id = $1 AND customer_id = $2 AND deleted_at IS NULL",
+    )
+    .bind(tenant)
+    .bind(customer)
+    .fetch_one(&owner)
+    .await
+    .unwrap();
+    assert_eq!(
+        identifiers_while_held, 1,
+        "held customer identifiers must remain intact"
+    );
+    let audit_count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit_logs WHERE tenant_id = $1 AND action = 'conversation.legal_hold_set' AND resource_id = $2",
+    )
+    .bind(tenant)
+    .bind(conversation.to_string())
+    .fetch_one(&owner)
+    .await
+    .unwrap();
+    assert_eq!(audit_count, 1);
+
+    work = db::UnitOfWork::begin_for_tenant(&pool, tenant)
+        .await
+        .unwrap();
+    conversations::customer_privacy::set_legal_hold(
+        work.conn(),
+        tenant,
+        conversation,
+        actor,
+        false,
+        None,
+    )
+    .await
+    .unwrap();
+    work.commit().await.unwrap();
+    work = db::UnitOfWork::begin_for_tenant(&pool, tenant)
+        .await
+        .unwrap();
+    customers::customer_privacy::set_legal_hold(
+        work.conn(),
+        tenant,
+        customer,
+        actor,
+        true,
+        Some("customer record hold"),
+    )
+    .await
+    .unwrap();
+    work.commit().await.unwrap();
+    assert!(matches!(
+        privacy::request(&pool, tenant, customer, actor, privacy::Kind::Erase).await,
+        Err(privacy::RequestError::Held)
+    ));
+    let customer_audit_count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit_logs WHERE tenant_id = $1 AND action = 'customer.legal_hold_set' AND resource_id = $2",
+    )
+    .bind(tenant)
+    .bind(customer.to_string())
+    .fetch_one(&owner)
+    .await
+    .unwrap();
+    assert_eq!(customer_audit_count, 1);
+    let identifiers_under_customer_hold: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM customer_channel_identifiers WHERE tenant_id = $1 AND customer_id = $2 AND deleted_at IS NULL",
+    )
+    .bind(tenant)
+    .bind(customer)
+    .fetch_one(&owner)
+    .await
+    .unwrap();
+    let message_under_customer_hold: String = sqlx::query_scalar(
+        "SELECT body FROM messages WHERE tenant_id = $1 AND conversation_id = $2",
+    )
+    .bind(tenant)
+    .bind(conversation)
+    .fetch_one(&owner)
+    .await
+    .unwrap();
+    assert_eq!(identifiers_under_customer_hold, 1);
+    assert_eq!(message_under_customer_hold, "privacy-legal-hold");
+    work = db::UnitOfWork::begin_for_tenant(&pool, tenant)
+        .await
+        .unwrap();
+    customers::customer_privacy::set_legal_hold(work.conn(), tenant, customer, actor, false, None)
+        .await
+        .unwrap();
+    work.commit().await.unwrap();
+    let request = privacy::request(&pool, tenant, customer, actor, privacy::Kind::Erase)
+        .await
+        .unwrap();
+
+    // Simulate a hold committed after request submission but before the worker's next step.
+    sqlx::query(
+        "UPDATE conversations SET legal_hold_at = now(), legal_hold_by_membership_id = $3,
+             legal_hold_reason = 'late hold' WHERE tenant_id = $1 AND id = $2",
+    )
+    .bind(tenant)
+    .bind(conversation)
+    .bind(membership)
+    .execute(&owner)
+    .await
+    .unwrap();
+    let worker = privacy::Worker {
+        pool: pool.clone(),
+        storage: Arc::new(storage::InMemoryStorage::default()),
+        cache: redis_cache,
+        notifications: Arc::new(server::privacy_ports::NotificationPort),
+    };
+    sqlx::query("UPDATE privacy_requests SET attempts = 4 WHERE tenant_id = $1 AND id = $2")
+        .bind(tenant)
+        .bind(request.request_id)
+        .execute(&owner)
+        .await
+        .unwrap();
+    assert!(worker.process_one().await.unwrap());
+    let (status, failure, attempts): (String, Option<String>, i32) = sqlx::query_as(
+        "SELECT status, failure_code, attempts FROM privacy_requests WHERE tenant_id = $1 AND id = $2",
+    )
+    .bind(tenant)
+    .bind(request.request_id)
+    .fetch_one(&owner)
+    .await
+    .unwrap();
+    assert_eq!(
+        (status.as_str(), failure.as_deref()),
+        ("held", Some("legal_hold_active"))
+    );
+    assert_eq!(
+        attempts, 4,
+        "hold deferral must not consume a claim attempt"
+    );
+    let body: String = sqlx::query_scalar("SELECT body FROM messages WHERE conversation_id = $1")
+        .bind(conversation)
+        .fetch_one(&owner)
+        .await
+        .unwrap();
+    assert_eq!(body, "privacy-legal-hold");
+
+    // Clearing the hold does not automatically resume the request. Resubmitting requeues it.
+    let mut work = db::UnitOfWork::begin_for_tenant(&pool, tenant)
+        .await
+        .unwrap();
+    conversations::customer_privacy::set_legal_hold(
+        work.conn(),
+        tenant,
+        conversation,
+        actor,
+        false,
+        None,
+    )
+    .await
+    .unwrap();
+    work.commit().await.unwrap();
+    sqlx::query("UPDATE privacy_requests SET attempts = 5 WHERE tenant_id = $1 AND id = $2")
+        .bind(tenant)
+        .bind(request.request_id)
+        .execute(&owner)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO privacy_request_steps (tenant_id, request_id, step_name, status, attempts)
+         VALUES ($1, $2, 'content', 'failed', 5)",
+    )
+    .bind(tenant)
+    .bind(request.request_id)
+    .execute(&owner)
+    .await
+    .unwrap();
+    let resumed = privacy::request(&pool, tenant, customer, actor, privacy::Kind::Erase)
+        .await
+        .unwrap();
+    assert_eq!(resumed.request_id, request.request_id);
+    assert_eq!(resumed.status, "queued");
+    let (status_after_requeue, failure_after_requeue, attempts_after_requeue):
+        (String, Option<String>, i32) = sqlx::query_as(
+        "SELECT status, failure_code, attempts FROM privacy_requests WHERE tenant_id = $1 AND id = $2",
+    )
+    .bind(tenant)
+    .bind(request.request_id)
+    .fetch_one(&owner)
+    .await
+    .unwrap();
+    assert_eq!(status_after_requeue, "queued");
+    assert_eq!(failure_after_requeue, None);
+    assert_eq!(attempts_after_requeue, 0);
+    let reset_step_attempts: i32 = sqlx::query_scalar(
+        "SELECT attempts FROM privacy_request_steps WHERE tenant_id = $1 AND request_id = $2
+         AND step_name = 'content'",
+    )
+    .bind(tenant)
+    .bind(request.request_id)
+    .fetch_one(&owner)
+    .await
+    .unwrap();
+    assert_eq!(reset_step_attempts, 0);
+    let requeue_audit_count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit_logs WHERE tenant_id = $1
+         AND action = 'customer.erase_requeued' AND resource_id = $2",
+    )
+    .bind(tenant)
+    .bind(customer.to_string())
+    .fetch_one(&owner)
+    .await
+    .unwrap();
+    assert_eq!(requeue_audit_count, 1);
+    process_request(&worker, request.request_id, "completed").await;
+}
+
 async fn seed(pool: &PgPool, marker: &str) -> (Uuid, Uuid, Uuid, Uuid) {
     let tenant = db::testing::insert_tenant(
         pool,
@@ -155,6 +400,74 @@ async fn seed(pool: &PgPool, marker: &str) -> (Uuid, Uuid, Uuid, Uuid) {
 #[derive(Default)]
 struct CapturedJsonExport {
     rows: Vec<serde_json::Value>,
+}
+
+#[tokio::test]
+async fn customer_export_omits_legal_hold_metadata() {
+    let Some(pool) = pool().await else { return };
+    let marker = format!("privacy-held-export-{}", Uuid::new_v4().simple());
+    let (tenant, actor, customer, conversation) = seed(&pool, &marker).await;
+    let owner = db::testing::seed_pool();
+    // Seed an owning membership for both hold columns, then set holds directly as the fixture owner.
+    let membership: Uuid = sqlx::query_scalar(
+        "INSERT INTO tenant_memberships (tenant_id, user_id, role)
+         VALUES ($1, $2, 'owner') RETURNING id",
+    )
+    .bind(tenant)
+    .bind(actor)
+    .fetch_one(&owner)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE customers SET legal_hold_at = now(), legal_hold_by_membership_id = $3,
+             legal_hold_reason = 'customer hold detail' WHERE tenant_id = $1 AND id = $2",
+    )
+    .bind(tenant)
+    .bind(customer)
+    .bind(membership)
+    .execute(&owner)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE conversations SET legal_hold_at = now(), legal_hold_by_membership_id = $3,
+             legal_hold_reason = 'conversation hold detail' WHERE tenant_id = $1 AND id = $2",
+    )
+    .bind(tenant)
+    .bind(conversation)
+    .bind(membership)
+    .execute(&owner)
+    .await
+    .unwrap();
+
+    let mut work = db::UnitOfWork::begin_for_tenant(&pool, tenant)
+        .await
+        .unwrap();
+    let mut exported = CapturedJsonExport::default();
+    customers::customer_privacy::export_customer(work.conn(), tenant, customer, &mut exported)
+        .await
+        .unwrap();
+    conversations::customer_privacy::export_customer(
+        work.conn(),
+        tenant,
+        &[conversation],
+        &mut exported,
+    )
+    .await
+    .unwrap();
+    work.commit().await.unwrap();
+
+    for row in exported.rows {
+        for private_field in [
+            "legal_hold_at",
+            "legal_hold_by_membership_id",
+            "legal_hold_reason",
+        ] {
+            assert!(
+                row.get(private_field).is_none(),
+                "export leaked {private_field}"
+            );
+        }
+    }
 }
 
 impl db::json_export::JsonExport for CapturedJsonExport {
@@ -966,8 +1279,8 @@ async fn privacy_routes_require_permissions_confirmation_tenant_and_step_up() {
     };
     let _queue = PRIVACY_QUEUE.lock().await;
     let Some(pool) = pool().await else { return };
-    let (tenant, owner, customer, _) = seed(&pool, "privacy-route").await;
-    let (_, _, foreign, _) = seed(&pool, "privacy-foreign").await;
+    let (tenant, owner, customer, conversation) = seed(&pool, "privacy-route").await;
+    let (_, _, foreign, foreign_conversation) = seed(&pool, "privacy-foreign").await;
     let db_owner = db::testing::seed_pool();
     let viewer: Uuid = sqlx::query_scalar(
         "INSERT INTO users (email, display_name) VALUES ($1,'Viewer') RETURNING id",
@@ -976,7 +1289,7 @@ async fn privacy_routes_require_permissions_confirmation_tenant_and_step_up() {
     .fetch_one(&db_owner)
     .await
     .unwrap();
-    for (user, role) in [(owner, "owner"), (viewer, "viewer")] {
+    for (user, role) in [(owner, "owner"), (viewer, "manager")] {
         sqlx::query("INSERT INTO tenant_memberships (tenant_id,user_id,role) VALUES ($1,$2,$3)")
             .bind(tenant)
             .bind(user)
@@ -1062,6 +1375,199 @@ async fn privacy_routes_require_permissions_confirmation_tenant_and_step_up() {
             expected
         );
     }
+
+    let put_hold = |path: String, token: &str, payload: serde_json::Value| {
+        Request::put(format!("/api/v1{path}"))
+            .header("x-tenant-id", tenant.to_string())
+            .header("cookie", format!("__Host-app_session={token}"))
+            .header("origin", ORIGIN)
+            .header("x-requested-with", "XMLHttpRequest")
+            .header("content-type", "application/json")
+            .header("accept", "application/problem+json")
+            .body(Body::from(payload.to_string()))
+            .unwrap()
+    };
+    let hold_path = format!("/tenant/customers/{customer}/legal-hold");
+    assert_eq!(
+        app.clone()
+            .oneshot(put_hold(
+                hold_path.clone(),
+                &viewer.access_token,
+                serde_json::json!({"held":true})
+            ))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        app.clone()
+            .oneshot(put_hold(
+                format!("/tenant/customers/{foreign}/legal-hold"),
+                &owner.access_token,
+                serde_json::json!({"held":true})
+            ))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        app.clone()
+            .oneshot(put_hold(
+                format!("/tenant/customers/{foreign}/legal-hold"),
+                &owner.access_token,
+                serde_json::json!({"held":false})
+            ))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        app.clone()
+            .oneshot(put_hold(
+                hold_path.clone(),
+                &owner.access_token,
+                serde_json::json!({"held":true,"reason":"x".repeat(501)})
+            ))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    assert_eq!(
+        app.clone()
+            .oneshot(put_hold(
+                hold_path.clone(),
+                &owner.access_token,
+                serde_json::json!({"held":true,"reason":"preserve"})
+            ))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        app.clone()
+            .oneshot(put_hold(
+                hold_path.clone(),
+                &viewer.access_token,
+                serde_json::json!({"held":false})
+            ))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        app.clone()
+            .oneshot(put_hold(
+                format!("/tenant/customers/{customer}/legal-hold"),
+                &viewer.access_token,
+                serde_json::json!({"held":false})
+            ))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert!(matches!(
+        privacy::request(&pool, tenant, customer, owner_id, privacy::Kind::Erase).await,
+        Err(privacy::RequestError::Held)
+    ));
+    let conversation_hold = format!("/tenant/conversations/{conversation}/legal-hold");
+    let step_up_app = make_router(true);
+    let stale_mfa_session = identity::sessions::start(
+        &pool,
+        identity::keys::keys_for(&config::Environment::Test),
+        owner_id,
+        identity::session::SessionAuth {
+            amr: vec!["pwd".into(), "otp".into()],
+            mfa_at: Some(chrono::Utc::now().timestamp() - 360),
+        },
+        &identity::sessions::ClientMeta::default(),
+    )
+    .await
+    .unwrap();
+    for hold_path in [hold_path.clone(), conversation_hold.clone()] {
+        let response = step_up_app
+            .clone()
+            .oneshot(put_hold(
+                hold_path,
+                &stale_mfa_session.access_token,
+                serde_json::json!({"held":true}),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        let body: serde_json::Value =
+            serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes())
+                .unwrap();
+        assert_eq!(body["code"], "mfa_step_up_required");
+    }
+    for held in [true, false] {
+        assert_eq!(
+            app.clone()
+                .oneshot(put_hold(
+                    conversation_hold.clone(),
+                    &viewer.access_token,
+                    serde_json::json!({"held":held})
+                ))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            app.clone()
+                .oneshot(put_hold(
+                    format!("/tenant/conversations/{foreign_conversation}/legal-hold"),
+                    &owner.access_token,
+                    serde_json::json!({"held":held})
+                ))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::NOT_FOUND
+        );
+    }
+    assert_eq!(
+        app.clone()
+            .oneshot(put_hold(
+                conversation_hold.clone(),
+                &owner.access_token,
+                serde_json::json!({"held":true})
+            ))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        app.clone()
+            .oneshot(put_hold(
+                hold_path,
+                &owner.access_token,
+                serde_json::json!({"held":false})
+            ))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        app.clone()
+            .oneshot(put_hold(
+                conversation_hold,
+                &owner.access_token,
+                serde_json::json!({"held":false})
+            ))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
 
     let export = privacy::request(&pool, tenant, customer, owner_id, privacy::Kind::Export)
         .await

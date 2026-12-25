@@ -161,6 +161,7 @@ async fn run_migrations_succeeds() {
         (117, "notification email claim fixes"),
         (118, "sla"),
         (119, "aggregate versions"),
+        (120, "legal holds"),
     ];
     assert_eq!(
         rows.len(),

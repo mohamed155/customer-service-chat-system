@@ -147,6 +147,21 @@ impl Worker {
             let Some(request) = lock_request(work.conn(), tenant, id, token).await? else {
                 return Ok(());
             };
+            if legal_hold_active(work.conn(), tenant, request.customer_id).await? {
+                sqlx::query(
+                    "UPDATE privacy_requests SET status = 'held', failure_code = 'legal_hold_active',
+                        attempts = greatest(attempts - 1, 0),
+                        lease_token = NULL, lease_until = NULL, updated_at = now()
+                     WHERE tenant_id = $1 AND id = $2 AND lease_token = $3",
+                )
+                .bind(tenant)
+                .bind(id)
+                .bind(token)
+                .execute(work.conn())
+                .await?;
+                work.commit().await?;
+                return Ok(());
+            }
             let started = sqlx::query(
                 "INSERT INTO privacy_request_steps (tenant_id, request_id, step_name, status, attempts)
                  VALUES ($1, $2, $3, 'running', 1)
@@ -348,6 +363,23 @@ impl Worker {
         }
         Ok(())
     }
+}
+
+/// Locks the customer, then every linked conversation in ascending ID order.
+async fn legal_hold_active(
+    conn: &mut PgConnection,
+    tenant: Uuid,
+    customer: Uuid,
+) -> sqlx::Result<bool> {
+    let Some(customer_hold) =
+        customers::customer_privacy::lock_legal_hold(conn, tenant, customer).await?
+    else {
+        return Ok(false);
+    };
+    if customer_hold.held_at.is_some() {
+        return Ok(true);
+    }
+    conversations::customer_privacy::lock_customer_holds(conn, tenant, customer).await
 }
 
 async fn lock_request(
