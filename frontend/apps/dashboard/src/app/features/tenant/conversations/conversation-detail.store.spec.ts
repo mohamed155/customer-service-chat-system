@@ -289,6 +289,60 @@ describe('ConversationDetailStore', () => {
     expect(store.conflictReason()).toBe('status');
   });
 
+  it('reports a rejected combined patch without replacing an already newer conversation', async () => {
+    api.get.mockReturnValue(of({ data: mockConversation }));
+    api.getTimeline.mockReturnValue(of({ data: { items: [], nextCursor: null, hasMore: false } }));
+    api.getToolActivity.mockReturnValue(of({ data: { items: [] } }));
+    api.addMessage.mockReturnValue(
+      of({
+        data: {
+          message: mockMessages[0],
+          conversation: {
+            status: 'open' as ConversationStatus,
+            lastActivityAt: '2026-07-13T11:00:00Z',
+            version: 3,
+          },
+        },
+      }),
+    );
+    api.patch.mockReturnValue(
+      throwError(() => ({
+        code: 'version_conflict',
+        message: 'Changed elsewhere',
+        status: 409,
+        details: [
+          {
+            code: 'version_conflict',
+            current: {
+              id: 'c1',
+              version: 2,
+              customer: { id: 'cu1', display_name: 'Maya Chen' },
+              channel: 'web_chat',
+              status: 'resolved',
+              assignee: null,
+              last_message: null,
+              last_activity_at: '2026-07-13T10:05:00Z',
+              created_at: '2026-07-13T09:00:00Z',
+              participants: [],
+            },
+          },
+        ],
+      })),
+    );
+
+    const store = TestBed.inject(ConversationDetailStore);
+    store.load('c1');
+    await vi.waitFor(() => expect(store.conversation()).toBeTruthy());
+    store.addMessage('c1', { kind: 'reply', body: 'Sent while PATCH was pending' });
+    const newerConversation = store.conversation();
+    store.patchStatus('c1', 'pending');
+
+    expect(store.conversation()).toBe(newerConversation);
+    expect(store.conversation()?.version).toBe(3);
+    expect(store.error()?.code).toBe('version_conflict');
+    expect(store.conflictReason()).toBe('multiple');
+  });
+
   it('ignores a conflict snapshot for another conversation or an older version', async () => {
     api.get.mockReturnValue(of({ data: mockConversation }));
     api.getTimeline.mockReturnValue(of({ data: { items: [], nextCursor: null, hasMore: false } }));
@@ -370,6 +424,63 @@ describe('ConversationDetailStore', () => {
     expect(store.conflictReason()).toBe('activity');
     expect(api.getTimeline).toHaveBeenCalledTimes(2);
     expect(store.timeline()).toEqual([mockMessages[0]]);
+    expect(store.conflictReason()).toBe('activity');
+  });
+
+  it('keeps a reply sent while the conflict timeline reload is in flight', async () => {
+    const reload = new Subject<{
+      data: { items: Message[]; nextCursor: string | null; hasMore: boolean };
+    }>();
+    api.get.mockReturnValue(of({ data: mockConversation }));
+    api.getTimeline
+      .mockReturnValueOnce(of({ data: { items: [], nextCursor: null, hasMore: false } }))
+      .mockReturnValueOnce(reload);
+    api.getToolActivity.mockReturnValue(of({ data: { items: [] } }));
+    api.addMessage.mockReturnValue(
+      of({
+        data: {
+          message: mockMessages[0],
+          conversation: {
+            status: 'open' as ConversationStatus,
+            lastActivityAt: '2026-07-13T11:00:00Z',
+            version: 3,
+          },
+        },
+      }),
+    );
+    api.patch.mockReturnValue(
+      throwError(() => ({
+        code: 'version_conflict',
+        message: 'Changed elsewhere',
+        status: 409,
+        details: [
+          {
+            current: {
+              id: 'c1',
+              version: 2,
+              customer: { id: 'cu1', display_name: 'Maya Chen' },
+              channel: 'web_chat',
+              status: 'open',
+              assignee: { membership_id: 'm1', display_name: 'Alice', active: true },
+              last_message: null,
+              last_activity_at: '2026-07-13T10:05:00Z',
+              created_at: '2026-07-13T09:00:00Z',
+              participants: [],
+            },
+          },
+        ],
+      })),
+    );
+    const store = TestBed.inject(ConversationDetailStore);
+    store.load('c1');
+    await vi.waitFor(() => expect(store.conversation()).toBeTruthy());
+    store.patchStatus('c1', 'pending');
+
+    expect(api.getTimeline).toHaveBeenCalledTimes(2);
+    store.addMessage('c1', { kind: 'reply', body: 'Concurrent reply' });
+    reload.next({ data: { items: [mockMessages[1]], nextCursor: null, hasMore: false } });
+
+    expect(store.timeline().map((message) => message.id)).toEqual(['msg2', 'msg3']);
     expect(store.conflictReason()).toBe('activity');
   });
 

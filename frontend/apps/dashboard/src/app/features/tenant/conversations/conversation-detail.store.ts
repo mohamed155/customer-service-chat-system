@@ -129,9 +129,12 @@ export const ConversationDetailStore = signalStore(
     const loadTimeline = rxMethod<string>(
       pipe(
         tap(() => patchState(store, { loadingTimeline: true, timelineError: null })),
-        switchMap((id) =>
-          api.getTimeline(id).pipe(
-            map(({ data }) => data),
+        switchMap((id) => {
+          const messagesAtRequest = new Set(
+            store.timelinePages().flatMap((page) => page.items.map((message) => message.id)),
+          );
+          return api.getTimeline(id).pipe(
+            map(({ data }) => ({ data, messagesAtRequest })),
             catchError((err: unknown) => {
               patchState(store, {
                 loadingTimeline: false,
@@ -139,14 +142,18 @@ export const ConversationDetailStore = signalStore(
               });
               return of(null);
             }),
-          ),
-        ),
-        tap((result) => {
-          if (result) {
+          );
+        }),
+        tap((response) => {
+          if (response) {
+            const { data: result, messagesAtRequest } = response;
+            const messagesAddedDuringRequest = store
+              .timelinePages()
+              .flatMap((page) => page.items)
+              .filter((message) => !messagesAtRequest.has(message.id));
+            const items = mergeMessagesById(result.items, messagesAddedDuringRequest);
             patchState(store, {
-              timelinePages: [
-                { items: result.items, cursor: result.nextCursor, hasMore: result.hasMore },
-              ],
+              timelinePages: [{ items, cursor: result.nextCursor, hasMore: result.hasMore }],
               loadingTimeline: false,
             });
           }
@@ -487,7 +494,11 @@ export const ConversationDetailStore = signalStore(
         if (previous.assignee?.membershipId !== current.assignee?.membershipId)
           changed.push('assignee');
         if (previous.lastActivityAt !== current.lastActivityAt) changed.push('activity');
-        if (current.version <= stored.version) return;
+        if (current.version < stored.version) {
+          patchState(store, { error, conflictReason: 'multiple' });
+          return;
+        }
+        if (current.version === stored.version) return;
         patchState(store, {
           conversation: current,
           error,
@@ -565,6 +576,13 @@ export const ConversationDetailStore = signalStore(
   }),
   withTenantScope({ initialState }),
 );
+
+function mergeMessagesById(refreshed: Message[], addedDuringRequest: Message[]): Message[] {
+  const messages = new Map<string, Message>();
+  for (const message of addedDuringRequest) messages.set(message.id, message);
+  for (const message of refreshed) messages.set(message.id, message);
+  return [...messages.values()];
+}
 
 function tryParseJson(text: string): Record<string, unknown> | null {
   try {

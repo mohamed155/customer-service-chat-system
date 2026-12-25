@@ -3805,6 +3805,53 @@ async fn patch_rollback_on_duplicate_conflict() {
 
 #[tokio::test]
 #[serial_test::serial(customers_db)]
+async fn attaching_channel_identifier_bumps_customer_version_and_stales_patch() {
+    let Some(pool) = get_pool().await else { return };
+    setup(&pool).await;
+    let tenant_id = seed_tenant(&pool, "Customer Identifier Version").await;
+    let user_id = seed_admin(&pool, tenant_id, "customer-identifier-version@example.com").await;
+    let customer_id = seed_customer(
+        &pool,
+        tenant_id,
+        "Identifier Version Customer",
+        None,
+        Some("+15553330000"),
+    )
+    .await;
+
+    let mut tx = db::UnitOfWork::begin_for_tenant(&pool, tenant_id)
+        .await
+        .expect("tenant unit of work should begin");
+    customers::queries::attach_identifier_in_tx(
+        &mut tx,
+        tenant_id,
+        customer_id,
+        "whatsapp",
+        "+15553330000",
+    )
+    .await
+    .expect("channel identifier should attach");
+    tx.commit().await.expect("identifier update should commit");
+
+    let patch = send(
+        pool,
+        json_request(
+            &format!("/api/v1/tenant/customers/{customer_id}"),
+            Method::PATCH,
+            user_id,
+            tenant_id,
+            serde_json::json!({"version": 1, "display_name": "Stale update"}),
+        ),
+    )
+    .await;
+    assert_eq!(patch.status(), StatusCode::CONFLICT);
+    let body = body_json(patch).await;
+    assert_eq!(body["error"]["code"], "version_conflict");
+    assert_eq!(body["error"]["details"][0]["current"]["version"], 2);
+}
+
+#[tokio::test]
+#[serial_test::serial(customers_db)]
 async fn concurrent_customer_patches_with_same_version_yield_one_success_and_one_conflict() {
     let Some(pool) = get_pool().await else { return };
     setup(&pool).await;

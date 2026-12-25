@@ -807,18 +807,6 @@ pub async fn patch_conversation(
                 .into_response();
         }
     };
-    if let Err(error) = sqlx::query(
-        "SELECT pg_advisory_xact_lock(hashtext('escalations.routing'), hashtext($1::text))",
-    )
-    .bind(ctx.tenant_id.to_string())
-    .execute(&mut **tx)
-    .await
-    {
-        tracing::error!(%error, "failed to take tenant routing lock for conversation patch");
-        return ApiError::internal_error("Failed to update conversation")
-            .with_request_id(&ctx.request_id)
-            .into_response();
-    }
     let mut unit = PgUnit::new(&mut tx);
 
     match unit.find_live(ctx.tenant_id, id).await {
