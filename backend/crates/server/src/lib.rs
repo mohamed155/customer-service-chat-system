@@ -39,6 +39,7 @@ mod password_reset;
 pub mod privacy_ports;
 pub mod rate_limit;
 pub mod rate_limit_audit;
+pub mod retention_ports;
 pub mod router;
 pub mod run_mode;
 pub mod secret_maintenance;

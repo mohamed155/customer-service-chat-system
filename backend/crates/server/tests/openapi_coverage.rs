@@ -84,6 +84,11 @@ const EXPECTED: &[(&str, &str)] = &[
     ("POST", "/platform/ai/config/test"),
     // Tenant profile
     ("GET", "/tenant"),
+    // Retention policy and safe run history
+    ("GET", "/tenant/retention"),
+    ("PUT", "/tenant/retention"),
+    ("DELETE", "/tenant/retention/pending/{changeId}"),
+    ("GET", "/tenant/retention/runs"),
     // Customers
     ("GET", "/tenant/customers"),
     ("POST", "/tenant/customers"),

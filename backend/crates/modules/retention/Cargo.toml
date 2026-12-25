@@ -1,0 +1,32 @@
+[package]
+name = "retention"
+publish.workspace = true
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+ai = { path = "../ai" }
+audit-log = { path = "../../shared/audit-log" }
+db = { path = "../../shared/db" }
+axum.workspace = true
+async-trait.workspace = true
+chrono.workspace = true
+kernel = { path = "../../shared/kernel" }
+serde.workspace = true
+serde_json.workspace = true
+sqlx = { workspace = true, features = ["postgres", "uuid", "chrono"] }
+tenancy = { path = "../tenancy" }
+conversations = { path = "../conversations" }
+escalations = { path = "../escalations" }
+feedback = { path = "../feedback" }
+tools = { path = "../tools" }
+whatsapp = { path = "../whatsapp" }
+authz = { path = "../authz" }
+identity = { path = "../identity" }
+tokio.workspace = true
+tracing.workspace = true
+utoipa.workspace = true
+uuid.workspace = true
+
+[lints]
+workspace = true

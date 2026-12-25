@@ -249,6 +249,23 @@
         "privacy_request_steps"
       ]
     },
+    "retention": {
+      "dependsOn": [
+        "ai",
+        "authz",
+        "conversations",
+        "escalations",
+        "feedback",
+        "identity",
+        "tenancy",
+        "tools",
+        "whatsapp"
+      ],
+      "tables": [
+        "tenant_retention_policies",
+        "retention_batch_outcomes"
+      ]
+    },
     "tenancy": {
       "dependsOn": [
         "authz",

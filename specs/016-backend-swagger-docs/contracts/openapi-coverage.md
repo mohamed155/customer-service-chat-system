@@ -61,6 +61,15 @@ This is the authoritative inventory of every endpoint the OpenAPI document MUST 
 |--------|------|---------|---------|--------|----------|------------|
 | GET | `/tenant` | — | 200 (tenant profile) | 401, 403 | cookie | `overview.view` |
 
+## Tenant — retention (tag: retention)
+
+| Method | Path | Request | Success | Errors | Security | Permission |
+|--------|------|---------|---------|--------|----------|------------|
+| GET | `/tenant/retention` | — | 200 `PolicyResponse` | 403, 500 | cookie | `settings.manage` |
+| PUT | `/tenant/retention` | `ReplacePolicyRequest` (currently only `conversations_messages`) | 200 `PolicyResponse` | 400, 403, 422, 500 | cookie | `settings.manage` |
+| DELETE | `/tenant/retention/pending/{changeId}` | path `changeId: uuid` | 204 | 403, 404, 409, 500 | cookie | `settings.manage` |
+| GET | `/tenant/retention/runs` | query `RunQuery` | 200 `RunPage` | 400, 403, 422, 500 | cookie | `settings.manage` |
+
 ## Tenant — customers (tag: customers)
 
 | Method | Path | Request | Success | Errors | Security | Permission |

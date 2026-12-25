@@ -490,6 +490,21 @@ async fn seed_graph(seed: &PgPool) -> Graph {
         &[tenant, privacy_request],
     )
     .await;
+    sqlx::query(
+        "INSERT INTO tenant_retention_policies (tenant_id, category) VALUES ($1, 'conversations_messages')",
+    )
+    .bind(tenant)
+    .execute(seed)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO retention_batch_outcomes (tenant_id, category, cutoff, lease_token)
+         VALUES ($1, 'conversations_messages', now(), gen_random_uuid())",
+    )
+    .bind(tenant)
+    .execute(seed)
+    .await
+    .unwrap();
     Graph {
         tenant,
         customer,
@@ -944,6 +959,20 @@ fn entries() -> Vec<Entry> {
             row: |g| g.privacy_step,
             insert_sql: "INSERT INTO privacy_request_steps (tenant_id, request_id, step_name, status) VALUES ($1,$2,'probe','running')",
             args: |g| vec![g.privacy_request],
+        },
+        Entry {
+            table: "tenant_retention_policies",
+            id_column: "tenant_id",
+            row: |g| g.tenant,
+            insert_sql: "INSERT INTO tenant_retention_policies (tenant_id, category) VALUES ($1, 'conversations_messages')",
+            args: |_| vec![],
+        },
+        Entry {
+            table: "retention_batch_outcomes",
+            id_column: "tenant_id",
+            row: |g| g.tenant,
+            insert_sql: "INSERT INTO retention_batch_outcomes (tenant_id, category, cutoff, lease_token) VALUES ($1, 'conversations_messages', now(), gen_random_uuid())",
+            args: |_| vec![],
         },
     ]
 }

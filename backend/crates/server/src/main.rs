@@ -541,6 +541,14 @@ fn spawn_workers(
         "privacy request worker"
     });
 
+    let retention_pool = state.db.clone();
+    let retention_notifications = Arc::new(server::retention_ports::NotificationPort)
+        as Arc<dyn retention::application::NotificationScrubber>;
+    workers.spawn(async move {
+        retention::run(retention_pool, retention_notifications).await;
+        "retention worker"
+    });
+
     workers.spawn(async move {
         let _ = delivery_worker.await;
         "delivery worker"

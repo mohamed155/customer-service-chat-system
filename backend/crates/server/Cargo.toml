@@ -40,6 +40,7 @@ tools = { path = "../modules/tools" }
 whatsapp = { path = "../modules/whatsapp" }
 widgets = { path = "../modules/widgets" }
 privacy = { path = "../modules/privacy" }
+retention = { path = "../modules/retention" }
 storage = { path = "../shared/storage" }
 uuid = { workspace = true }
 tokio.workspace = true
