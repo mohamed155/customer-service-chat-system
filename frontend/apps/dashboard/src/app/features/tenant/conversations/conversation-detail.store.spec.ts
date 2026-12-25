@@ -201,6 +201,7 @@ describe('ConversationDetailStore', () => {
           conversation: {
             status: 'open' as ConversationStatus,
             lastActivityAt: '2026-07-13T11:00:00Z',
+            version: 2,
           },
         },
       }),
@@ -222,6 +223,34 @@ describe('ConversationDetailStore', () => {
       expect(store.submitting()).toBe(false);
     });
     expect(store.timelinePages().length).toBeGreaterThanOrEqual(1);
+    expect(store.conversation()?.version).toBe(2);
+  });
+
+  it('copies the conversation version after adding an internal note', async () => {
+    api.get.mockReturnValue(of({ data: mockConversation }));
+    api.getTimeline.mockReturnValue(of({ data: { items: [], nextCursor: null, hasMore: false } }));
+    api.getToolActivity.mockReturnValue(of({ data: { items: [] } }));
+    api.addMessage.mockReturnValue(
+      of({
+        data: {
+          message: mockMessages[0],
+          conversation: {
+            status: 'open' as ConversationStatus,
+            lastActivityAt: '2026-07-13T11:00:00Z',
+            version: 2,
+          },
+        },
+      }),
+    );
+
+    const store = TestBed.inject(ConversationDetailStore);
+    store.load('c1');
+    await vi.waitFor(() => expect(store.conversation()).toBeTruthy());
+    store.addMessage('c1', { kind: 'note', body: 'Internal note' });
+
+    expect(store.conversation()?.version).toBe(2);
+    expect(store.conversation()?.status).toBe(mockConversation.status);
+    expect(store.conversation()?.lastActivityAt).toBe(mockConversation.lastActivityAt);
   });
 
   it('sets error when addMessage fails', async () => {

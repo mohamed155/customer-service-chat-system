@@ -132,8 +132,16 @@ pub async fn escalate(
         }
     };
 
-    // assigned_membership_id is a UUID column; decoding it as String failed
-    // (500) as soon as a conversation was assigned, e.g. on a second escalate.
+    // Match claim_in_tx's lock order: tenant routing lock, then conversation.
+    // Keeping this order avoids a routing/conversation deadlock when claims race
+    // with a new escalation.
+    if let Err(error) = queries::take_tenant_routing_lock_in_tx(&mut tx, ctx.tenant_id).await {
+        tracing::error!(%error, "escalate: lock tenant routing failed");
+        return ApiError::internal_error("Failed to escalate conversation")
+            .with_request_id(&ctx.request_id)
+            .into_response();
+    }
+
     if let Err(error) =
         conversations::directory::lock_for_update(tx.conn(), ctx.tenant_id, conversation_id).await
     {

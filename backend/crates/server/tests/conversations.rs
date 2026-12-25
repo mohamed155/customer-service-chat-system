@@ -2081,10 +2081,20 @@ async fn reply_waiting_behind_resolve_reopens_the_newly_resolved_conversation() 
     )
     .await;
 
-    let mut resolver = pool.begin().await.unwrap();
-    sqlx::query("SELECT id FROM conversations WHERE id = $1 FOR UPDATE")
-        .bind(conversation_id)
-        .execute(&mut *resolver)
+    let mut resolver = db::UnitOfWork::begin_for_tenant(&pool, tenant_id)
+        .await
+        .unwrap();
+    let locked_id: Uuid = sqlx::query_scalar(
+        "SELECT id FROM conversations WHERE tenant_id = $1 AND id = $2 FOR UPDATE",
+    )
+    .bind(tenant_id)
+    .bind(conversation_id)
+    .fetch_one(resolver.conn())
+    .await
+    .unwrap();
+    assert_eq!(locked_id, conversation_id);
+    let resolver_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(resolver.conn())
         .await
         .unwrap();
 
@@ -2102,12 +2112,37 @@ async fn reply_waiting_behind_resolve_reopens_the_newly_resolved_conversation() 
         )
         .await
     });
-    tokio::time::sleep(Duration::from_millis(25)).await;
-    sqlx::query("UPDATE conversations SET status = 'resolved' WHERE id = $1")
-        .bind(conversation_id)
-        .execute(&mut *resolver)
-        .await
-        .unwrap();
+    let seed = db::testing::seed_pool();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            let waiting: bool = sqlx::query_scalar(
+                "SELECT EXISTS (
+                    SELECT 1 FROM pg_stat_activity
+                    WHERE $1 = ANY(pg_blocking_pids(pid))
+                )",
+            )
+            .bind(resolver_pid)
+            .fetch_one(&seed)
+            .await
+            .unwrap();
+            if waiting {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("reply request should block on the locked conversation row");
+
+    let updated = sqlx::query(
+        "UPDATE conversations SET status = 'resolved' WHERE tenant_id = $1 AND id = $2",
+    )
+    .bind(tenant_id)
+    .bind(conversation_id)
+    .execute(resolver.conn())
+    .await
+    .unwrap();
+    assert_eq!(updated.rows_affected(), 1);
     resolver.commit().await.unwrap();
 
     let response = reply.await.unwrap();

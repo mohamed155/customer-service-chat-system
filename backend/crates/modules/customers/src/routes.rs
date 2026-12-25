@@ -416,9 +416,16 @@ pub async fn get_customer(
             Option<sqlx::types::chrono::DateTime<sqlx::types::chrono::Utc>>,
             Option<sqlx::types::chrono::DateTime<sqlx::types::chrono::Utc>>,
             i64,
+            serde_json::Value,
         ),
     >(
-        "SELECT id, display_name, email::text AS email, phone, metadata, created_at, updated_at, erasure_pending_at, erased_at, version \
+        "SELECT id, display_name, email::text AS email, phone, metadata, created_at, updated_at, erasure_pending_at, erased_at, version, \
+         (SELECT COALESCE(jsonb_agg(jsonb_build_object(\
+             'id', identifier.id, 'channel', identifier.channel, 'identifier', identifier.identifier\
+         ) ORDER BY identifier.created_at, identifier.id), '[]'::jsonb) \
+          FROM customer_channel_identifiers identifier \
+          WHERE identifier.customer_id = customers.id AND identifier.tenant_id = customers.tenant_id \
+            AND identifier.deleted_at IS NULL) AS identifiers \
          FROM customers \
          WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL",
     )
@@ -441,26 +448,6 @@ pub async fn get_customer(
         }
     };
 
-    let identifier_rows = match sqlx::query(
-        "SELECT id, channel, identifier \
-         FROM customer_channel_identifiers \
-         WHERE customer_id = $1 AND tenant_id = $2 AND deleted_at IS NULL \
-         ORDER BY created_at, id",
-    )
-    .bind(customer_id)
-    .bind(ctx.tenant_id)
-    .fetch_all(tx.conn())
-    .await
-    {
-        Ok(rows) => rows,
-        Err(error) => {
-            tracing::error!(%error, "failed to fetch customer identifiers");
-            return kernel::ApiError::internal_error("Failed to fetch customer identifiers")
-                .with_request_id(&ctx.request_id)
-                .into_response();
-        }
-    };
-
     if let Err(error) = tx.commit().await {
         tracing::error!(%error, "failed to commit get_customer transaction");
         return kernel::ApiError::internal_error("Failed to fetch customer")
@@ -468,14 +455,15 @@ pub async fn get_customer(
             .into_response();
     }
 
-    let identifiers: Vec<ChannelIdentifier> = identifier_rows
-        .iter()
-        .map(|row| ChannelIdentifier {
-            id: row.get("id"),
-            channel: row.get("channel"),
-            identifier: row.get("identifier"),
-        })
-        .collect();
+    let identifiers: Vec<ChannelIdentifier> = match serde_json::from_value(row.10) {
+        Ok(identifiers) => identifiers,
+        Err(error) => {
+            tracing::error!(%error, "failed to decode customer identifiers");
+            return kernel::ApiError::internal_error("Failed to fetch customer")
+                .with_request_id(&ctx.request_id)
+                .into_response();
+        }
+    };
 
     let channels: Vec<String> = identifiers.iter().map(|i| i.channel.clone()).collect();
 
