@@ -68,7 +68,7 @@ pub async fn get_policy(pool: &PgPool, tenant_id: Uuid) -> sqlx::Result<PolicyRe
     let mut work = db::UnitOfWork::begin_for_tenant(pool, tenant_id).await?;
     let mut policies = Vec::with_capacity(CATEGORIES.len());
     for category in CATEGORIES {
-        activate_pending(work.conn(), tenant_id, None, category).await?;
+        activate_pending_on_conn(work.conn(), tenant_id, None, category).await?;
         let row: Option<PolicyDbRow> = sqlx::query_as(
             "SELECT enabled, period_days, pending_change_id, pending_effective_at
              FROM tenant_retention_policies WHERE tenant_id = $1 AND category = $2",
@@ -135,7 +135,7 @@ pub async fn replace_policy(
         .bind(category.as_str())
         .execute(work.conn())
         .await?;
-        activate_pending(work.conn(), tenant_id, Some(actor), category).await?;
+        activate_pending_on_conn(work.conn(), tenant_id, Some(actor), category).await?;
         let current: (bool, Option<i32>) = sqlx::query_as(
             "SELECT enabled, period_days FROM tenant_retention_policies
          WHERE tenant_id = $1 AND category = $2 FOR UPDATE",
@@ -331,7 +331,7 @@ impl From<RunRow> for RunView {
     }
 }
 
-async fn activate_pending(
+pub async fn activate_pending_on_conn(
     conn: &mut sqlx::PgConnection,
     tenant: Uuid,
     actor: Option<Uuid>,

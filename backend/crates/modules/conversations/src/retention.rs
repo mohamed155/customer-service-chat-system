@@ -39,6 +39,7 @@ pub struct AttachmentDeletionIntent {
     pub conversation_id: Uuid,
     pub customer_id: Option<Uuid>,
     pub storage_key: String,
+    pub intent_at: chrono::DateTime<chrono::Utc>,
     pub lease_token: Uuid,
 }
 
@@ -188,7 +189,22 @@ pub async fn lease_attachment_deletion(
     if intent_at.is_none() && (!policy_enabled || !eligible) {
         return Ok(None);
     }
-    if intent_at.is_some() && !finished {
+    let valid_intent = if let Some(intent_at) = intent_at {
+        sqlx::query_scalar::<_, bool>(
+            "SELECT $3 AND closed_at IS NOT NULL AND closed_at <= $4 AND last_activity_at <= $4
+             FROM conversations WHERE tenant_id=$1 AND id=$2",
+        )
+        .bind(tenant_id)
+        .bind(conversation_id)
+        .bind(finished)
+        .bind(intent_at)
+        .fetch_optional(&mut *conn)
+        .await?
+        .unwrap_or(false)
+    } else {
+        false
+    };
+    if intent_at.is_some() && !valid_intent {
         sqlx::query(
             "UPDATE message_attachments SET retention_delete_intent_at=NULL, retention_delete_attempts=0,
              retention_delete_next_attempt_at=NULL, retention_delete_lease_token=NULL, retention_delete_lease_until=NULL
@@ -208,6 +224,7 @@ pub async fn lease_attachment_deletion(
         conversation_id,
         customer_id,
         storage_key,
+        intent_at: intent_at.unwrap_or_else(chrono::Utc::now),
         lease_token,
     }))
 }
@@ -250,9 +267,7 @@ pub async fn complete_attachment_deletion(
     Ok(deleted)
 }
 
-/// Locks an attachment intent through the object-store operation and confirms its lease is live.
-/// The caller must use the same transaction for deletion completion or retry release so a hold or
-/// reopen cannot cancel this intent after the check but before storage deletion starts.
+/// Confirms the intent and current conversation authorization immediately before storage access.
 pub async fn lock_current_attachment_deletion(
     conn: &mut PgConnection,
     tenant_id: Uuid,
@@ -268,10 +283,28 @@ pub async fn lock_current_attachment_deletion(
             return Ok(false);
         }
     }
-    let current_parent =
-        super::customer_privacy::lock_legal_hold(conn, tenant_id, intent.conversation_id).await?;
-    if !current_parent.is_some_and(|(customer_id, held)| customer_id == intent.customer_id && !held)
-    {
+    let current_parent: Option<(Option<Uuid>, bool, bool)> = sqlx::query_as(
+        "SELECT c.customer_id, c.legal_hold_at IS NOT NULL,
+                COALESCE((c.status IN ('resolved','closed') AND c.closed_at IS NOT NULL
+                 AND c.closed_at <= $3 AND c.last_activity_at <= $3)
+                OR (c.status IN ('open','pending') AND c.closed_at IS NULL
+                    AND a.retention_delete_lease_token=$4
+                    AND a.retention_delete_lease_until > now()), false)
+         FROM conversations c
+         JOIN messages m ON m.tenant_id=c.tenant_id AND m.conversation_id=c.id
+         JOIN message_attachments a ON a.tenant_id=m.tenant_id AND a.message_id=m.id
+         WHERE c.tenant_id=$1 AND c.id=$2 AND a.id=$5",
+    )
+    .bind(tenant_id)
+    .bind(intent.conversation_id)
+    .bind(intent.intent_at)
+    .bind(intent.lease_token)
+    .bind(intent.attachment_id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    if !current_parent.is_some_and(|(customer_id, held, valid)| {
+        customer_id == intent.customer_id && !held && valid
+    }) {
         return Ok(false);
     }
     let current: Option<Uuid> = sqlx::query_scalar(
@@ -288,6 +321,63 @@ pub async fn lock_current_attachment_deletion(
     Ok(current.is_some())
 }
 
+/// Defers an ambiguous storage outcome while retaining its lease until lease expiry.
+pub async fn defer_unknown_attachment_deletion(
+    conn: &mut PgConnection,
+    tenant_id: Uuid,
+    intent: &AttachmentDeletionIntent,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE message_attachments a SET retention_delete_intent_at=NULL,
+         retention_delete_attempts=0, retention_delete_next_attempt_at=NULL,
+         retention_delete_lease_token=NULL, retention_delete_lease_until=NULL
+         WHERE a.tenant_id=$1 AND a.id=$2 AND a.retention_delete_lease_token=$3
+           AND NOT EXISTS (SELECT 1 FROM messages m JOIN conversations c
+             ON c.tenant_id=m.tenant_id AND c.id=m.conversation_id
+             WHERE m.tenant_id=$1 AND m.id=a.message_id
+               AND c.status IN ('resolved','closed') AND c.closed_at IS NOT NULL
+               AND c.closed_at <= $4 AND c.last_activity_at <= $4)",
+    )
+    .bind(tenant_id)
+    .bind(intent.attachment_id)
+    .bind(intent.lease_token)
+    .bind(intent.intent_at)
+    .execute(&mut *conn)
+    .await?;
+    sqlx::query(
+        "UPDATE message_attachments SET retention_delete_attempts=retention_delete_attempts+1,
+         retention_delete_next_attempt_at=now()+LEAST(interval '1 hour', interval '1 minute' * power(2, LEAST(retention_delete_attempts, 6)))
+         WHERE tenant_id=$1 AND id=$2 AND retention_delete_lease_token=$3
+           AND EXISTS (SELECT 1 FROM messages m JOIN conversations c
+             ON c.tenant_id=m.tenant_id AND c.id=m.conversation_id
+             WHERE m.tenant_id=$1 AND m.id=message_attachments.message_id
+               AND c.status IN ('resolved','closed') AND c.closed_at IS NOT NULL
+               AND c.closed_at <= $4 AND c.last_activity_at <= $4)",
+    ).bind(tenant_id).bind(intent.attachment_id).bind(intent.lease_token).bind(intent.intent_at)
+        .execute(conn).await?;
+    Ok(())
+}
+
+/// Backs off an intent whose storage key cannot be verified without exposing the key.
+pub async fn defer_unverifiable_attachment_deletion(
+    conn: &mut PgConnection,
+    tenant_id: Uuid,
+    intent: &AttachmentDeletionIntent,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE message_attachments SET retention_delete_attempts=retention_delete_attempts+1,
+         retention_delete_next_attempt_at=now()+interval '24 hours',
+         retention_delete_lease_token=NULL, retention_delete_lease_until=NULL
+         WHERE tenant_id=$1 AND id=$2 AND retention_delete_lease_token=$3",
+    )
+    .bind(tenant_id)
+    .bind(intent.attachment_id)
+    .bind(intent.lease_token)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
 /// Releases an intent after a retryable storage failure, with capped exponential backoff.
 pub async fn retry_attachment_deletion(
     conn: &mut PgConnection,
@@ -295,11 +385,33 @@ pub async fn retry_attachment_deletion(
     intent: &AttachmentDeletionIntent,
 ) -> sqlx::Result<()> {
     sqlx::query(
+        "UPDATE message_attachments a SET retention_delete_intent_at=NULL,
+         retention_delete_attempts=0, retention_delete_next_attempt_at=NULL,
+         retention_delete_lease_token=NULL, retention_delete_lease_until=NULL
+         WHERE a.tenant_id=$1 AND a.id=$2 AND a.retention_delete_lease_token=$3
+           AND NOT EXISTS (SELECT 1 FROM messages m JOIN conversations c
+             ON c.tenant_id=m.tenant_id AND c.id=m.conversation_id
+             WHERE m.tenant_id=$1 AND m.id=a.message_id
+               AND c.status IN ('resolved','closed') AND c.closed_at IS NOT NULL
+               AND c.closed_at <= $4 AND c.last_activity_at <= $4)",
+    )
+    .bind(tenant_id)
+    .bind(intent.attachment_id)
+    .bind(intent.lease_token)
+    .bind(intent.intent_at)
+    .execute(&mut *conn)
+    .await?;
+    sqlx::query(
         "UPDATE message_attachments SET retention_delete_attempts=retention_delete_attempts+1,
          retention_delete_next_attempt_at=now()+LEAST(interval '1 hour', interval '1 minute' * power(2, LEAST(retention_delete_attempts, 6))),
          retention_delete_lease_token=NULL, retention_delete_lease_until=NULL
-         WHERE tenant_id=$1 AND id=$2 AND retention_delete_lease_token=$3",
-    ).bind(tenant_id).bind(intent.attachment_id).bind(intent.lease_token).execute(conn).await?;
+         WHERE tenant_id=$1 AND id=$2 AND retention_delete_lease_token=$3
+           AND EXISTS (SELECT 1 FROM messages m JOIN conversations c
+             ON c.tenant_id=m.tenant_id AND c.id=m.conversation_id
+             WHERE m.tenant_id=$1 AND m.id=message_attachments.message_id
+               AND c.status IN ('resolved','closed') AND c.closed_at IS NOT NULL
+               AND c.closed_at <= $4 AND c.last_activity_at <= $4)",
+    ).bind(tenant_id).bind(intent.attachment_id).bind(intent.lease_token).bind(intent.intent_at).execute(conn).await?;
     Ok(())
 }
 

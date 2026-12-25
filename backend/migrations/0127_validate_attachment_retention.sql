@@ -14,3 +14,7 @@ CREATE INDEX tenant_retention_policies_claim_idx
 CREATE INDEX message_attachments_retention_intent_idx
     ON message_attachments (tenant_id, retention_delete_next_attempt_at, id)
     WHERE retention_delete_intent_at IS NOT NULL;
+
+CREATE INDEX message_attachments_retention_candidate_idx
+    ON message_attachments (tenant_id, id) INCLUDE (message_id)
+    WHERE status = 'stored' AND storage_key IS NOT NULL;

@@ -157,7 +157,9 @@ fn hold_write_error(error: sqlx::Error, request_id: &str) -> ApiError {
         .to_string()
         .contains("attachment_deletion_in_progress")
     {
-        ApiError::conflict(
+        ApiError::new_with_code(
+            axum::http::StatusCode::CONFLICT,
+            "attachment_deletion_in_progress",
             "Attachment deletion is in progress; retry the hold change after it completes",
         )
         .with_request_id(request_id)
