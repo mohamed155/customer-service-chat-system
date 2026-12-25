@@ -12,8 +12,8 @@ Four categories are OFF by default and support whole-day periods 30–3650. Tigh
 
 ### 2. Exact cutoffs and status handling
 
-- Conversations/messages: `conversations.updated_at < cutoff`, status exactly `resolved` or `closed`, and `content_expired_at IS NULL`.
-- Attachments: parent conversation `updated_at < cutoff`, status exactly `resolved` or `closed`; attachment rows have no separate category clock. Attachments under `open` and `pending` are protected.
+- Conversations/messages: `GREATEST(closed_at, last_activity_at) < cutoff`, status exactly `resolved` or `closed`, and `content_expired_at IS NULL`.
+- Attachments: parent conversation `GREATEST(closed_at, last_activity_at) < cutoff`, status exactly `resolved` or `closed`; attachment rows have no separate category clock. Attachments under `open` and `pending` are protected.
 - AI logs: each generation and usage row independently uses its own `created_at < cutoff` and its own null processed marker.
 - Inactive customers: latest `messages.created_at` where `kind = 'customer'` is `< cutoff`, or `customers.created_at < cutoff` if no such message exists; exclude `erasure_pending_at`/`erased_at` customers and defer when any conversation is `open` or `pending`.
 
