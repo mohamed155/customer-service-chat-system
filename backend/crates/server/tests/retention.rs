@@ -342,6 +342,28 @@ async fn worker_scrubs_only_eligible_content_and_preserves_analytics_and_attachm
     .unwrap();
 
     let message = seed_message(tenant_id, eligible, "resolved", "private message").await;
+    sqlx::query(
+        "INSERT INTO messages (tenant_id, conversation_id, kind, body, sender_membership_id)
+         VALUES ($1, $2, 'reply', 'private staff reply', $3)",
+    )
+    .bind(tenant_id)
+    .bind(eligible)
+    .bind(membership)
+    .execute(&owner)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE conversations SET closed_at = now() - interval '60 days',
+            last_activity_at = now() - interval '60 days' WHERE tenant_id = $1 AND id = $2",
+    )
+    .bind(tenant_id)
+    .bind(eligible)
+    .execute(&owner)
+    .await
+    .unwrap();
+    let late_feedback_customer = seed_customer(tenant_id, "late feedback customer").await;
+    let late_feedback_conversation =
+        seed_conversation(tenant_id, late_feedback_customer, "closed", true).await;
     let usage_id: Uuid = sqlx::query_scalar(
         "INSERT INTO ai_usage_records
             (tenant_id, provider, model, input_tokens, output_tokens, status, streamed, latency_ms,
@@ -504,6 +526,16 @@ async fn worker_scrubs_only_eligible_content_and_preserves_analytics_and_attachm
         format!("{counts:?}|{first:?}|{response:?}|{satisfaction:?}|{tokens:?}|{channels:?}|{web_tokens:?}|{series:?}|{sla:?}|{billing_conversations:?}|{billing_tokens:?}")
     };
     let before = aggregate_snapshot().await;
+    let first_response_before =
+        analytics::queries::avg_first_response_seconds(&pool, tenant_id, from, to, None)
+            .await
+            .unwrap();
+    let response_before =
+        analytics::queries::avg_response_seconds(&pool, tenant_id, from, to, None)
+            .await
+            .unwrap();
+    assert!(first_response_before.is_some());
+    assert!(response_before.is_some());
     let notification_scrubber = server::retention_ports::NotificationPort;
     assert!(retention::infrastructure::worker::process_one_for_tenant(
         &pool,
@@ -517,6 +549,47 @@ async fn worker_scrubs_only_eligible_content_and_preserves_analytics_and_attachm
         before, after,
         "conversation content retention must preserve aggregate analytics"
     );
+
+    let late_feedback = feedback::queries::insert_feedback(
+        &pool,
+        tenant_id,
+        late_feedback_conversation,
+        Some(Uuid::now_v7()),
+        "web_chat",
+        None,
+        None,
+        5,
+        Some("late customer comment"),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(late_feedback.comment.is_none());
+    assert!(late_feedback.widget_session_id.is_none());
+
+    let late_notification = notifications::emit::NotificationRequest {
+        tenant_id,
+        kind: notifications::model::NotificationKind::AiResponseFailed,
+        subject_type: notifications::model::SubjectType::Conversation,
+        subject_id: eligible,
+        actor_membership_id: None,
+        target_membership_id: None,
+        dedupe_key: format!("late-after-retention-{}", Uuid::now_v7()),
+        title: "Copied private customer text".into(),
+        body: Some("Copied private customer details".into()),
+    };
+    let inserted_late = notifications::queries::fan_out(&pool, &late_notification, &[membership])
+        .await
+        .unwrap();
+    let late_notification_text: (String, Option<String>) =
+        sqlx::query_as("SELECT title, body FROM notifications WHERE tenant_id = $1 AND id = $2")
+            .bind(tenant_id)
+            .bind(inserted_late[0].0)
+            .fetch_one(&owner)
+            .await
+            .unwrap();
+    assert_eq!(late_notification_text.0, "Conversation update");
+    assert!(late_notification_text.1.is_none());
 
     let message_body: String =
         sqlx::query_scalar("SELECT body FROM messages WHERE tenant_id = $1 AND id = $2")
@@ -847,4 +920,177 @@ async fn worker_records_one_conversation_failure_and_continues_the_batch() {
         .await
         .unwrap();
     cleanup.commit().await.unwrap();
+}
+
+#[tokio::test]
+async fn customer_held_candidates_do_not_consume_the_retention_batch_limit() {
+    let Some(pool) = pool().await else { return };
+    let (tenant_id, _, membership) = tenant(&pool, "retention-held-page").await;
+    let owner = db::testing::seed_pool();
+    let held_customer = seed_customer(tenant_id, "held page customer").await;
+    sqlx::query(
+        "UPDATE customers SET legal_hold_at = now(), legal_hold_by_membership_id = $3,
+            legal_hold_reason = 'batch candidate coverage'
+         WHERE tenant_id = $1 AND id = $2",
+    )
+    .bind(tenant_id)
+    .bind(held_customer)
+    .bind(membership)
+    .execute(&owner)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO conversations (tenant_id, customer_id, channel, status)
+         SELECT $1, $2, 'web_chat', 'closed' FROM generate_series(1, 101)",
+    )
+    .bind(tenant_id)
+    .bind(held_customer)
+    .execute(&owner)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE conversations SET closed_at = now() - interval '60 days',
+            last_activity_at = now() - interval '60 days'
+         WHERE tenant_id = $1 AND customer_id = $2",
+    )
+    .bind(tenant_id)
+    .bind(held_customer)
+    .execute(&owner)
+    .await
+    .unwrap();
+    let eligible_customer = seed_customer(tenant_id, "eligible page customer").await;
+    let eligible = seed_conversation(tenant_id, eligible_customer, "closed", true).await;
+    sqlx::query(
+        "INSERT INTO tenant_retention_policies (tenant_id, category, enabled, period_days)
+         VALUES ($1, 'conversations_messages', true, 30)",
+    )
+    .bind(tenant_id)
+    .execute(&owner)
+    .await
+    .unwrap();
+
+    assert!(retention::infrastructure::worker::process_one_for_tenant(
+        &pool,
+        Some(tenant_id),
+        &server::retention_ports::NotificationPort,
+    )
+    .await
+    .unwrap());
+    let marker: Option<chrono::DateTime<Utc>> = sqlx::query_scalar(
+        "SELECT content_expired_at FROM conversations WHERE tenant_id = $1 AND id = $2",
+    )
+    .bind(tenant_id)
+    .bind(eligible)
+    .fetch_one(&owner)
+    .await
+    .unwrap();
+    assert!(
+        marker.is_some(),
+        "held candidates must not consume the batch limit"
+    );
+    let (scanned, skipped): (i32, i32) = sqlx::query_as(
+        "SELECT scanned, skipped FROM retention_batch_outcomes WHERE tenant_id = $1",
+    )
+    .bind(tenant_id)
+    .fetch_one(&owner)
+    .await
+    .unwrap();
+    assert_eq!((scanned, skipped), (1, 0));
+}
+
+#[tokio::test]
+async fn executable_tool_requests_defer_scrubbing_until_they_end() {
+    let Some(pool) = pool().await else { return };
+    let (tenant_id, _, _) = tenant(&pool, "retention-tools").await;
+    let owner = db::testing::seed_pool();
+    let customer = seed_customer(tenant_id, "tool customer").await;
+    let conversation = seed_conversation(tenant_id, customer, "closed", true).await;
+    let trigger_message = seed_message(tenant_id, conversation, "closed", "tool trigger").await;
+    let generation: Uuid = sqlx::query_scalar(
+        "INSERT INTO ai_generations
+            (tenant_id, conversation_id, trigger_message_id, outcome, latency_ms)
+         VALUES ($1, $2, $3, 'success', 1) RETURNING id",
+    )
+    .bind(tenant_id)
+    .bind(conversation)
+    .bind(trigger_message)
+    .fetch_one(&owner)
+    .await
+    .unwrap();
+    let request: Uuid = sqlx::query_scalar(
+        "INSERT INTO tool_requests
+            (tenant_id, conversation_id, generation_id, tool_name, tool_source, arguments,
+             status, approval_required, expires_at, chain_index)
+         VALUES ($1, $2, $3, 'lookup', 'builtin', jsonb_build_object('private', 'argument'),
+                 'awaiting_approval', true, now() - interval '1 minute', 0)
+         RETURNING id",
+    )
+    .bind(tenant_id)
+    .bind(conversation)
+    .bind(generation)
+    .fetch_one(&owner)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO tenant_retention_policies (tenant_id, category, enabled, period_days)
+         VALUES ($1, 'conversations_messages', true, 30)",
+    )
+    .bind(tenant_id)
+    .execute(&owner)
+    .await
+    .unwrap();
+
+    assert!(retention::infrastructure::worker::process_one_for_tenant(
+        &pool,
+        Some(tenant_id),
+        &server::retention_ports::NotificationPort,
+    )
+    .await
+    .unwrap());
+    let (marker, arguments): (Option<chrono::DateTime<Utc>>, serde_json::Value) = sqlx::query_as(
+        "SELECT c.content_expired_at, tr.arguments FROM conversations c
+         JOIN tool_requests tr ON tr.tenant_id = c.tenant_id AND tr.conversation_id = c.id
+         WHERE c.tenant_id = $1 AND c.id = $2 AND tr.id = $3",
+    )
+    .bind(tenant_id)
+    .bind(conversation)
+    .bind(request)
+    .fetch_one(&owner)
+    .await
+    .unwrap();
+    assert!(marker.is_none());
+    assert_eq!(arguments, serde_json::json!({"private":"argument"}));
+
+    assert!(tools::approval::sweep_expired(&pool).await.unwrap() >= 1);
+    let status: String =
+        sqlx::query_scalar("SELECT status FROM tool_requests WHERE tenant_id = $1 AND id = $2")
+            .bind(tenant_id)
+            .bind(request)
+            .fetch_one(&owner)
+            .await
+            .unwrap();
+    assert_eq!(status, "expired");
+    sqlx::query(
+        "UPDATE tenant_retention_policies SET next_run_at = now()
+         WHERE tenant_id = $1 AND category = 'conversations_messages'",
+    )
+    .bind(tenant_id)
+    .execute(&owner)
+    .await
+    .unwrap();
+    assert!(retention::infrastructure::worker::process_one_for_tenant(
+        &pool,
+        Some(tenant_id),
+        &server::retention_ports::NotificationPort,
+    )
+    .await
+    .unwrap());
+    let arguments: serde_json::Value =
+        sqlx::query_scalar("SELECT arguments FROM tool_requests WHERE tenant_id = $1 AND id = $2")
+            .bind(tenant_id)
+            .bind(request)
+            .fetch_one(&owner)
+            .await
+            .unwrap();
+    assert_eq!(arguments, serde_json::json!({}));
 }

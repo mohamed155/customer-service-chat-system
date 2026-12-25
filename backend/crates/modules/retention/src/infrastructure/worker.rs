@@ -150,6 +150,21 @@ async fn process_claimed(
             .execute(work.conn())
             .await?;
         let scrub = async {
+            let eligible = conversations::retention::lock_expiration_eligibility(
+                work.conn(),
+                tenant_id,
+                conversation_id,
+                cutoff,
+            )
+            .await?;
+            if !eligible {
+                return Ok::<bool, sqlx::Error>(false);
+            }
+            if tools::retention::has_executable_request(work.conn(), tenant_id, conversation_id)
+                .await?
+            {
+                return Ok::<bool, sqlx::Error>(false);
+            }
             let expired = conversations::retention::expire_conversation_content(
                 work.conn(),
                 tenant_id,
@@ -254,8 +269,11 @@ async fn record_batch_failure(
 ) -> sqlx::Result<()> {
     let mut work = db::UnitOfWork::begin_for_tenant(pool, tenant_id).await?;
     let days: Option<i32> = sqlx::query_scalar(
-        "SELECT period_days FROM tenant_retention_policies
-         WHERE tenant_id = $1 AND category = $2 AND enabled AND lease_token = $3 FOR UPDATE",
+        "SELECT CASE WHEN enabled THEN period_days ELSE pending_period_days END
+         FROM tenant_retention_policies
+         WHERE tenant_id = $1 AND category = $2 AND lease_token = $3
+           AND (enabled OR pending_enabled IS TRUE)
+         FOR UPDATE",
     )
     .bind(tenant_id)
     .bind(category)
@@ -287,4 +305,97 @@ async fn record_batch_failure(
         .await?;
     }
     work.commit().await
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used, clippy::unwrap_used)]
+
+    use super::*;
+
+    struct NoNotifications;
+
+    #[async_trait::async_trait]
+    impl crate::application::NotificationScrubber for NoNotifications {
+        async fn scrub_conversation(
+            &self,
+            _conn: &mut sqlx::PgConnection,
+            _tenant_id: Uuid,
+            _conversation_id: Uuid,
+            _escalation_ids: &[Uuid],
+            _tool_request_ids: &[Uuid],
+        ) -> sqlx::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn failed_pending_enable_records_the_attempted_cutoff() {
+        let Ok(database_url) = std::env::var("DATABASE_URL") else {
+            return;
+        };
+        let pool = db::lazy_pool(&database_url, 4, Duration::from_secs(5));
+        if sqlx::query("SELECT 1").execute(&pool).await.is_err() {
+            assert_ne!(std::env::var("REQUIRE_DB_TESTS").as_deref(), Ok("1"));
+            return;
+        }
+        db::testing::migrate().await;
+        let owner = db::testing::seed_pool();
+        let tenant = db::testing::insert_tenant(
+            &pool,
+            "retention-pending-failure",
+            &format!("retention-pending-{}", Uuid::now_v7().simple()),
+        )
+        .await;
+        let mut setup = db::testing::owner_tx().await;
+        sqlx::query("ALTER TABLE retention_batch_outcomes DROP CONSTRAINT IF EXISTS retention_test_reject_running")
+            .execute(&mut *setup)
+            .await
+            .unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "ALTER TABLE retention_batch_outcomes ADD CONSTRAINT retention_test_reject_running
+             CHECK (tenant_id <> '{tenant}'::uuid OR status <> 'running') NOT VALID"
+        )))
+        .execute(&mut *setup)
+        .await
+        .unwrap();
+        setup.commit().await.unwrap();
+        sqlx::query(
+            "INSERT INTO tenant_retention_policies
+                (tenant_id, category, enabled, pending_enabled, pending_period_days,
+                 pending_change_id, pending_effective_at)
+             VALUES ($1, 'conversations_messages', false, true, 47, $2,
+                     now() - interval '1 second')",
+        )
+        .bind(tenant)
+        .bind(Uuid::now_v7())
+        .execute(&owner)
+        .await
+        .unwrap();
+
+        assert!(
+            process_one_for_tenant(&pool, Some(tenant), &NoNotifications)
+                .await
+                .is_err()
+        );
+        let (status, failed, cutoff): (String, i32, chrono::DateTime<Utc>) = sqlx::query_as(
+            "SELECT status, failed, cutoff FROM retention_batch_outcomes
+             WHERE tenant_id = $1 ORDER BY started_at DESC LIMIT 1",
+        )
+        .bind(tenant)
+        .fetch_one(&owner)
+        .await
+        .unwrap();
+        let expected_cutoff = Utc::now() - ChronoDuration::days(47);
+        assert_eq!((status.as_str(), failed), ("failed", 1));
+        assert!((cutoff - expected_cutoff).num_seconds().abs() < 5);
+        let mut cleanup = db::testing::owner_tx().await;
+        sqlx::query(
+            "ALTER TABLE retention_batch_outcomes DROP CONSTRAINT retention_test_reject_running",
+        )
+        .execute(&mut *cleanup)
+        .await
+        .unwrap();
+        cleanup.commit().await.unwrap();
+    }
 }

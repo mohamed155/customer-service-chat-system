@@ -14469,6 +14469,16 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDetails'];
         };
       };
+      /** @description Retention storage unavailable */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorEnvelope'];
+          'application/problem+json': components['schemas']['ProblemDetails'];
+        };
+      };
     };
   };
   replace_policy: {
@@ -14493,6 +14503,16 @@ export interface operations {
           'application/json': components['schemas']['PolicyResponse'];
         };
       };
+      /** @description Fresh multi-factor authentication required */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorEnvelope'];
+          'application/problem+json': components['schemas']['ProblemDetails'];
+        };
+      };
       /** @description Insufficient permissions */
       403: {
         headers: {
@@ -14505,6 +14525,16 @@ export interface operations {
       };
       /** @description Invalid policy or unavailable category */
       422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorEnvelope'];
+          'application/problem+json': components['schemas']['ProblemDetails'];
+        };
+      };
+      /** @description Retention storage unavailable */
+      503: {
         headers: {
           [name: string]: unknown;
         };
@@ -14533,6 +14563,16 @@ export interface operations {
           [name: string]: unknown;
         };
         content?: never;
+      };
+      /** @description Invalid change identifier */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorEnvelope'];
+          'application/problem+json': components['schemas']['ProblemDetails'];
+        };
       };
       /** @description Insufficient permissions */
       403: {
@@ -14564,16 +14604,26 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDetails'];
         };
       };
+      /** @description Retention storage unavailable */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorEnvelope'];
+          'application/problem+json': components['schemas']['ProblemDetails'];
+        };
+      };
     };
   };
   list_runs: {
     parameters: {
-      query?: {
-        cursor?: string | null;
-        limit?: number | null;
-      };
+      query?: never;
       header?: never;
-      path?: never;
+      path: {
+        cursor: string | null;
+        limit: number | null;
+      };
       cookie?: never;
     };
     requestBody?: never;
@@ -14585,6 +14635,16 @@ export interface operations {
         };
         content: {
           'application/json': components['schemas']['RunPage'];
+        };
+      };
+      /** @description Invalid cursor or query value */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorEnvelope'];
+          'application/problem+json': components['schemas']['ProblemDetails'];
         };
       };
       /** @description Insufficient permissions */
@@ -14599,6 +14659,16 @@ export interface operations {
       };
       /** @description Invalid page limit */
       422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorEnvelope'];
+          'application/problem+json': components['schemas']['ProblemDetails'];
+        };
+      };
+      /** @description Retention storage unavailable */
+      503: {
         headers: {
           [name: string]: unknown;
         };

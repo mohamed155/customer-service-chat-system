@@ -12,15 +12,6 @@ UPDATE conversations
 ALTER TABLE conversations ENABLE TRIGGER USER;
 ALTER TABLE conversations FORCE ROW LEVEL SECURITY;
 
-CREATE INDEX conversations_retention_candidates_idx
-    ON conversations (tenant_id, GREATEST(closed_at, last_activity_at), id)
-    WHERE status IN ('resolved', 'closed')
-      AND closed_at IS NOT NULL
-      AND content_expired_at IS NULL;
-
-CREATE INDEX outbox_retention_aggregate_idx
-    ON outbox_events (tenant_id, aggregate_type, aggregate_id);
-
 CREATE FUNCTION refresh_finished_conversation_after_message() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN

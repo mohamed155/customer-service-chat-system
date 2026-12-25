@@ -44,6 +44,16 @@ pub async fn insert_feedback(
 ) -> sqlx::Result<Option<ConversationFeedbackRow>> {
     let mut uow = db::UnitOfWork::begin_for_tenant(pool, tenant_id).await?;
     let result: sqlx::Result<Option<ConversationFeedbackRow>> = async {
+        let content_expired =
+            conversations::retention::lock_content_expired(uow.conn(), tenant_id, conversation_id)
+                .await?
+                .ok_or(sqlx::Error::RowNotFound)?;
+        let widget_session_id = if content_expired {
+            None
+        } else {
+            widget_session_id
+        };
+        let comment = if content_expired { None } else { comment };
         sqlx::query_as::<_, ConversationFeedbackRow>(
             "INSERT INTO conversation_feedback \
          (tenant_id, conversation_id, widget_session_id, channel, \

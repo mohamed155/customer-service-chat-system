@@ -323,3 +323,14 @@ fn documented_set_is_non_trivially_populated() {
         );
     }
 }
+
+#[test]
+fn retention_policy_update_documents_step_up_unauthorized_response() {
+    let doc = serde_json::to_value(documented_openapi(false)).unwrap();
+    assert!(
+        doc["paths"]["/tenant/retention"]["put"]["responses"]
+            .get("401")
+            .is_some(),
+        "retention policy writes require a fresh MFA step-up"
+    );
+}

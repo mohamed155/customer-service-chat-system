@@ -22373,6 +22373,22 @@
               }
             },
             "description": "Insufficient permissions"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                },
+                "x-deprecated": true
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Retention storage unavailable"
           }
         },
         "security": [
@@ -22407,6 +22423,22 @@
             },
             "description": "Updated retention policy"
           },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                },
+                "x-deprecated": true
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Fresh multi-factor authentication required"
+          },
           "403": {
             "content": {
               "application/json": {
@@ -22438,6 +22470,22 @@
               }
             },
             "description": "Invalid policy or unavailable category"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                },
+                "x-deprecated": true
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Retention storage unavailable"
           }
         },
         "security": [
@@ -22468,6 +22516,22 @@
         "responses": {
           "204": {
             "description": "Pending change cancelled"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                },
+                "x-deprecated": true
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Invalid change identifier"
           },
           "403": {
             "content": {
@@ -22516,6 +22580,22 @@
               }
             },
             "description": "Change already effective"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                },
+                "x-deprecated": true
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Retention storage unavailable"
           }
         },
         "security": [
@@ -22533,9 +22613,9 @@
         "operationId": "list_runs",
         "parameters": [
           {
-            "in": "query",
+            "in": "path",
             "name": "cursor",
-            "required": false,
+            "required": true,
             "schema": {
               "format": "uuid",
               "type": [
@@ -22545,9 +22625,9 @@
             }
           },
           {
-            "in": "query",
+            "in": "path",
             "name": "limit",
-            "required": false,
+            "required": true,
             "schema": {
               "format": "int64",
               "type": [
@@ -22567,6 +22647,22 @@
               }
             },
             "description": "Retention batch outcomes"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                },
+                "x-deprecated": true
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Invalid cursor or query value"
           },
           "403": {
             "content": {
@@ -22599,6 +22695,22 @@
               }
             },
             "description": "Invalid page limit"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                },
+                "x-deprecated": true
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Retention storage unavailable"
           }
         },
         "security": [

@@ -41,6 +41,23 @@ pub async fn lock_legal_hold(
     .map(|row| row.map(|(held_at,)| LegalHold { held_at }))
 }
 
+/// Locks a customer against a concurrent hold change without excluding ordinary replies and
+/// notes that also need a shared customer reference while they update a conversation.
+pub async fn lock_retention_hold(
+    conn: &mut PgConnection,
+    tenant_id: Uuid,
+    customer_id: Uuid,
+) -> sqlx::Result<Option<LegalHold>> {
+    sqlx::query_as::<_, (Option<sqlx::types::chrono::DateTime<sqlx::types::chrono::Utc>>,)>(
+        "SELECT legal_hold_at FROM customers WHERE tenant_id = $1 AND id = $2 FOR SHARE",
+    )
+    .bind(tenant_id)
+    .bind(customer_id)
+    .fetch_optional(conn)
+    .await
+    .map(|row| row.map(|(held_at,)| LegalHold { held_at }))
+}
+
 /// Changes hold state under the customer lock and records the change atomically.
 pub async fn set_legal_hold(
     conn: &mut PgConnection,

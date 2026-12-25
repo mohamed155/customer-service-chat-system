@@ -166,6 +166,7 @@ async fn run_migrations_succeeds() {
         (122, "conversation retention"),
         (123, "validate conversation retention"),
         (124, "conversation retention backfill"),
+        (125, "conversation retention indexes"),
     ];
     assert_eq!(
         rows.len(),
@@ -2952,7 +2953,7 @@ async fn migration_0122_0123_retention_constraints_and_rls_are_installed() {
 }
 
 #[tokio::test]
-async fn migration_0124_retention_backfill_indexes_and_late_message_guard_are_installed() {
+async fn migration_0124_backfill_and_0125_retention_indexes_and_message_refresh_are_installed() {
     let Some(_pool) = get_pool().await else {
         return;
     };

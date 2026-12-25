@@ -147,6 +147,7 @@
     },
     "feedback": {
       "dependsOn": [
+        "conversations",
         "tenancy",
         "widgets"
       ],

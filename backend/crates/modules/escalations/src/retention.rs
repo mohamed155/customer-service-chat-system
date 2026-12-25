@@ -3,6 +3,19 @@
 use sqlx::PgConnection;
 use uuid::Uuid;
 
+/// Resolves the conversation that owns an escalation notification subject.
+pub async fn conversation_for_notification_subject(
+    conn: &mut PgConnection,
+    tenant: Uuid,
+    escalation: Uuid,
+) -> sqlx::Result<Option<Uuid>> {
+    sqlx::query_scalar("SELECT conversation_id FROM escalations WHERE tenant_id = $1 AND id = $2")
+        .bind(tenant)
+        .bind(escalation)
+        .fetch_optional(conn)
+        .await
+}
+
 /// Returns IDs of escalation subjects that can own notification text for this conversation.
 pub async fn notification_subject_ids(
     conn: &mut PgConnection,

@@ -1534,6 +1534,69 @@ async fn privacy_routes_require_permissions_confirmation_tenant_and_step_up() {
                 .unwrap();
         assert_eq!(body["code"], "mfa_step_up_required");
     }
+    let retention_response = step_up_app
+        .clone()
+        .oneshot(put_hold(
+            "/tenant/retention".into(),
+            &stale_mfa_session.access_token,
+            serde_json::json!({
+                "policies": [{
+                    "category": "conversations_messages",
+                    "enabled": true,
+                    "periodDays": 30
+                }]
+            }),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(retention_response.status(), StatusCode::UNAUTHORIZED);
+    let retention_body: serde_json::Value = serde_json::from_slice(
+        &retention_response
+            .into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes(),
+    )
+    .unwrap();
+    assert_eq!(retention_body["code"], "mfa_step_up_required");
+
+    for path in [
+        "/api/v1/tenant/retention/runs?cursor=not-a-uuid",
+        "/api/v1/tenant/retention/pending/not-a-uuid",
+    ] {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(if path.contains("/runs?") {
+                        "GET"
+                    } else {
+                        "DELETE"
+                    })
+                    .uri(path)
+                    .header("x-tenant-id", tenant.to_string())
+                    .header(
+                        "cookie",
+                        format!("__Host-app_session={}", owner.access_token),
+                    )
+                    .header("origin", ORIGIN)
+                    .header("x-requested-with", "XMLHttpRequest")
+                    .header("accept", "application/problem+json")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            response
+                .headers()
+                .get("content-type")
+                .and_then(|value| value.to_str().ok()),
+            Some("application/problem+json")
+        );
+    }
     for held in [true, false] {
         assert_eq!(
             app.clone()

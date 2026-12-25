@@ -1,6 +1,7 @@
 //! Tenant retention HTTP handlers.
 
 use authz::Permission;
+use axum::extract::rejection::{PathRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::Json;
@@ -8,6 +9,7 @@ use identity::Principal;
 use kernel::{ApiError, ApiJson, ErrorEnvelope};
 use serde::Deserialize;
 use sqlx::PgPool;
+use std::time::Duration;
 use tenancy::TenantContext;
 use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
@@ -24,10 +26,19 @@ fn require_settings(ctx: &TenantContext) -> Result<(), ApiError> {
     }
 }
 
+fn storage_unavailable(request_id: &str) -> ApiError {
+    ApiError::service_unavailable(
+        "Retention policy storage is temporarily unavailable",
+        Duration::from_secs(30),
+    )
+    .with_request_id(request_id)
+}
+
 #[utoipa::path(
     get, path = "/tenant/retention", tag = "retention",
     responses((status = 200, description = "Available tenant retention policies", body = PolicyResponse),
-              (status = 403, description = "Insufficient permissions", body = ErrorEnvelope)),
+              (status = 403, description = "Insufficient permissions", body = ErrorEnvelope),
+              (status = 503, description = "Retention storage unavailable", body = ErrorEnvelope)),
     security(("session_cookie" = []))
 )]
 pub async fn get_policy(
@@ -38,17 +49,16 @@ pub async fn get_policy(
     policy::get_policy(&pool, ctx.tenant_id)
         .await
         .map(Json)
-        .map_err(|error| {
-            ApiError::internal_error_from("Retention policy read failed", error)
-                .with_request_id(&ctx.request_id)
-        })
+        .map_err(|_| storage_unavailable(&ctx.request_id))
 }
 
 #[utoipa::path(
     put, path = "/tenant/retention", tag = "retention", request_body = ReplacePolicyRequest,
     responses((status = 200, description = "Updated retention policy", body = PolicyResponse),
+              (status = 401, description = "Fresh multi-factor authentication required", body = ErrorEnvelope),
               (status = 403, description = "Insufficient permissions", body = ErrorEnvelope),
-              (status = 422, description = "Invalid policy or unavailable category", body = ErrorEnvelope)),
+              (status = 422, description = "Invalid policy or unavailable category", body = ErrorEnvelope),
+              (status = 503, description = "Retention storage unavailable", body = ErrorEnvelope)),
     security(("session_cookie" = []))
 )]
 pub async fn replace_policy(
@@ -69,9 +79,7 @@ pub async fn replace_policy(
                 ReplaceError::InvalidPeriod => ApiError::unprocessable_entity(
                     "Enabled retention periods must be between 30 and 3650 days",
                 ),
-                ReplaceError::Database(error) => {
-                    ApiError::internal_error_from("Retention policy update failed", error)
-                }
+                ReplaceError::Database(_) => storage_unavailable(&ctx.request_id),
             }
             .with_request_id(&ctx.request_id)
         })
@@ -81,18 +89,24 @@ pub async fn replace_policy(
     delete, path = "/tenant/retention/pending/{changeId}", tag = "retention",
     params(("changeId" = Uuid, Path, description = "Pending retention change identifier")),
     responses((status = 204, description = "Pending change cancelled"),
+              (status = 400, description = "Invalid change identifier", body = ErrorEnvelope),
               (status = 403, description = "Insufficient permissions", body = ErrorEnvelope),
               (status = 404, description = "Pending change not found", body = ErrorEnvelope),
-              (status = 409, description = "Change already effective", body = ErrorEnvelope)),
+              (status = 409, description = "Change already effective", body = ErrorEnvelope),
+              (status = 503, description = "Retention storage unavailable", body = ErrorEnvelope)),
     security(("session_cookie" = []))
 )]
 pub async fn cancel_pending(
     State(pool): State<PgPool>,
     ctx: TenantContext,
     axum::Extension(principal): axum::Extension<Principal>,
-    Path(change_id): Path<Uuid>,
+    path: Result<Path<Uuid>, PathRejection>,
 ) -> Result<StatusCode, ApiError> {
     require_settings(&ctx)?;
+    let Path(change_id) = path.map_err(|_| {
+        ApiError::validation_failed("Invalid retention change identifier")
+            .with_request_id(&ctx.request_id)
+    })?;
     policy::cancel_pending(&pool, ctx.tenant_id, principal.user_id, change_id)
         .await
         .map(|()| StatusCode::NO_CONTENT)
@@ -102,9 +116,7 @@ pub async fn cancel_pending(
                 CancelError::Conflict => {
                     ApiError::conflict("Retention change is already effective")
                 }
-                CancelError::Database(error) => {
-                    ApiError::internal_error_from("Retention cancellation failed", error)
-                }
+                CancelError::Database(_) => storage_unavailable(&ctx.request_id),
             }
             .with_request_id(&ctx.request_id)
         })
@@ -120,15 +132,21 @@ pub struct RunQuery {
     get, path = "/tenant/retention/runs", tag = "retention", params(RunQuery),
     responses((status = 200, description = "Retention batch outcomes", body = RunPage),
               (status = 403, description = "Insufficient permissions", body = ErrorEnvelope),
-              (status = 422, description = "Invalid page limit", body = ErrorEnvelope)),
+              (status = 400, description = "Invalid cursor or query value", body = ErrorEnvelope),
+              (status = 422, description = "Invalid page limit", body = ErrorEnvelope),
+              (status = 503, description = "Retention storage unavailable", body = ErrorEnvelope)),
     security(("session_cookie" = []))
 )]
 pub async fn list_runs(
     State(pool): State<PgPool>,
     ctx: TenantContext,
-    Query(query): Query<RunQuery>,
+    query: Result<Query<RunQuery>, QueryRejection>,
 ) -> Result<Json<RunPage>, ApiError> {
     require_settings(&ctx)?;
+    let Query(query) = query.map_err(|_| {
+        ApiError::validation_failed("Invalid retention history query")
+            .with_request_id(&ctx.request_id)
+    })?;
     let limit = query.limit.unwrap_or(50);
     if !(1..=100).contains(&limit) {
         return Err(
@@ -140,11 +158,31 @@ pub async fn list_runs(
         .await
         .map(Json)
         .map_err(|error| {
-            let public = if matches!(error, sqlx::Error::RowNotFound) {
-                ApiError::validation_failed("Invalid retention history cursor")
-            } else {
-                ApiError::internal_error_from("Retention history read failed", error)
+            let public = match error {
+                sqlx::Error::RowNotFound => {
+                    ApiError::validation_failed("Invalid retention history cursor")
+                }
+                _ => storage_unavailable(&ctx.request_id),
             };
             public.with_request_id(&ctx.request_id)
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::response::IntoResponse;
+
+    #[test]
+    fn unavailable_policy_storage_is_a_retryable_503() {
+        let response = storage_unavailable("request-1").into_response();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            response
+                .headers()
+                .get(axum::http::header::RETRY_AFTER)
+                .and_then(|value| value.to_str().ok()),
+            Some("30")
+        );
+    }
 }

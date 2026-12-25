@@ -834,6 +834,7 @@ fn tenant_routes(include_test_routes: bool) -> OpenApiRouter<sqlx::PgPool> {
         )
         .routes(
             routes!(retention::api::replace_policy)
+                .layer(middleware::from_fn(identity::step_up::require_step_up))
                 .layer(require_permission(Permission::SettingsManage)),
         )
         .routes(

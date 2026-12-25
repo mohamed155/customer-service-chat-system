@@ -65,10 +65,10 @@ This is the authoritative inventory of every endpoint the OpenAPI document MUST 
 
 | Method | Path | Request | Success | Errors | Security | Permission |
 |--------|------|---------|---------|--------|----------|------------|
-| GET | `/tenant/retention` | — | 200 `PolicyResponse` | 403, 500 | cookie | `settings.manage` |
-| PUT | `/tenant/retention` | `ReplacePolicyRequest` (currently only `conversations_messages`) | 200 `PolicyResponse` | 400, 403, 422, 500 | cookie | `settings.manage` |
-| DELETE | `/tenant/retention/pending/{changeId}` | path `changeId: uuid` | 204 | 403, 404, 409, 500 | cookie | `settings.manage` |
-| GET | `/tenant/retention/runs` | query `RunQuery` | 200 `RunPage` | 400, 403, 422, 500 | cookie | `settings.manage` |
+| GET | `/tenant/retention` | — | 200 `PolicyResponse` | 403, 503 | cookie | `settings.manage` |
+| PUT | `/tenant/retention` | `ReplacePolicyRequest` (currently only `conversations_messages`) | 200 `PolicyResponse` | 401, 403, 422, 503 | cookie | `settings.manage` + fresh MFA step-up |
+| DELETE | `/tenant/retention/pending/{changeId}` | path `changeId: uuid` | 204 | 400, 403, 404, 409, 503 | cookie | `settings.manage` |
+| GET | `/tenant/retention/runs` | query `RunQuery` | 200 `RunPage` | 400, 403, 422, 503 | cookie | `settings.manage` |
 
 ## Tenant — customers (tag: customers)
 
