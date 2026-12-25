@@ -13,6 +13,7 @@ import { CustomersStore } from './customers.store';
 
 const customer = (id: string, displayName: string): Customer => ({
   id,
+  version: 1,
   displayName,
   email: `${id}@example.test`,
   phone: '+1 555 0100',

@@ -289,7 +289,7 @@ async fn cap_overflow_is_created_and_sent_as_one_digest_without_a_second_daily_d
     let schedule_hour = now.hour() as u8;
     let first_hour = schedule_hour.saturating_add(1).min(23);
     let first = run(&pool, &sender, &cfg, now, first_hour).await;
-    assert_eq!(first.processed, 3);
+    assert_eq!(first.processed, if schedule_hour == 23 { 4 } else { 3 });
     if schedule_hour == 23 {
         assert_eq!(first.created_digests, 1);
         assert_eq!(sender.messages().await.len(), 2);

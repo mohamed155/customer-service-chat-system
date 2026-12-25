@@ -15,6 +15,7 @@ pub const HISTORY_PAGE_SIZE: i64 = 20;
 #[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow, ToSchema)]
 pub struct ConversationSummary {
     pub id: Uuid,
+    pub version: i64,
     pub channel: String,
     pub status: String,
     pub last_activity_at: DateTime<Utc>,
@@ -38,7 +39,7 @@ pub async fn list_recent_for_customer(
     let mut uow = db::UnitOfWork::begin_for_tenant(pool, tenant_id).await?;
     let result: sqlx::Result<Vec<ConversationSummary>> = async {
         sqlx::query_as::<_, ConversationSummary>(
-            "SELECT id, channel, status, last_activity_at, created_at \
+            "SELECT id, version, channel, status, last_activity_at, created_at \
          FROM conversations \
          WHERE tenant_id = $1 AND customer_id = $2 AND deleted_at IS NULL \
          ORDER BY last_activity_at DESC \
@@ -66,7 +67,7 @@ pub async fn list_recent_for_customer_in_tx(
     customer_id: Uuid,
 ) -> sqlx::Result<Vec<ConversationSummary>> {
     sqlx::query_as::<_, ConversationSummary>(
-        "SELECT id, channel, status, last_activity_at, created_at \
+        "SELECT id, version, channel, status, last_activity_at, created_at \
          FROM conversations \
          WHERE tenant_id = $1 AND customer_id = $2 AND deleted_at IS NULL \
          ORDER BY last_activity_at DESC \
@@ -91,6 +92,7 @@ mod tests {
     fn conversation_summary_serializes_to_the_contract_representation() {
         let summary = ConversationSummary {
             id: Uuid::parse_str("018f1f4d-5e6a-7b8c-9d0e-1f2a3b4c5d6e").unwrap(),
+            version: 1,
             channel: "web_chat".to_owned(),
             status: "open".to_owned(),
             last_activity_at: DateTime::parse_from_rfc3339("2026-07-13T09:30:00Z")
@@ -105,6 +107,7 @@ mod tests {
             serde_json::to_value(summary).unwrap(),
             json!({
                 "id": "018f1f4d-5e6a-7b8c-9d0e-1f2a3b4c5d6e",
+                "version": 1,
                 "channel": "web_chat",
                 "status": "open",
                 "last_activity_at": "2026-07-13T09:30:00Z",

@@ -18,6 +18,7 @@ import { ConversationDetailComponent } from './conversation-detail.component';
 describe('ConversationDetailComponent', () => {
   const mockConversation: ConversationDetail = {
     id: 'c1',
+    version: 1,
     customer: { id: 'cu1', displayName: 'Maya Chen' },
     channel: 'web_chat',
     status: 'open',

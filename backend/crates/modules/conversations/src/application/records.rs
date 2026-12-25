@@ -14,6 +14,7 @@ pub struct ConversationRecord {
     pub assigned_membership_id: Option<Uuid>,
     pub last_activity_at: DateTime<Utc>,
     pub created_at: DateTime<Utc>,
+    pub version: i64,
 }
 
 /// A message that has just been stored.
@@ -50,6 +51,7 @@ pub struct InboxRecord {
     pub widget_instance_id: Option<Uuid>,
     pub widget_instance_name: Option<String>,
     pub feedback_rating: Option<i16>,
+    pub version: i64,
 }
 
 /// The row behind the conversation detail: an inbox row plus the customer's feedback.
@@ -71,6 +73,7 @@ pub struct DetailRecord {
     pub feedback_rating: Option<i16>,
     pub feedback_comment: Option<String>,
     pub feedback_submitted_at: Option<DateTime<Utc>>,
+    pub version: i64,
 }
 
 /// One message of a timeline, with the customer it is addressed from or to.

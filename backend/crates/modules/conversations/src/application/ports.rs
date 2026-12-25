@@ -103,7 +103,7 @@ pub trait ConversationStore: Send {
         &mut self,
         tenant_id: Uuid,
         conversation_id: Uuid,
-    ) -> StoreResult<DateTime<Utc>>;
+    ) -> StoreResult<(DateTime<Utc>, i64)>;
 
     /// The customer a conversation belongs to: id and display name.
     async fn customer_of(

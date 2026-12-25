@@ -20,6 +20,7 @@ const apiError = (overrides: Partial<ApiError> = {}): ApiError => ({
 
 const customer = (id: string, overrides: Partial<CustomerDetail> = {}): CustomerDetail => ({
   id,
+  version: 1,
   displayName: `Customer ${id}`,
   email: `${id}@example.test`,
   phone: '+1 555 0100',
@@ -36,6 +37,7 @@ const conversation = (
   overrides: Partial<ConversationSummary> = {},
 ): ConversationSummary => ({
   id,
+  version: 1,
   channel: 'web_chat',
   status: 'open',
   lastActivityAt: '2026-07-13T09:30:00Z',

@@ -1304,6 +1304,7 @@ async fn detail_returns_conversation_and_participants() {
         "Detail Customer"
     );
     assert_eq!(data["channel"].as_str().unwrap(), "web_chat");
+    assert_eq!(data["version"], 1, "new conversation version starts at one");
     assert_eq!(data["status"].as_str().unwrap(), "open");
     assert_eq!(
         data["assignee"]["membership_id"].as_str().unwrap(),
@@ -1957,6 +1958,7 @@ async fn reply_on_resolved_reopens_and_audits() {
         "open",
         "reply on resolved conversation must auto-reopen to open"
     );
+    assert!(body["data"]["conversation"]["version"].as_i64().unwrap() > 1);
 
     // Verify the DB row was updated
     let db_status: String = sqlx::query_scalar("SELECT status FROM conversations WHERE id = $1")
@@ -1971,6 +1973,194 @@ async fn reply_on_resolved_reopens_and_audits() {
     assert_eq!(
         audit_count, 1,
         "status_changed audit must be written on auto-reopen"
+    );
+}
+
+#[tokio::test]
+#[serial_test::serial(conversations_db)]
+async fn aggregate_versions_start_at_one_and_increment_for_every_update() {
+    let Some(pool) = get_pool().await else { return };
+    setup(&pool).await;
+    let tenant_id = seed_tenant(&pool, "Aggregate Version Tenant").await;
+    let customer_id = seed_customer(&pool, tenant_id, "Version Customer", None, None).await;
+    let conversation_id = seed_conversation(
+        &pool,
+        tenant_id,
+        customer_id,
+        "web_chat",
+        "open",
+        None,
+        Utc::now(),
+    )
+    .await;
+
+    let customer_version: i64 = sqlx::query_scalar("SELECT version FROM customers WHERE id = $1")
+        .bind(customer_id)
+        .fetch_one(&db::testing::seed_pool())
+        .await
+        .unwrap();
+    let conversation_version: i64 =
+        sqlx::query_scalar("SELECT version FROM conversations WHERE id = $1")
+            .bind(conversation_id)
+            .fetch_one(&db::testing::seed_pool())
+            .await
+            .unwrap();
+    assert_eq!(customer_version, 1);
+    assert_eq!(conversation_version, 1);
+
+    for expected in 2..=4 {
+        let version: i64 = sqlx::query_scalar(
+            "UPDATE customers SET display_name = display_name WHERE id = $1 RETURNING version",
+        )
+        .bind(customer_id)
+        .fetch_one(&db::testing::seed_pool())
+        .await
+        .unwrap();
+        assert_eq!(version, expected);
+    }
+
+    for expected in 2..=6 {
+        let version: i64 = match expected {
+            2 => sqlx::query_scalar(
+                "UPDATE conversations SET status = status WHERE id = $1 RETURNING version",
+            )
+            .bind(conversation_id)
+            .fetch_one(&db::testing::seed_pool())
+            .await
+            .unwrap(),
+            3 => sqlx::query_scalar(
+                "UPDATE conversations SET assigned_membership_id = NULL WHERE id = $1 RETURNING version",
+            )
+            .bind(conversation_id)
+            .fetch_one(&db::testing::seed_pool())
+            .await
+            .unwrap(),
+            4 => sqlx::query_scalar(
+                "UPDATE conversations SET escalated_at = NULL WHERE id = $1 RETURNING version",
+            )
+            .bind(conversation_id)
+            .fetch_one(&db::testing::seed_pool())
+            .await
+            .unwrap(),
+            5 => sqlx::query_scalar(
+                "UPDATE conversations SET ai_handling = ai_handling WHERE id = $1 RETURNING version",
+            )
+            .bind(conversation_id)
+            .fetch_one(&db::testing::seed_pool())
+            .await
+            .unwrap(),
+            _ => sqlx::query_scalar(
+                "UPDATE conversations SET last_activity_at = last_activity_at WHERE id = $1 RETURNING version",
+            )
+            .bind(conversation_id)
+            .fetch_one(&db::testing::seed_pool())
+            .await
+            .unwrap(),
+        };
+        assert_eq!(version, expected);
+    }
+}
+
+#[tokio::test]
+#[serial_test::serial(conversations_db)]
+async fn reply_waiting_behind_resolve_reopens_the_newly_resolved_conversation() {
+    let Some(pool) = get_pool().await else { return };
+    setup(&pool).await;
+    let tenant_id = seed_tenant(&pool, "Resolve Reply Race Tenant").await;
+    let admin = seed_admin(&pool, tenant_id, "resolve-reply-race@example.com").await;
+    let customer_id =
+        seed_customer(&pool, tenant_id, "Resolve Reply Race Customer", None, None).await;
+    let conversation_id = seed_conversation(
+        &pool,
+        tenant_id,
+        customer_id,
+        "web_chat",
+        "open",
+        Some(admin.membership_id),
+        Utc::now(),
+    )
+    .await;
+
+    let mut resolver = db::UnitOfWork::begin_for_tenant(&pool, tenant_id)
+        .await
+        .unwrap();
+    let locked_id: Uuid = sqlx::query_scalar(
+        "SELECT id FROM conversations WHERE tenant_id = $1 AND id = $2 FOR UPDATE",
+    )
+    .bind(tenant_id)
+    .bind(conversation_id)
+    .fetch_one(resolver.conn())
+    .await
+    .unwrap();
+    assert_eq!(locked_id, conversation_id);
+    let resolver_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(resolver.conn())
+        .await
+        .unwrap();
+
+    let reply_pool = pool.clone();
+    let reply_user_id = admin.user_id;
+    let reply = tokio::spawn(async move {
+        send(
+            reply_pool,
+            json_post(
+                &format!("/api/v1/tenant/conversations/{conversation_id}/messages"),
+                reply_user_id,
+                tenant_id,
+                serde_json::json!({"kind": "reply", "body": "After resolve"}),
+            ),
+        )
+        .await
+    });
+    let seed = db::testing::seed_pool();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            let waiting: bool = sqlx::query_scalar(
+                "SELECT EXISTS (
+                    SELECT 1 FROM pg_stat_activity
+                    WHERE $1 = ANY(pg_blocking_pids(pid))
+                )",
+            )
+            .bind(resolver_pid)
+            .fetch_one(&seed)
+            .await
+            .unwrap();
+            if waiting {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("reply request should block on the locked conversation row");
+
+    let updated = sqlx::query(
+        "UPDATE conversations SET status = 'resolved' WHERE tenant_id = $1 AND id = $2",
+    )
+    .bind(tenant_id)
+    .bind(conversation_id)
+    .execute(resolver.conn())
+    .await
+    .unwrap();
+    assert_eq!(updated.rows_affected(), 1);
+    resolver.commit().await.unwrap();
+
+    let response = reply.await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = body_json(response).await;
+    assert_eq!(body["data"]["conversation"]["status"], "open");
+    let response_version = body["data"]["conversation"]["version"].as_i64().unwrap();
+    let (status, db_version): (String, i64) =
+        sqlx::query_as("SELECT status, version FROM conversations WHERE id = $1")
+            .bind(conversation_id)
+            .fetch_one(&db::testing::seed_pool())
+            .await
+            .unwrap();
+    assert_eq!(status, "open");
+    assert_eq!(response_version, db_version);
+    assert!(
+        db_version >= 2,
+        "the serialized resolve and reply must advance the version"
     );
 }
 
@@ -2629,6 +2819,10 @@ async fn create_conversation_returns_open_unassigned_with_message() {
         customer_id.to_string()
     );
     assert_eq!(data["channel"].as_str().unwrap(), "web_chat");
+    assert_eq!(
+        data["version"], 2,
+        "the initial message update advances the new conversation version"
+    );
 
     // For the create response, the first message may be in a `messages` field
     // or elsewhere; check at least one message exists

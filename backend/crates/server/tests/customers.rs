@@ -1396,6 +1396,7 @@ async fn post_creates_customer_visible_in_list_and_search_and_writes_customer_cr
 
     let body = body_json(response).await;
     let data = &body["data"];
+    assert_eq!(data["version"], 1, "new customer version starts at one");
     let customer_id = Uuid::parse_str(data["id"].as_str().expect("customer id"))
         .expect("customer id must parse as uuid");
     assert_eq!(data["display_name"], "Sara Ali");
@@ -1547,6 +1548,7 @@ async fn patch_updates_contact_identifiers_metadata_refreshes_updated_at_and_wri
 
     let body = body_json(response).await;
     let data = &body["data"];
+    assert_eq!(data["version"], 2, "customer PATCH increments version");
     assert_eq!(data["display_name"], "Updated Name");
     assert_eq!(data["email"], "updated@example.com");
     let identifiers = data["identifiers"]

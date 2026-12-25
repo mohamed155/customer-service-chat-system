@@ -35,6 +35,7 @@ describe('ConversationsApiService', () => {
     it('passes query params and maps wire response', async () => {
       const wire: ConversationWire = {
         id: 'c1',
+        version: 1,
         customer: { id: 'cu1', display_name: 'Maya Chen' },
         channel: 'web_chat',
         status: 'open',
@@ -68,6 +69,7 @@ describe('ConversationsApiService', () => {
     it('passes cursor through to the API', async () => {
       const wire: ConversationWire = {
         id: 'c2',
+        version: 1,
         customer: { id: 'cu2', display_name: 'Jon Bell' },
         channel: 'email',
         status: 'open',
@@ -139,6 +141,7 @@ describe('ConversationsApiService', () => {
     it('fetches conversation detail by id and maps from wire', async () => {
       const wire: ConversationDetailWire = {
         id: 'c1',
+        version: 1,
         customer: { id: 'cu1', display_name: 'Maya Chen' },
         channel: 'web_chat',
         status: 'open',
@@ -222,7 +225,11 @@ describe('ConversationsApiService', () => {
           data: {
             data: {
               message: msgWire,
-              conversation: { status: 'open', last_activity_at: '2026-07-13T11:00:00Z' },
+              conversation: {
+                status: 'open',
+                last_activity_at: '2026-07-13T11:00:00Z',
+                version: 2,
+              },
             },
           },
           requestId: 'req-msg',
@@ -238,6 +245,7 @@ describe('ConversationsApiService', () => {
       expect(result.data.message).toEqual(messageFromWire(msgWire));
       expect(result.data.conversation.status).toBe('open');
       expect(result.data.conversation.lastActivityAt).toBe('2026-07-13T11:00:00Z');
+      expect(result.data.conversation.version).toBe(2);
     });
   });
 
@@ -248,6 +256,7 @@ describe('ConversationsApiService', () => {
       };
       const detailWire: ConversationDetailWire = {
         id: 'c1',
+        version: 1,
         customer: { id: 'cu1', display_name: 'Maya Chen' },
         channel: 'web_chat',
         status: 'resolved',
@@ -271,6 +280,7 @@ describe('ConversationsApiService', () => {
       };
       const detailWire: ConversationDetailWire = {
         id: 'c1',
+        version: 1,
         customer: { id: 'cu1', display_name: 'Maya Chen' },
         channel: 'web_chat',
         status: 'open',
@@ -294,6 +304,7 @@ describe('ConversationsApiService', () => {
     it('posts mode and maps response', async () => {
       const detailWire: ConversationDetailWire = {
         id: 'c1',
+        version: 1,
         customer: { id: 'cu1', display_name: 'Maya Chen' },
         channel: 'web_chat',
         status: 'open',
@@ -353,6 +364,7 @@ describe('ConversationsApiService', () => {
       };
       const detailWire: ConversationDetailWire = {
         id: 'c-new',
+        version: 1,
         customer: { id: 'cu1', display_name: 'Maya Chen' },
         channel: 'web_chat',
         status: 'open',

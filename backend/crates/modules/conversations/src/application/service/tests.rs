@@ -191,8 +191,8 @@ impl ConversationStore for FakeUnit {
         Ok(self.status.clone())
     }
 
-    async fn last_activity_at(&mut self, _: Uuid, _: Uuid) -> StoreResult<DateTime<Utc>> {
-        Ok(at(6))
+    async fn last_activity_at(&mut self, _: Uuid, _: Uuid) -> StoreResult<(DateTime<Utc>, i64)> {
+        Ok((at(6), 2))
     }
 
     async fn customer_of(&mut self, _: Uuid, _: Uuid) -> StoreResult<(Uuid, String)> {
@@ -524,6 +524,7 @@ async fn a_notification_that_cannot_be_queued_is_logged_and_does_not_fail_the_as
 fn detail_record(status: &str, assignee: Option<Uuid>) -> DetailRecord {
     DetailRecord {
         id: id(CONVERSATION),
+        version: 1,
         customer_id: id(CUSTOMER),
         customer_display_name: "Ada".into(),
         channel: "web_chat".into(),
@@ -1089,6 +1090,7 @@ async fn a_stored_status_that_is_not_a_status_reads_as_open_in_the_detail() {
 fn inbox_record(n: u128, minute: u32, assignee: Option<Uuid>) -> InboxRecord {
     InboxRecord {
         id: id(n),
+        version: 1,
         customer_id: id(CUSTOMER),
         customer_display_name: "Ada".into(),
         channel: "email".into(),

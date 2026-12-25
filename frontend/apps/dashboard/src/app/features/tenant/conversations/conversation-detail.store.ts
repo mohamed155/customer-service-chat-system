@@ -213,17 +213,17 @@ export const ConversationDetailStore = signalStore(
               ],
               submitting: false,
             });
-            if (!isNote) {
-              const current = store.conversation();
-              if (current) {
-                patchState(store, {
-                  conversation: {
-                    ...current,
-                    status: convState.status,
-                    lastActivityAt: convState.lastActivityAt,
-                  },
-                });
-              }
+            const current = store.conversation();
+            if (current) {
+              patchState(store, {
+                conversation: {
+                  ...current,
+                  version: convState.version,
+                  ...(isNote
+                    ? {}
+                    : { status: convState.status, lastActivityAt: convState.lastActivityAt }),
+                },
+              });
             }
           },
           error: (err: unknown) => {

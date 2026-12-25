@@ -3160,6 +3160,8 @@ export interface components {
       /** Format: int32 */
       rating?: number | null;
       status: components['schemas']['ConversationStatus'];
+      /** Format: int64 */
+      version: number;
       widget_instance?: components['schemas']['WidgetInstanceRef'] | null;
     };
     /**
@@ -3185,6 +3187,8 @@ export interface components {
       last_message?: components['schemas']['LastMessagePreview'] | null;
       participants: components['schemas']['Participant'][];
       status: components['schemas']['ConversationStatus'];
+      /** Format: int64 */
+      version: number;
       widget_instance?: components['schemas']['WidgetInstanceRef'] | null;
     };
     ConversationDetailEnvelope: {
@@ -3221,6 +3225,8 @@ export interface components {
       /** Format: date-time */
       last_activity_at: string;
       status: components['schemas']['ConversationStatus'];
+      /** Format: int64 */
+      version: number;
     };
     /**
      * @description Per-conversation summary returned by the customer-profile history
@@ -3237,6 +3243,8 @@ export interface components {
       /** Format: date-time */
       last_activity_at: string;
       status: string;
+      /** Format: int64 */
+      version: number;
     };
     /** @description `GET /tenant/conversations` response envelope (`{data, pagination}`). */
     ConversationsListResponse: {
@@ -3384,6 +3392,8 @@ export interface components {
       phone?: string | null;
       /** Format: date-time */
       updated_at: string;
+      /** Format: int64 */
+      version: number;
     };
     CustomerDetailResponse: {
       data: components['schemas']['CustomerDetail'];
@@ -3399,6 +3409,8 @@ export interface components {
       phone?: string | null;
       /** Format: date-time */
       updated_at: string;
+      /** Format: int64 */
+      version: number;
     };
     CustomerListResponse: {
       data: components['schemas']['CustomerListItem'][];

@@ -8,6 +8,7 @@ use uuid::Uuid;
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Customer {
     pub id: Uuid,
+    pub version: i64,
     pub tenant_id: Uuid,
     pub display_name: String,
     pub email: Option<String>,
@@ -27,6 +28,7 @@ pub struct ChannelIdentifier {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
 pub struct CustomerListItem {
     pub id: Uuid,
+    pub version: i64,
     pub display_name: String,
     pub email: Option<String>,
     pub phone: Option<String>,
@@ -38,6 +40,7 @@ pub struct CustomerListItem {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
 pub struct CustomerDetail {
     pub id: Uuid,
+    pub version: i64,
     pub display_name: String,
     pub email: Option<String>,
     pub phone: Option<String>,
