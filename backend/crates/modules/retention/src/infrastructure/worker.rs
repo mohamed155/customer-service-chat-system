@@ -317,9 +317,6 @@ async fn process_attachments_claimed(
     .await?;
     scan.commit().await?;
 
-    let mut deleted = 0_i32;
-    let mut skipped = page.skipped;
-    let mut failed = 0_i32;
     for attachment_id in page.candidates {
         let token = Uuid::now_v7();
         let mut intent_work = db::UnitOfWork::begin_for_tenant(pool, tenant_id).await?;
@@ -344,7 +341,7 @@ async fn process_attachments_claimed(
         .await?;
         intent_work.commit().await?;
         let Some(intent) = intent else {
-            skipped += 1;
+            persist_attachment_progress(pool, tenant_id, outcome, lease_token, 0, 1, 0).await?;
             continue;
         };
         let expected = format!("whatsapp-media/{tenant_id}/{}", intent.attachment_id);
@@ -359,7 +356,7 @@ async fn process_attachments_claimed(
             )
             .await?;
             retry.commit().await?;
-            failed += 1;
+            persist_attachment_progress(pool, tenant_id, outcome, lease_token, 0, 0, 1).await?;
             continue;
         }
         let mut deletion = db::UnitOfWork::begin_for_tenant(pool, tenant_id).await?;
@@ -370,8 +367,14 @@ async fn process_attachments_claimed(
         )
         .await?
         {
+            conversations::retention::release_attachment_deletion_before_storage(
+                deletion.conn(),
+                tenant_id,
+                &intent,
+            )
+            .await?;
             deletion.commit().await?;
-            skipped += 1;
+            persist_attachment_progress(pool, tenant_id, outcome, lease_token, 0, 1, 0).await?;
             continue;
         }
         deletion.commit().await?;
@@ -379,9 +382,17 @@ async fn process_attachments_claimed(
             tokio::time::timeout(Duration::from_secs(10), storage.delete(&intent.storage_key))
                 .await;
         let storage_ok = matches!(
-            result,
+            &result,
             Ok(Ok(())) | Ok(Err(storage::StorageError::NotFound))
         );
+        if let Ok(Err(storage::StorageError::Other(_))) = &result {
+            let mut retry = db::UnitOfWork::begin_for_tenant(pool, tenant_id).await?;
+            conversations::retention::retry_attachment_deletion(retry.conn(), tenant_id, &intent)
+                .await?;
+            retry.commit().await?;
+            persist_attachment_progress(pool, tenant_id, outcome, lease_token, 0, 0, 1).await?;
+            continue;
+        }
         if !storage_ok {
             let mut retry = db::UnitOfWork::begin_for_tenant(pool, tenant_id).await?;
             conversations::retention::defer_unknown_attachment_deletion(
@@ -391,42 +402,33 @@ async fn process_attachments_claimed(
             )
             .await?;
             retry.commit().await?;
-            failed += 1;
+            persist_attachment_progress(pool, tenant_id, outcome, lease_token, 0, 0, 1).await?;
             continue;
         }
         let mut deletion = db::UnitOfWork::begin_for_tenant(pool, tenant_id).await?;
-        if conversations::retention::complete_attachment_deletion(
+        let deleted = conversations::retention::complete_attachment_deletion(
             deletion.conn(),
             tenant_id,
             &intent,
         )
-        .await?
-        {
-            deleted += 1;
-        } else {
-            conversations::retention::retry_attachment_deletion(
-                deletion.conn(),
-                tenant_id,
-                &intent,
-            )
-            .await?;
-            skipped += 1;
-        }
+        .await?;
         deletion.commit().await?;
+        if deleted {
+            persist_attachment_progress(pool, tenant_id, outcome, lease_token, 1, 0, 0).await?;
+        } else {
+            persist_attachment_progress(pool, tenant_id, outcome, lease_token, 0, 1, 0).await?;
+        }
     }
     let mut finish = db::UnitOfWork::begin_for_tenant(pool, tenant_id).await?;
     let next_retry =
         conversations::retention::next_attachment_retry_at(finish.conn(), tenant_id).await?;
     sqlx::query(
-        "UPDATE retention_batch_outcomes SET status='completed',completed_at=now(),deleted=$3,
-         skipped=$4,failed=$5,error_code=CASE WHEN $5>0 THEN 'attachment_storage_failure' END
-         WHERE tenant_id=$1 AND id=$2 AND lease_token=$6",
+        "UPDATE retention_batch_outcomes SET status='completed',completed_at=now(),
+         error_code=CASE WHEN failed>0 THEN 'attachment_storage_failure' END
+         WHERE tenant_id=$1 AND id=$2 AND lease_token=$3",
     )
     .bind(tenant_id)
     .bind(outcome)
-    .bind(deleted)
-    .bind(skipped)
-    .bind(failed)
     .bind(lease_token)
     .execute(finish.conn())
     .await?;
@@ -448,6 +450,31 @@ async fn process_attachments_claimed(
     Ok(true)
 }
 
+async fn persist_attachment_progress(
+    pool: &PgPool,
+    tenant_id: Uuid,
+    outcome: Uuid,
+    lease_token: Uuid,
+    deleted: i32,
+    skipped: i32,
+    failed: i32,
+) -> sqlx::Result<()> {
+    let mut work = db::UnitOfWork::begin_for_tenant(pool, tenant_id).await?;
+    sqlx::query(
+        "UPDATE retention_batch_outcomes SET deleted=deleted+$3,skipped=skipped+$4,failed=failed+$5
+         WHERE tenant_id=$1 AND id=$2 AND lease_token=$6 AND status='running'",
+    )
+    .bind(tenant_id)
+    .bind(outcome)
+    .bind(deleted)
+    .bind(skipped)
+    .bind(failed)
+    .bind(lease_token)
+    .execute(work.conn())
+    .await?;
+    work.commit().await
+}
+
 async fn record_batch_failure(
     pool: &PgPool,
     tenant_id: Uuid,
@@ -455,11 +482,10 @@ async fn record_batch_failure(
     lease_token: Uuid,
 ) -> sqlx::Result<()> {
     let mut work = db::UnitOfWork::begin_for_tenant(pool, tenant_id).await?;
-    let days: Option<i32> = sqlx::query_scalar(
+    let days: Option<Option<i32>> = sqlx::query_scalar(
         "SELECT CASE WHEN enabled THEN period_days ELSE pending_period_days END
          FROM tenant_retention_policies
          WHERE tenant_id = $1 AND category = $2 AND lease_token = $3
-           AND (enabled OR pending_enabled IS TRUE)
          FOR UPDATE",
     )
     .bind(tenant_id)
@@ -468,7 +494,7 @@ async fn record_batch_failure(
     .fetch_optional(work.conn())
     .await?;
     if let Some(days) = days {
-        let cutoff = Utc::now() - ChronoDuration::days(i64::from(days));
+        let cutoff = Utc::now() - ChronoDuration::days(i64::from(days.unwrap_or(3650)));
         let running: Option<Uuid> = sqlx::query_scalar(
             "UPDATE retention_batch_outcomes
              SET status='failed', completed_at=now(), failed=failed+1,

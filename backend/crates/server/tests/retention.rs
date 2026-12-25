@@ -15,6 +15,13 @@ type UsageScrubRow = (
     Option<i32>,
     Option<i32>,
 );
+type AttachmentRetryState = (
+    Option<chrono::DateTime<Utc>>,
+    i32,
+    Option<chrono::DateTime<Utc>>,
+    Option<Uuid>,
+    Option<chrono::DateTime<Utc>>,
+);
 
 async fn pool() -> Option<PgPool> {
     let required = std::env::var("REQUIRE_DB_TESTS").as_deref() == Ok("1");
@@ -139,6 +146,8 @@ async fn seed_message(tenant: Uuid, conversation: Uuid, status: &str, body: &str
 struct AttachmentStorage {
     inner: storage::InMemoryStorage,
     fail_once: AtomicBool,
+    timeout_once: AtomicBool,
+    reopen_on_delete: Option<(Uuid, Uuid)>,
 }
 
 #[async_trait::async_trait]
@@ -155,7 +164,27 @@ impl storage::ObjectStorage for AttachmentStorage {
         self.inner.get(key).await
     }
     async fn delete(&self, key: &str) -> Result<(), storage::StorageError> {
+        if self.timeout_once.swap(false, Ordering::SeqCst) {
+            if let Some((tenant_id, conversation_id)) = self.reopen_on_delete {
+                sqlx::query("UPDATE conversations SET status='open' WHERE tenant_id=$1 AND id=$2")
+                    .bind(tenant_id)
+                    .bind(conversation_id)
+                    .execute(&db::testing::seed_pool())
+                    .await
+                    .map_err(|error| storage::StorageError::Other(error.to_string()))?;
+            }
+            tokio::time::sleep(Duration::from_secs(11)).await;
+            return Ok(());
+        }
         if self.fail_once.swap(false, Ordering::SeqCst) {
+            if let Some((tenant_id, conversation_id)) = self.reopen_on_delete {
+                sqlx::query("UPDATE conversations SET status='open' WHERE tenant_id=$1 AND id=$2")
+                    .bind(tenant_id)
+                    .bind(conversation_id)
+                    .execute(&db::testing::seed_pool())
+                    .await
+                    .map_err(|error| storage::StorageError::Other(error.to_string()))?;
+            }
             return Err(storage::StorageError::Other("injected failure".into()));
         }
         if matches!(
@@ -950,6 +979,8 @@ async fn attachment_worker_activates_due_policy_and_audits_without_policy_read()
     let storage = AttachmentStorage {
         inner: storage::InMemoryStorage::default(),
         fail_once: AtomicBool::new(false),
+        timeout_once: AtomicBool::new(false),
+        reopen_on_delete: None,
     };
     storage
         .inner
@@ -1011,6 +1042,8 @@ async fn attachment_retention_deletes_objects_before_locators_and_retries_safely
     let storage = AttachmentStorage {
         inner: storage::InMemoryStorage::default(),
         fail_once: AtomicBool::new(true),
+        timeout_once: AtomicBool::new(false),
+        reopen_on_delete: None,
     };
     let mut foreign_key = None;
     let mut foreign_id = None;
@@ -1294,6 +1327,90 @@ async fn attachment_retention_deletes_objects_before_locators_and_retries_safely
 }
 
 #[tokio::test]
+async fn unknown_delete_after_reopen_keeps_hold_fence_until_lease_expiry() {
+    let Some(pool) = pool().await else { return };
+    let (tenant_id, _, membership) = tenant(&pool, "retention-unknown-reopen").await;
+    let owner = db::testing::seed_pool();
+    let customer = seed_customer(tenant_id, "unknown delete customer").await;
+    let conversation = seed_conversation(tenant_id, customer, "closed", true).await;
+    sqlx::query(
+        "INSERT INTO tenant_retention_policies (tenant_id,category,enabled,period_days,next_run_at)
+         VALUES ($1,'attachments',true,30,now())",
+    )
+    .bind(tenant_id)
+    .execute(&owner)
+    .await
+    .unwrap();
+    let attachment_id = Uuid::now_v7();
+    let key = format!("whatsapp-media/{tenant_id}/{attachment_id}");
+    seed_stored_attachment(tenant_id, conversation, attachment_id, Some(key.clone())).await;
+    sqlx::query(
+        "UPDATE conversations SET closed_at=now()-interval '60 days',
+         last_activity_at=now()-interval '60 days' WHERE tenant_id=$1 AND id=$2",
+    )
+    .bind(tenant_id)
+    .bind(conversation)
+    .execute(&owner)
+    .await
+    .unwrap();
+    let storage = AttachmentStorage {
+        inner: storage::InMemoryStorage::default(),
+        fail_once: AtomicBool::new(false),
+        timeout_once: AtomicBool::new(true),
+        reopen_on_delete: Some((tenant_id, conversation)),
+    };
+    storage
+        .inner
+        .put(&key, "text/plain", b"media".to_vec())
+        .await
+        .unwrap();
+
+    assert!(
+        retention::infrastructure::worker::process_one_for_tenant_with_storage(
+            &pool,
+            Some(tenant_id),
+            &server::retention_ports::NotificationPort,
+            &storage,
+        )
+        .await
+        .unwrap()
+    );
+
+    let retained: AttachmentRetryState = sqlx::query_as(
+        "SELECT retention_delete_intent_at,retention_delete_attempts,
+                retention_delete_next_attempt_at,retention_delete_lease_token,
+                retention_delete_lease_until
+         FROM message_attachments WHERE tenant_id=$1 AND id=$2",
+    )
+    .bind(tenant_id)
+    .bind(attachment_id)
+    .fetch_one(&owner)
+    .await
+    .unwrap();
+    assert!(
+        retained.0.is_some(),
+        "ambiguous deletion keeps its intent: {retained:?}"
+    );
+    assert_eq!(retained.1, 1);
+    assert_eq!(retained.2, retained.4, "retry waits for the lease expiry");
+    assert!(retained.3.is_some() && retained.4.is_some());
+
+    let hold_error = sqlx::query(
+        "UPDATE customers SET legal_hold_at=now(),legal_hold_by_membership_id=$3
+         WHERE tenant_id=$1 AND id=$2",
+    )
+    .bind(tenant_id)
+    .bind(customer)
+    .bind(membership)
+    .execute(&owner)
+    .await
+    .unwrap_err();
+    assert!(hold_error
+        .to_string()
+        .contains("attachment_deletion_in_progress"));
+}
+
+#[tokio::test]
 async fn attachment_holds_cancel_backoff_reopens_never_block_and_live_leases_finish() {
     let Some(pool) = pool().await else { return };
     let (tenant_id, actor, membership) = tenant(&pool, "retention-attachment-fences").await;
@@ -1456,13 +1573,21 @@ async fn attachment_holds_cancel_backoff_reopens_never_block_and_live_leases_fin
         .execute(&owner)
         .await
         .unwrap();
+    let reopened_intent_at: chrono::DateTime<Utc> = sqlx::query_scalar(
+        "SELECT retention_delete_intent_at FROM message_attachments WHERE tenant_id=$1 AND id=$2",
+    )
+    .bind(tenant_id)
+    .bind(reopen_leased_id)
+    .fetch_one(&owner)
+    .await
+    .unwrap();
     let reopened_lease = conversations::retention::AttachmentDeletionIntent {
         attachment_id: reopen_leased_id,
         message_id: Uuid::nil(),
         conversation_id: reopen_leased_conversation,
         customer_id: Some(reopen_customer),
         storage_key: reopen_leased_key,
-        intent_at: Utc::now() - chrono::Duration::seconds(1),
+        intent_at: reopened_intent_at,
         lease_token: reopen_leased_token,
     };
     let mut reopened_finish = db::UnitOfWork::begin_for_tenant(&pool, tenant_id)
@@ -1475,6 +1600,15 @@ async fn attachment_holds_cancel_backoff_reopens_never_block_and_live_leases_fin
     )
     .await
     .unwrap());
+    let renewed_until: chrono::DateTime<Utc> = sqlx::query_scalar(
+        "SELECT retention_delete_lease_until FROM message_attachments WHERE tenant_id=$1 AND id=$2",
+    )
+    .bind(tenant_id)
+    .bind(reopen_leased_id)
+    .fetch_one(reopened_finish.conn())
+    .await
+    .unwrap();
+    assert!(renewed_until > Utc::now() + chrono::Duration::minutes(4));
     assert!(conversations::retention::complete_attachment_deletion(
         reopened_finish.conn(),
         tenant_id,
@@ -1518,13 +1652,21 @@ async fn attachment_holds_cancel_backoff_reopens_never_block_and_live_leases_fin
         .execute(&owner)
         .await
         .unwrap();
+    let live_intent_at: chrono::DateTime<Utc> = sqlx::query_scalar(
+        "SELECT retention_delete_intent_at FROM message_attachments WHERE tenant_id=$1 AND id=$2",
+    )
+    .bind(tenant_id)
+    .bind(live_id)
+    .fetch_one(&owner)
+    .await
+    .unwrap();
     let live_intent = conversations::retention::AttachmentDeletionIntent {
         attachment_id: live_id,
         message_id: Uuid::nil(),
         conversation_id: live_conversation,
         customer_id: Some(reopen_customer),
         storage_key: live_key,
-        intent_at: Utc::now() - chrono::Duration::seconds(1),
+        intent_at: live_intent_at,
         lease_token: live_token,
     };
     let mut finish = db::UnitOfWork::begin_for_tenant(&pool, tenant_id)
@@ -1593,6 +1735,8 @@ async fn two_attachment_workers_fence_the_same_tenant_batch() {
     let storage = AttachmentStorage {
         inner: storage::InMemoryStorage::default(),
         fail_once: AtomicBool::new(false),
+        timeout_once: AtomicBool::new(false),
+        reopen_on_delete: None,
     };
     storage
         .inner
@@ -1626,6 +1770,56 @@ async fn two_attachment_workers_fence_the_same_tenant_batch() {
             .await
             .unwrap();
     assert_eq!(remaining, 0);
+}
+
+#[tokio::test]
+async fn reclaimed_retention_lease_fails_abandoned_running_outcome() {
+    let Some(pool) = pool().await else { return };
+    let (tenant_id, _, _) = tenant(&pool, "retention-abandoned-outcome").await;
+    let owner = db::testing::seed_pool();
+    let old_lease = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO tenant_retention_policies
+            (tenant_id,category,enabled,period_days,next_run_at,lease_token,lease_until)
+         VALUES ($1,'conversations_messages',true,30,now(),$2,now()-interval '1 second')",
+    )
+    .bind(tenant_id)
+    .bind(old_lease)
+    .execute(&owner)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO retention_batch_outcomes
+            (tenant_id,category,cutoff,status,lease_token)
+         VALUES ($1,'conversations_messages',now()-interval '30 days','running',$2)",
+    )
+    .bind(tenant_id)
+    .bind(old_lease)
+    .execute(&owner)
+    .await
+    .unwrap();
+
+    let new_lease = Uuid::now_v7();
+    let claimed: Option<Uuid> =
+        sqlx::query_scalar("SELECT lease_token FROM xtenant.retention_claim($1,$2)")
+            .bind(new_lease)
+            .bind(tenant_id)
+            .fetch_optional(&pool)
+            .await
+            .unwrap();
+    assert_eq!(claimed, Some(new_lease));
+    let (status, error_code, failed): (String, Option<String>, i32) = sqlx::query_as(
+        "SELECT status,error_code,failed FROM retention_batch_outcomes
+         WHERE tenant_id=$1 AND lease_token=$2",
+    )
+    .bind(tenant_id)
+    .bind(old_lease)
+    .fetch_one(&owner)
+    .await
+    .unwrap();
+    assert_eq!(status, "failed");
+    assert_eq!(error_code.as_deref(), Some("retention_run_abandoned"));
+    assert_eq!(failed, 1);
 }
 
 #[tokio::test]

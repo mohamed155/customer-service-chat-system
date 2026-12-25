@@ -169,6 +169,7 @@ async fn run_migrations_succeeds() {
         (125, "conversation retention indexes"),
         (126, "attachment retention intents"),
         (127, "validate attachment retention"),
+        (128, "retention abandoned outcomes"),
     ];
     assert_eq!(
         rows.len(),
