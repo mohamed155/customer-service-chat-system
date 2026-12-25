@@ -742,7 +742,8 @@ pub async fn add_message(
                   one of the `ConversationStatus` variants. `assigned_membership_id` is \
                   tri-state on the wire: omit the field to leave the assignment unchanged, \
                   send `null` to unassign, or supply a membership UUID to assign. Returns 200 \
-                  with the refreshed `ConversationDetail`. `version` is required and must match \
+                  with the refreshed `ConversationDetail`. Omitting `version` is deprecated; it \
+                  will be required no earlier than 2027-03-25. When supplied, `version` must match \
                   the latest version returned by GET or a prior write; stale versions return 409 \
                   with code `version_conflict` and the current detail in `error.details[].current`. \
                   Requires permission: conversations.manage",
@@ -775,6 +776,14 @@ pub async fn patch_conversation(
                 .into_response();
         }
     };
+
+    if payload.version.is_none() {
+        tracing::warn!(
+            tenant_id = %ctx.tenant_id,
+            route = "/tenant/conversations/{id}",
+            "deprecated PATCH request omitted version"
+        );
+    }
 
     if payload.status.is_none() && payload.assigned_membership_id.is_none() {
         return ApiError::unprocessable_entity(
@@ -823,17 +832,6 @@ pub async fn patch_conversation(
         }
     }
 
-    let Some(expected_version) = payload.version else {
-        return ApiError::unprocessable_entity("Conversation version is required")
-            .with_details(vec![json!({
-                "field": "version",
-                "code": "required",
-                "message": "Specify the conversation version"
-            })])
-            .with_request_id(&ctx.request_id)
-            .into_response();
-    };
-
     let detail = match service::patch(
         &mut unit,
         ctx.tenant_id,
@@ -841,7 +839,7 @@ pub async fn patch_conversation(
         payload.status,
         payload.assigned_membership_id,
         principal.user_id,
-        expected_version,
+        payload.version,
     )
     .await
     {

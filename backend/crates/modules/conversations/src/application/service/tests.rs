@@ -557,7 +557,7 @@ async fn patching_to_the_current_status_changes_nothing_but_still_returns_the_de
         Some(ConversationStatus::Open),
         None,
         id(AGENT_USER),
-        1,
+        Some(1),
     )
     .await
     .unwrap();
@@ -580,7 +580,7 @@ async fn a_status_change_is_stored_audited_and_published() {
         Some(ConversationStatus::Resolved),
         None,
         id(AGENT_USER),
-        1,
+        Some(1),
     )
     .await
     .unwrap();
@@ -612,7 +612,7 @@ async fn patching_the_assignee_goes_through_the_assignment_rules() {
         None,
         Some(Some(id(AGENT_MEMBER))),
         id(AGENT_USER),
-        1,
+        Some(1),
     )
     .await
     .unwrap();
@@ -634,7 +634,7 @@ async fn patching_to_an_inactive_assignee_is_refused() {
         None,
         Some(Some(id(OTHER_MEMBER))),
         id(AGENT_USER),
-        1,
+        Some(1),
     )
     .await
     .unwrap_err();
@@ -657,12 +657,34 @@ async fn a_conversation_that_vanishes_during_the_patch_is_not_found() {
         Some(ConversationStatus::Pending),
         None,
         id(AGENT_USER),
-        1,
+        Some(1),
     )
     .await
     .unwrap_err();
 
     assert!(matches!(error, ConversationError::NotFound));
+}
+
+#[tokio::test]
+async fn a_patch_without_an_expected_version_still_applies_after_locking() {
+    let mut unit = FakeUnit::with_conversation("open");
+    unit.version = 2;
+    unit.detail_row = Some(detail_record("resolved", None));
+
+    let detail = patch(
+        &mut unit,
+        id(TENANT),
+        id(CONVERSATION),
+        Some(ConversationStatus::Resolved),
+        None,
+        id(AGENT_USER),
+        None,
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(detail.status, ConversationStatus::Resolved);
+    assert_eq!(unit.writes, vec!["lock", "set_status resolved"]);
 }
 
 // ---------------------------------------------------------------------------------------------

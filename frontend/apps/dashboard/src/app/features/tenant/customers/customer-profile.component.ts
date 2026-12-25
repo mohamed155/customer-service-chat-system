@@ -298,6 +298,7 @@ export class CustomerProfileComponent {
         takeUntilDestroyed(this.destroyRef),
       )
       .subscribe((id) => {
+        this.closeEditDialog();
         this.store.loadProfile(id);
       });
   }

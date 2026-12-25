@@ -12,6 +12,10 @@
       }}
     </h3>
 
+    @if (conflictAnnouncement(); as announcement) {
+      <p role="status" aria-live="polite">{{ announcement }}</p>
+    }
+
     <app-form-field [label]="'customers.dialog.displayName' | transloco">
       <input
         type="text"

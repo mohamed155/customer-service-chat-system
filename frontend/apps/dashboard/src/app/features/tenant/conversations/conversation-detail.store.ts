@@ -262,7 +262,7 @@ export const ConversationDetailStore = signalStore(
             });
           },
           error: (err: unknown) => {
-            applyPatchError(err, previous);
+            applyPatchError(err, previous, id);
           },
         });
       },
@@ -453,18 +453,31 @@ export const ConversationDetailStore = signalStore(
             });
           },
           error: (err: unknown) => {
-            applyPatchError(err, previous);
+            applyPatchError(err, previous, id);
           },
         });
       },
     };
 
-    function applyPatchError(err: unknown, previous: ConversationDetailEscalation): void {
+    function applyPatchError(
+      err: unknown,
+      previous: ConversationDetailEscalation,
+      conversationId: string,
+    ): void {
       const error = toApiError(err);
       const detail = error.details?.find((item) => 'current' in item);
       const currentWire = (detail as { current?: unknown } | undefined)?.current as
         ConversationDetailWire | undefined;
       if (error.code === 'version_conflict' && currentWire) {
+        const stored = store.conversation();
+        const openId = store.openConversationId();
+        if (
+          currentWire.id !== conversationId ||
+          stored?.id !== conversationId ||
+          (openId !== null && openId !== conversationId)
+        ) {
+          return;
+        }
         const current = {
           ...conversationDetailFromWire(currentWire),
           escalation: previous.escalation,
@@ -474,6 +487,7 @@ export const ConversationDetailStore = signalStore(
         if (previous.assignee?.membershipId !== current.assignee?.membershipId)
           changed.push('assignee');
         if (previous.lastActivityAt !== current.lastActivityAt) changed.push('activity');
+        if (current.version <= stored.version) return;
         patchState(store, {
           conversation: current,
           error,
@@ -484,6 +498,7 @@ export const ConversationDetailStore = signalStore(
                 ? (changed.join('_') as 'status_assignee' | 'status_activity' | 'assignee_activity')
                 : (changed[0] ?? 'multiple'),
         });
+        if (changed.includes('activity')) loadTimeline(conversationId);
         return;
       }
       patchState(store, { error, conflictReason: null });
@@ -514,33 +529,11 @@ export const ConversationDetailStore = signalStore(
         )
         .subscribe((e) => store.handleMessageStatusEvent(e));
 
-      const refreshSub = _realtime
-        .events()
-        .pipe(
-          filter((e) =>
-            [
-              'conversation.status_changed',
-              'conversation.assignment_changed',
-              'conversation.customer_message',
-              'conversation.human_reply',
-            ].includes(e.event),
-          ),
-        )
-        .subscribe((event) => {
-          const payload = tryParseJson(event.data);
-          const conversationId = payload?.['conversationId'] ?? payload?.['conversation_id'];
-          const openId = store.openConversationId();
-          if (openId && conversationId === openId) {
-            store.load(openId);
-          }
-        });
-
       (
         store as unknown as {
           realtimeSub: { unsubscribe: () => void };
           toolRealtimeSub: { unsubscribe: () => void };
           msgStatusSub: { unsubscribe: () => void };
-          refreshSub: { unsubscribe: () => void };
         }
       ).realtimeSub = sub;
       (
@@ -557,7 +550,6 @@ export const ConversationDetailStore = signalStore(
           msgStatusSub: { unsubscribe: () => void };
         }
       ).msgStatusSub = msgStatusSub;
-      (store as unknown as { refreshSub: { unsubscribe: () => void } }).refreshSub = refreshSub;
     },
     onDestroy(store) {
       (
@@ -569,7 +561,6 @@ export const ConversationDetailStore = signalStore(
       (
         store as unknown as { msgStatusSub?: { unsubscribe: () => void } }
       ).msgStatusSub?.unsubscribe();
-      (store as unknown as { refreshSub?: { unsubscribe: () => void } }).refreshSub?.unsubscribe();
     },
   }),
   withTenantScope({ initialState }),

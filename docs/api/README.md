@@ -36,12 +36,14 @@ break one that comes back later.
 
 ## Versioned tenant updates
 
-`PATCH /tenant/conversations/{id}` and `PATCH /tenant/customers/{id}` require the `version` returned
-by the latest GET or successful write. The server locks the tenant-scoped row and checks the version
-once before applying the whole update. A stale request returns HTTP 409 with code `version_conflict`;
-the current GET-shaped record is in `error.details[].current` (or Problem Details `details[]`). A
-missing version returns 422. A missing or foreign-tenant ID remains 404 and never includes current
-state.
+`PATCH /tenant/conversations/{id}` and `PATCH /tenant/customers/{id}` accept the `version` returned
+by the latest GET or successful write. Omitting `version` is deprecated; it will be required no
+earlier than 2027-03-25. Until then, requests without a version are applied without a concurrency
+check, and the server logs a structured warning with the tenant ID and route. When supplied, the
+server locks the tenant-scoped row and checks the version once before applying the whole update. A
+stale request returns HTTP 409 with code `version_conflict`; the current GET-shaped record is in
+`error.details[].current` (or Problem Details `details[]`). A missing or foreign-tenant ID remains
+404 and never includes current state.
 
 ## What checks it
 

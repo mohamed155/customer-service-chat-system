@@ -139,12 +139,10 @@
 
 @defer (when showEditDialog(); prefetch on idle) {
   @if (showEditDialog()) {
-    @if (conflictAnnouncement(); as announcement) {
-      <p role="status" aria-live="polite">{{ announcement }}</p>
-    }
     <app-customer-dialog
       mode="edit"
       [customer]="dialogCustomer()"
+      [conflictAnnouncement]="conflictAnnouncement()"
       [submitting]="dialogSubmitting()"
       [error]="dialogError()"
       (update)="onUpdate($event)"

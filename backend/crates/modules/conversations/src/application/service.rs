@@ -605,16 +605,18 @@ pub async fn patch<U: ConversationUnit>(
     status: Option<ConversationStatus>,
     assigned_membership_id: Option<Option<Uuid>>,
     actor_user_id: Uuid,
-    expected_version: i64,
+    expected_version: Option<i64>,
 ) -> Outcome<ConversationDetail> {
     let (prior_status, _prior_assignee, current_version) = unit
         .lock_status_and_assignee(tenant_id, conversation_id)
         .await?;
-    if expected_version != current_version {
-        return Err(ConversationError::VersionConflict {
-            expected: expected_version,
-            current: current_version,
-        });
+    if let Some(expected_version) = expected_version {
+        if expected_version != current_version {
+            return Err(ConversationError::VersionConflict {
+                expected: expected_version,
+                current: current_version,
+            });
+        }
     }
 
     if let Some(change) = status.and_then(|requested| status_change(&prior_status, requested)) {

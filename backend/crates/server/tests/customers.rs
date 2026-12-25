@@ -3867,7 +3867,7 @@ async fn concurrent_customer_patches_with_same_version_yield_one_success_and_one
 
 #[tokio::test]
 #[serial_test::serial(customers_db)]
-async fn customer_patch_requires_version_but_wrong_tenant_stays_not_found() {
+async fn customer_patch_without_version_succeeds_but_wrong_tenant_stays_not_found() {
     let Some(pool) = get_pool().await else { return };
     setup(&pool).await;
     let tenant_id = seed_tenant(&pool, "Customer Version Required").await;
@@ -3892,9 +3892,10 @@ async fn customer_patch_requires_version_but_wrong_tenant_stays_not_found() {
         ),
     )
     .await;
-    assert_eq!(missing.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(missing.status(), StatusCode::OK);
     let missing_body = body_json(missing).await;
-    assert_eq!(missing_body["error"]["details"][0]["field"], "version");
+    assert_eq!(missing_body["data"]["email"], "missing-version@example.com");
+    assert_eq!(missing_body["data"]["version"], 2);
 
     let wrong_tenant = send(
         pool.clone(),

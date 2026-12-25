@@ -235,8 +235,9 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for TriState<T> {
 ///   * `"value"`      → value   → JSON `"value"`
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default, ToSchema)]
 pub struct UpdateCustomerPayload {
-    /// Version returned by the latest customer read or write.
-    #[schema(required = true, value_type = i64)]
+    /// Version returned by the latest customer read or write, when supplied.
+    #[schema(nullable = false)]
+    #[serde(default, deserialize_with = "deserialize_optional_version")]
     pub version: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
@@ -250,6 +251,13 @@ pub struct UpdateCustomerPayload {
     pub identifiers: Option<Vec<ChannelIdentifierInput>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metadata: Option<BTreeMap<String, String>>,
+}
+
+fn deserialize_optional_version<'de, D>(deserializer: D) -> Result<Option<i64>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    i64::deserialize(deserializer).map(Some)
 }
 
 /// `validate_create` — run every per-field rule in `data-model.md` /
@@ -1119,6 +1127,14 @@ mod tests {
             TriState::Value("test@example.com".into()),
             "present email must deserialize as TriState::Value"
         );
+    }
+
+    #[test]
+    fn update_payload_accepts_omitted_version_but_rejects_null_version() {
+        let omitted: UpdateCustomerPayload = serde_json::from_str(r#"{"email":null}"#).unwrap();
+        assert_eq!(omitted.version, None);
+
+        assert!(serde_json::from_str::<UpdateCustomerPayload>(r#"{"version":null}"#).is_err());
     }
 
     // ----- is_valid_email / is_valid_phone unit cases -----

@@ -88,7 +88,7 @@
       "status_assignee": "The status and assignee changed elsewhere. The latest conversation is loaded.",
       "status_activity": "The status changed and a new message arrived. The latest conversation is loaded.",
       "assignee_activity": "The assignee changed and a new message arrived. The latest conversation is loaded.",
-      "multiple": "The status, assignee, and activity changed elsewhere. The latest conversation is loaded."
+      "multiple": "The conversation changed elsewhere. The latest conversation is loaded."
     },
     "errorTitle": "Something went wrong",
     "goBack": "Go back",

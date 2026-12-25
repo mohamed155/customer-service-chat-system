@@ -3470,7 +3470,7 @@ async fn viewer_403_for_create() {
 
 #[tokio::test]
 #[serial_test::serial(conversations_db)]
-async fn conversation_patch_requires_version() {
+async fn conversation_patch_without_version_succeeds_during_deprecation_window() {
     let Some(pool) = get_pool().await else { return };
     setup(&pool).await;
     let tenant_id = seed_tenant(&pool, "Conversation Version Required").await;
@@ -3501,9 +3501,10 @@ async fn conversation_patch_requires_version() {
         ),
     )
     .await;
-    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(response.status(), StatusCode::OK);
     let body = body_json(response).await;
-    assert_eq!(body["error"]["details"][0]["field"], "version");
+    assert_eq!(body["data"]["status"], "resolved");
+    assert_eq!(body["data"]["version"], 2);
 }
 
 #[tokio::test]

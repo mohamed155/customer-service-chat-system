@@ -239,8 +239,9 @@ pub struct AddMessagePayload {
 ///   * field = `uuid`          → assign to that membership.
 #[derive(Debug, Clone, Serialize, Deserialize, Default, ToSchema)]
 pub struct PatchConversationPayload {
-    /// Version returned by the latest conversation read or write.
-    #[schema(required = true, value_type = i64)]
+    /// Version returned by the latest conversation read or write, when supplied.
+    #[schema(nullable = false)]
+    #[serde(default, deserialize_with = "deserialize_optional_version")]
     pub version: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<ConversationStatus>,
@@ -252,6 +253,13 @@ pub struct PatchConversationPayload {
     pub assigned_membership_id: Option<Option<Uuid>>,
 }
 
+fn deserialize_optional_version<'de, D>(deserializer: D) -> Result<Option<i64>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    i64::deserialize(deserializer).map(Some)
+}
+
 /// Distinguish an explicit `null` (→ `Some(None)`) from an absent field
 /// (→ `None` via `#[serde(default)]`). Plain `Option<Option<T>>` collapses
 /// both to `None`, which made "unassign" impossible.
@@ -261,4 +269,21 @@ where
     T: Deserialize<'de>,
 {
     Option::<T>::deserialize(deserializer).map(Some)
+}
+
+#[cfg(test)]
+mod patch_payload_tests {
+    use super::PatchConversationPayload;
+
+    #[test]
+    fn omitted_version_is_accepted_but_null_version_is_rejected() {
+        let omitted: PatchConversationPayload =
+            serde_json::from_str(r#"{"status":"open"}"#).unwrap();
+        assert_eq!(omitted.version, None);
+
+        assert!(serde_json::from_str::<PatchConversationPayload>(
+            r#"{"status":"open","version":null}"#
+        )
+        .is_err());
+    }
 }

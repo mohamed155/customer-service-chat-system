@@ -1472,7 +1472,7 @@ export interface paths {
     head?: never;
     /**
      * Update a conversation (status / assignment)
-     * @description Partial update of a conversation. At least one of `status` or `assigned_membership_id` MUST be supplied (422 otherwise). `status` accepts one of the `ConversationStatus` variants. `assigned_membership_id` is tri-state on the wire: omit the field to leave the assignment unchanged, send `null` to unassign, or supply a membership UUID to assign. Returns 200 with the refreshed `ConversationDetail`. `version` is required and must match the latest version returned by GET or a prior write; stale versions return 409 with code `version_conflict` and the current detail in `error.details[].current`. Requires permission: conversations.manage
+     * @description Partial update of a conversation. At least one of `status` or `assigned_membership_id` MUST be supplied (422 otherwise). `status` accepts one of the `ConversationStatus` variants. `assigned_membership_id` is tri-state on the wire: omit the field to leave the assignment unchanged, send `null` to unassign, or supply a membership UUID to assign. Returns 200 with the refreshed `ConversationDetail`. Omitting `version` is deprecated; it will be required no earlier than 2027-03-25. When supplied, `version` must match the latest version returned by GET or a prior write; stale versions return 409 with code `version_conflict` and the current detail in `error.details[].current`. Requires permission: conversations.manage
      */
     patch: operations['patch_conversation'];
     trace?: never;
@@ -1604,7 +1604,7 @@ export interface paths {
     head?: never;
     /**
      * Update a tenant customer
-     * @description Partial update of a customer. Contact fields (`email`, `phone`) are tri-state: omit the field to leave it unchanged, send `null` to clear it, or send a string to set it. `identifiers` and `metadata` are replace-the-set: omit to leave them alone, send an array/map to replace the entire set. On success the response body is the same `CustomerDetail` shape as `GET /tenant/customers/{id}`. `version` is required and must match the latest version returned by GET or a prior write; stale versions return 409 with code `version_conflict` and current CustomerDetail in `error.details[].current`. Requires permission: customers.manage
+     * @description Partial update of a customer. Contact fields (`email`, `phone`) are tri-state: omit the field to leave it unchanged, send `null` to clear it, or send a string to set it. `identifiers` and `metadata` are replace-the-set: omit to leave them alone, send an array/map to replace the entire set. On success the response body is the same `CustomerDetail` shape as `GET /tenant/customers/{id}`. Omitting `version` is deprecated; it will be required no earlier than 2027-03-25. When supplied, `version` must match the latest version returned by GET or a prior write; stale versions return 409 with code `version_conflict` and current CustomerDetail in `error.details[].current`. Requires permission: customers.manage
      */
     patch: operations['update_customer'];
     trace?: never;
@@ -4090,9 +4090,9 @@ export interface components {
       status?: components['schemas']['ConversationStatus'] | null;
       /**
        * Format: int64
-       * @description Version returned by the latest conversation read or write.
+       * @description Version returned by the latest conversation read or write, when supplied.
        */
-      version: number;
+      version?: number;
     };
     PendingFeedbackDto: {
       /** Format: uuid */
@@ -4827,9 +4827,9 @@ export interface components {
       phone?: string | null;
       /**
        * Format: int64
-       * @description Version returned by the latest customer read or write.
+       * @description Version returned by the latest customer read or write, when supplied.
        */
-      version: number;
+      version?: number;
     };
     UpdateItemPayload: {
       body?: string | null;

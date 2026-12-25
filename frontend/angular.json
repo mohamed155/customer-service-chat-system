@@ -62,7 +62,7 @@
                 {
                   "type": "bundle",
                   "name": "conversation-detail-component",
-                  "maximumWarning": "66kb",
+                  "maximumWarning": "67kb",
                   "maximumError": "69kb"
                 },
                 {
