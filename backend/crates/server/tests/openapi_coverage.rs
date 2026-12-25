@@ -92,6 +92,7 @@ const EXPECTED: &[(&str, &str)] = &[
     ("GET", "/tenant/customers/{id}/conversations"),
     ("POST", "/tenant/customers/{id}/export"),
     ("POST", "/tenant/customers/{id}/erase"),
+    ("PUT", "/tenant/customers/{id}/legal-hold"),
     (
         "GET",
         "/tenant/customers/{id}/privacy-requests/{request_id}",
@@ -102,6 +103,7 @@ const EXPECTED: &[(&str, &str)] = &[
     ("POST", "/tenant/conversations"),
     ("GET", "/tenant/conversations/{id}"),
     ("PATCH", "/tenant/conversations/{id}"),
+    ("PUT", "/tenant/conversations/{id}/legal-hold"),
     ("GET", "/tenant/conversations/{id}/messages"),
     ("POST", "/tenant/conversations/{id}/messages"),
     // Realtime + escalations

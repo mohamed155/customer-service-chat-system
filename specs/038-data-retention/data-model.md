@@ -52,6 +52,22 @@ The existing privacy inventory reviews all application tables through migration 
 | `tenant_tools` | tools | Tool names, descriptions, schema, URL may contain pasted customer data | Tenant and creator membership references; tool requests reference tool; no customer FK. | Configuration is not automatically attributed; review confirmed copies separately. |
 | `platform_access_sessions` | tenancy | Staff reason can contain customer text | Tenant and user FKs; audit mirror exists; no customer FK. | Remains outside this feature because attribution is not reliable; its audit mirror is never expired by retention. |
 
+## PR 1 deletion and anonymization entry-point review
+
+The implementation search (`rg` over backend Rust and migrations) found the following destructive paths. The shared privacy worker is the only production coordinator for full customer erasure; its privacy request row is locked first, then the customer and all linked conversations are locked in ascending ID order before each destructive step. Direct owner scrubbers below are callable only from that coordinator today and are kept tenant-qualified; the coordinator's hold check is the required common-lock precondition.
+
+| Entry point | Owner | Data changed | Hold guard in PR 1 |
+|---|---|---|---|
+| `privacy::request(..., Kind::Erase)` / `POST /tenant/customers/{id}/erase` | privacy | marks erasure pending, removes identifiers, queues request | Locks customer, then linked conversations; returns conflict before any write if customer or conversation is held. |
+| `privacy::Worker::erase_step` (`identifiers`, `content`, `attachments`, `exports`, `finalize`) | privacy | coordinates all owner scrubbers and stored attachments | Re-locks customer and conversations before every step; held request becomes terminal `held` with `legal_hold_active`, no current-step mutation. |
+| `customers::customer_privacy::{erase_customer,finalize_erasure}` | customers | identifiers and customer identity fields | Invoked only after privacy worker's shared subject-lock check; customer row lock remains held through the transaction. |
+| `conversations::customer_privacy::{erase_customer,delete_attachment}` | conversations | message bodies/citations and attachment locator rows | Invoked only after privacy worker's shared lock check; attachment deletion remains inside the checked transaction. |
+| `widgets`, `integrations`, `ai`, `escalations`, `feedback`, `tools`, `whatsapp`, and `notifications` `customer_privacy::erase_customer` | owning modules | customer-linked sessions, payloads, AI data, routing, feedback, tool, channel, and notification content | Invoked only by the checked privacy worker transaction, after customer and linked conversations are locked. |
+| `customers::routes::update_customer` identifier replacement | customers | soft-deletes old `customer_channel_identifiers` rows before inserting replacements | This changes only identifiers while the customer row is already locked; it is not a customer erasure/delete path. A future customer delete route must use the common customer/conversation hold lock before changing `customers.deleted_at`. |
+| Conversation status/reopen and child deletion operations | conversations | ordinary lifecycle writes; no physical conversation delete route found | These are not erasure entry points. New destructive operations must lock customer before conversation and reject a held subject. |
+
+Repository search found no other production SQL `DELETE FROM customers` or `DELETE FROM conversations` path. Attachment bytes are deleted by the privacy worker's `attachments` step before the owner locator deletion. The new legal-hold API uses the subject owner, holds customer before conversation, and writes the audit event in the same tenant transaction.
+
 The authoritative broader disposition list and migration links remain [the personal-data inventory](../../docs/security/personal-data-inventory.md). Every table identified there as holding customer-linked or potentially personal data was considered. Tables with no reliable customer linkage are not swept by this feature merely because they can contain arbitrary staff-entered text.
 
 ## Analytics query dependencies

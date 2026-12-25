@@ -12,14 +12,14 @@
 
 **Independent verification**: Real PostgreSQL tests prove hold writes are tenant scoped and audited; MOH-101 request returns 409 for a held subject; a queued worker that encounters a hold records a clear deferred/held state without further mutation; customer-before-conversation locking is consistent.
 
-- [ ] T001 Inspect and enumerate every customer/conversation erase, delete, anonymize, and attachment-delete entry point found by `rg` across backend code and migrations; record owners and guard location in `data-model.md`.
-- [ ] T002 Add nullable hold columns to `customers` and `conversations`, RLS-compatible indexes as needed, and bounded reason validation in an additive migration; do not create `retention_holds` or hold-event tables.
-- [ ] T003 Add owner APIs to read/write hold state under subject `FOR UPDATE`; write each set/clear through the existing audit application path in the same transaction.
-- [ ] T004 Guard MOH-101 erasure submission before queuing with 409 for a held customer or any held linked conversation; guard each worker step again under the customer lock and persist explicit held/deferred request state.
-- [ ] T005 Guard every other discovered direct deletion/anonymization path, including module privacy scrubbers used by erasure, against held subjects or restrict those APIs to a caller that has already acquired and validated the common subject locks.
-- [ ] T006 Establish lock order and shared helpers: privacy request/claim row, customer row, conversations in ascending ID order, then owner child rows. Conversation-only operations lock customer first when present, then conversation. Never reverse this order.
-- [ ] T007 Add regression tests for hold-before-request, hold-after-queue/before-worker, conversation hold blocking customer erasure, customer hold covering descendants, wrong tenant, unauthorized set/clear, audit emission, and each guarded delete path.
-- [ ] T008 Run targeted privacy/owner integration tests, migration/RLS tests, boundary checks, format and clippy; capture exact verification results.
+- [x] T001 Inspect and enumerate every customer/conversation erase, delete, anonymize, and attachment-delete entry point found by `rg` across backend code and migrations; record owners and guard location in `data-model.md`.
+- [x] T002 Add nullable hold columns to `customers` and `conversations`, RLS-compatible indexes as needed, and bounded reason validation in an additive migration; do not create `retention_holds` or hold-event tables.
+- [x] T003 Add owner APIs to read/write hold state under subject `FOR UPDATE`; write each set/clear through the existing audit application path in the same transaction.
+- [x] T004 Guard MOH-101 erasure submission before queuing with 409 for a held customer or any held linked conversation; guard each worker step again under the customer lock and persist explicit held/deferred request state.
+- [x] T005 Guard every other discovered direct deletion/anonymization path, including module privacy scrubbers used by erasure, against held subjects or restrict those APIs to a caller that has already acquired and validated the common subject locks.
+- [x] T006 Establish lock order and shared helpers: privacy request/claim row, customer row, conversations in ascending ID order, then owner child rows. Conversation-only operations lock customer first when present, then conversation. Never reverse this order.
+- [x] T007 Add regression tests for hold-before-request, hold-after-queue/before-worker, conversation hold blocking customer erasure, customer hold covering descendants, wrong tenant, unauthorized set/clear, audit emission, and each guarded delete path.
+- [x] T008 Run targeted privacy/owner integration tests, migration/RLS tests, boundary checks, format and clippy; capture exact verification results.
 
 ## PR 2 — Policy API, worker, conversations and attachments
 

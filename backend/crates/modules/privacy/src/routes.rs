@@ -22,6 +22,134 @@ pub struct Confirmation {
     confirm: Option<String>,
 }
 
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LegalHoldRequest {
+    held: bool,
+    reason: Option<String>,
+}
+
+#[derive(serde::Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct LegalHoldResponse {
+    subject_type: String,
+    subject_id: Uuid,
+    held: bool,
+    changed_at: sqlx::types::chrono::DateTime<sqlx::types::chrono::Utc>,
+}
+
+#[utoipa::path(
+    put, path = "/tenant/customers/{id}/legal-hold", tag = "customers",
+    request_body = LegalHoldRequest, params(("id" = Uuid, Path, description = "Customer identifier")),
+    responses((status = 200, description = "Customer legal hold state", body = LegalHoldResponse),
+        (status = 403, description = "Insufficient permissions", body = ErrorEnvelope),
+        (status = 404, description = "Customer not found", body = ErrorEnvelope),
+        (status = 409, description = "Attachment deletion is in progress", body = ErrorEnvelope),
+        (status = 422, description = "Invalid hold reason", body = ErrorEnvelope)),
+    security(("session_cookie" = []))
+)]
+pub async fn set_customer_legal_hold(
+    State(pool): State<PgPool>,
+    ctx: TenantContext,
+    Extension(principal): Extension<Principal>,
+    Path(id): Path<Uuid>,
+    ApiJson(body): ApiJson<LegalHoldRequest>,
+) -> Result<Json<LegalHoldResponse>, ApiError> {
+    if !ctx.permissions.contains(Permission::SettingsManage) {
+        return Err(
+            ApiError::unauthorized("Insufficient permissions").with_request_id(&ctx.request_id)
+        );
+    }
+    validate_hold_reason(body.reason.as_deref(), &ctx.request_id)?;
+    let mut work = db::UnitOfWork::begin(&pool, &ctx).await.map_err(internal)?;
+    let held = customers::customer_privacy::set_legal_hold(
+        work.conn(),
+        ctx.tenant_id,
+        id,
+        principal.user_id,
+        body.held,
+        body.reason
+            .as_deref()
+            .map(str::trim)
+            .filter(|reason| !reason.is_empty()),
+    )
+    .await
+    .map_err(internal)?
+    .ok_or_else(not_found)?;
+    let changed_at = sqlx::query_scalar("SELECT now()")
+        .fetch_one(work.conn())
+        .await
+        .map_err(internal)?;
+    work.commit().await.map_err(internal)?;
+    Ok(Json(LegalHoldResponse {
+        subject_type: "customer".into(),
+        subject_id: id,
+        held: held.held_at.is_some(),
+        changed_at,
+    }))
+}
+
+#[utoipa::path(
+    put, path = "/tenant/conversations/{id}/legal-hold", tag = "conversations",
+    request_body = LegalHoldRequest, params(("id" = Uuid, Path, description = "Conversation identifier")),
+    responses((status = 200, description = "Conversation legal hold state", body = LegalHoldResponse),
+        (status = 403, description = "Insufficient permissions", body = ErrorEnvelope),
+        (status = 404, description = "Conversation not found", body = ErrorEnvelope),
+        (status = 409, description = "Attachment deletion is in progress", body = ErrorEnvelope),
+        (status = 422, description = "Invalid hold reason", body = ErrorEnvelope)),
+    security(("session_cookie" = []))
+)]
+pub async fn set_conversation_legal_hold(
+    State(pool): State<PgPool>,
+    ctx: TenantContext,
+    Extension(principal): Extension<Principal>,
+    Path(id): Path<Uuid>,
+    ApiJson(body): ApiJson<LegalHoldRequest>,
+) -> Result<Json<LegalHoldResponse>, ApiError> {
+    if !ctx.permissions.contains(Permission::SettingsManage) {
+        return Err(
+            ApiError::unauthorized("Insufficient permissions").with_request_id(&ctx.request_id)
+        );
+    }
+    validate_hold_reason(body.reason.as_deref(), &ctx.request_id)?;
+    let mut work = db::UnitOfWork::begin(&pool, &ctx).await.map_err(internal)?;
+    let held_at = conversations::customer_privacy::set_legal_hold(
+        work.conn(),
+        ctx.tenant_id,
+        id,
+        principal.user_id,
+        body.held,
+        body.reason
+            .as_deref()
+            .map(str::trim)
+            .filter(|reason| !reason.is_empty()),
+    )
+    .await
+    .map_err(internal)?
+    .ok_or_else(not_found)?;
+    let changed_at = sqlx::query_scalar("SELECT now()")
+        .fetch_one(work.conn())
+        .await
+        .map_err(internal)?;
+    work.commit().await.map_err(internal)?;
+    Ok(Json(LegalHoldResponse {
+        subject_type: "conversation".into(),
+        subject_id: id,
+        held: held_at.is_some(),
+        changed_at,
+    }))
+}
+
+fn validate_hold_reason(reason: Option<&str>, request_id: &str) -> Result<(), ApiError> {
+    if reason.is_some_and(|value| value.trim().chars().count() > 500) {
+        return Err(ApiError::unprocessable_entity(
+            "Legal hold reason must be at most 500 characters",
+        )
+        .with_request_id(request_id));
+    }
+    Ok(())
+}
+
 #[utoipa::path(
     post, path = "/tenant/customers/{id}/export", tag = "customers",
     request_body = Confirmation, params(("id" = Uuid, Path, description = "Customer identifier")),
@@ -50,6 +178,7 @@ pub async fn export_customer(
         (status = 202, description = "Erasure receipt", body = RequestStatus),
         (status = 403, description = "Insufficient permissions", body = ErrorEnvelope),
         (status = 404, description = "Customer unavailable", body = ErrorEnvelope),
+        (status = 409, description = "Customer or linked conversation is on legal hold", body = ErrorEnvelope),
         (status = 422, description = "Confirmation required", body = ErrorEnvelope)
     ), security(("session_cookie" = []))
 )]
@@ -88,6 +217,9 @@ async fn submit(
             match error {
                 RequestError::NotFound => ApiError::not_found("Customer not found"),
                 RequestError::Erasing => ApiError::conflict("Customer is being erased"),
+                RequestError::Held => {
+                    ApiError::conflict("Customer or conversation is on legal hold")
+                }
                 RequestError::Database(error) => internal(error),
             }
             .with_request_id(&ctx.request_id)

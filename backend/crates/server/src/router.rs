@@ -1403,6 +1403,14 @@ fn tenant_routes(include_test_routes: bool) -> OpenApiRouter<sqlx::PgPool> {
         )
         .routes(routes!(privacy::routes::request_status))
         .routes(
+            routes!(privacy::routes::set_customer_legal_hold)
+                .layer(require_permission(Permission::CustomersManage)),
+        )
+        .routes(
+            routes!(privacy::routes::set_conversation_legal_hold)
+                .layer(require_permission(Permission::ConversationsManage)),
+        )
+        .routes(
             routes!(privacy::routes::download)
                 .layer(require_permission(Permission::CustomersExport)),
         )

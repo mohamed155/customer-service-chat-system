@@ -32,13 +32,13 @@ Permission: `conversations.manage` plus `settings.manage`.
 
 Permission: `customers.manage` plus `settings.manage`.
 
-Request: `{ "held": true|false, "reason": "optional bounded text" }`. Response returns subject type/ID, held state, and changed time. Customer hold protects customer data, conversations, attachments, and attributable AI logs. Conversation hold protects that conversation and blocks anonymizing its customer.
+Request: `{ "held": true|false, "reason": "optional bounded text" }`. Response returns subject type/ID, held state, and the request transaction time as `changedAt`. Customer hold protects customer data, conversations, attachments, and attributable AI logs. Conversation hold protects that conversation and blocks anonymizing its customer.
 
 If an attachment has a durable storage deletion intent in progress, the hold write returns 409 `attachment_deletion_in_progress`, leaves hold state unchanged, and may be retried after that intent settles. This avoids a hold becoming effective after object bytes have irreversibly been removed.
 
 ## MOH-101 erasure
 
-`POST /api/v1/tenant/customers/{id}/erase` returns 409 with state `legal_hold_active` when the customer or any linked conversation is held. A hold discovered after a request is queued causes the worker to stop before the next mutation and persist a held/deferred state. Removing the hold does not silently resume an old request; an authorized caller must retry/explicitly resume under the privacy request contract.
+`POST /api/v1/tenant/customers/{id}/erase` returns 409 with state `legal_hold_active` when the customer or any linked conversation is held. A hold discovered after a request is queued causes the worker to stop before the next mutation and persist a held/deferred state. Clearing a hold does not automatically resume that request. An authorized caller must submit the erase request again; the existing held request is requeued, its failure and lease state are cleared, and the resubmission is audited.
 
 ## Batch outcomes
 
