@@ -49,6 +49,8 @@ pub mod inbound;
 pub mod media;
 pub mod model;
 pub mod queries;
+/// Retention operations for WhatsApp metadata owned by this module.
+pub mod retention;
 pub mod routes;
 pub mod sender;
 pub mod webhook;

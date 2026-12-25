@@ -39,6 +39,8 @@
 pub mod model;
 pub mod public_routes;
 pub mod queries;
+/// Retention operations for feedback owned by this module.
+pub mod retention;
 pub mod tenant_routes;
 
 /// Customer data operations for the tenant privacy workflow.

@@ -163,6 +163,10 @@ async fn run_migrations_succeeds() {
         (119, "aggregate versions"),
         (120, "legal holds"),
         (121, "validate legal holds"),
+        (122, "conversation retention"),
+        (123, "validate conversation retention"),
+        (124, "conversation retention backfill"),
+        (125, "conversation retention indexes"),
     ];
     assert_eq!(
         rows.len(),
@@ -2916,6 +2920,71 @@ async fn migration_0120_0121_legal_hold_constraints_are_validated_without_hold_i
     .await
     .expect("query removed hold indexes");
     assert_eq!(hold_indexes, 0);
+}
+
+#[tokio::test]
+async fn migration_0122_0123_retention_constraints_and_rls_are_installed() {
+    let Some(_pool) = get_pool().await else {
+        return;
+    };
+    db::testing::migrate().await;
+    let owner = db::testing::owner_pool();
+    let constraints: Vec<(String, bool)> = sqlx::query_as(
+        "SELECT conname, convalidated FROM pg_constraint
+         WHERE conrelid IN ('tenant_retention_policies'::regclass,
+                            'retention_batch_outcomes'::regclass, 'conversations'::regclass)
+           AND conname IN (
+             'tenant_retention_policies_category_check', 'tenant_retention_policies_period_check',
+             'tenant_retention_policies_pending_check', 'tenant_retention_policies_lease_check',
+             'retention_batch_outcomes_category_check', 'retention_batch_outcomes_status_check',
+             'retention_batch_outcomes_counts_check', 'conversations_retention_markers_check')
+         ORDER BY conname",
+    )
+    .fetch_all(&owner)
+    .await
+    .expect("query retention constraints");
+    assert_eq!(constraints.len(), 8);
+    assert!(constraints.iter().all(|(_, validated)| *validated));
+    let rls: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM pg_class WHERE relname IN ('tenant_retention_policies', 'retention_batch_outcomes')
+          AND relrowsecurity AND relforcerowsecurity",
+    ).fetch_one(&owner).await.expect("query retention RLS");
+    assert_eq!(rls, 2);
+}
+
+#[tokio::test]
+async fn migration_0124_backfill_and_0125_retention_indexes_and_message_refresh_are_installed() {
+    let Some(_pool) = get_pool().await else {
+        return;
+    };
+    db::testing::migrate().await;
+    let owner = db::testing::owner_pool();
+    let indexes: Vec<String> = sqlx::query_scalar(
+        "SELECT indexname FROM pg_indexes WHERE schemaname = 'public'
+         AND indexname IN ('conversations_retention_candidates_idx', 'outbox_retention_aggregate_idx')
+         ORDER BY indexname",
+    )
+    .fetch_all(&owner)
+    .await
+    .expect("query retention indexes");
+    assert_eq!(
+        indexes,
+        vec![
+            "conversations_retention_candidates_idx".to_owned(),
+            "outbox_retention_aggregate_idx".to_owned()
+        ]
+    );
+    let (anchor_trigger, message_guard): (bool, bool) = sqlx::query_as(
+        "SELECT
+            EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = 'conversations'::regclass
+                    AND tgname = 'conversations_retention_anchor' AND NOT tgisinternal),
+            EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = 'messages'::regclass
+                    AND tgname = 'messages_refresh_finished_conversation' AND NOT tgisinternal)",
+    )
+    .fetch_one(&owner)
+    .await
+    .expect("query retention triggers");
+    assert!(anchor_trigger && message_guard);
 }
 
 // ---------------------------------------------------------------------------

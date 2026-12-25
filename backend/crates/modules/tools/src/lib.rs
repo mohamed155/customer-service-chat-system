@@ -6,6 +6,8 @@ pub mod model;
 pub mod policy;
 pub mod queries;
 pub mod registry;
+/// Retention operations for tool-request content owned by this module.
+pub mod retention;
 pub mod routes;
 
 // Tool executions emit `tool.executed` audit entries via `audit::record_execution`.

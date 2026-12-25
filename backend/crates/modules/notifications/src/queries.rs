@@ -30,6 +30,34 @@ pub async fn fan_out(
 ) -> Result<Vec<(Uuid, Uuid)>, sqlx::Error> {
     let mut uow = db::UnitOfWork::begin_for_tenant(pool, req.tenant_id).await?;
     let result: Result<Vec<(Uuid, Uuid)>, sqlx::Error> = async {
+    let conversation = match &req.subject_type {
+        SubjectType::Conversation => Some(req.subject_id),
+        SubjectType::Escalation => {
+            escalations::retention::conversation_for_notification_subject(
+                uow.conn(), req.tenant_id, req.subject_id,
+            )
+            .await?
+        }
+        SubjectType::ToolRequest => {
+            tools::retention::conversation_for_notification_subject(
+                uow.conn(), req.tenant_id, req.subject_id,
+            )
+            .await?
+        }
+    };
+    let content_expired = if let Some(conversation_id) = conversation {
+        conversations::retention::lock_content_expired(uow.conn(), req.tenant_id, conversation_id)
+            .await?
+            .unwrap_or(false)
+    } else {
+        false
+    };
+    let title = if content_expired {
+        "Conversation update"
+    } else {
+        req.title.as_str()
+    };
+    let body = if content_expired { None } else { req.body.as_deref() };
     let rows = sqlx::query(
         "INSERT INTO notifications \
          (tenant_id, recipient_membership_id, kind, state, title, body, subject_type, subject_id, dedupe_key, actor_membership_id) \
@@ -40,8 +68,8 @@ pub async fn fan_out(
     .bind(req.tenant_id)
     .bind(recipients)
     .bind(req.kind.as_str())
-    .bind(&req.title)
-    .bind(&req.body)
+    .bind(title)
+    .bind(body)
     .bind(req.subject_type.as_str())
     .bind(req.subject_id)
     .bind(&req.dedupe_key)

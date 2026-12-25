@@ -12,9 +12,9 @@ Returns only currently available categories. Each category is `{enabled, periodD
 
 ### `PUT /api/v1/tenant/retention`
 
-Permission: `settings.manage`.
+Permission: `settings.manage` and a fresh MFA step-up, matching customer erasure. A missing or stale step-up returns 401 `mfa_step_up_required`.
 
-Request replaces the complete policy for the currently available categories only. `periodDays` is required when enabled and must be an integer from 30 through 3650. Enabling or shortening becomes effective no sooner than 24 hours after request and may be cancelled until activation. Disabling or lengthening applies immediately. The write and its audit record use the normal audit application path in one transaction.
+Request replaces the complete policy for the currently available categories only. `periodDays` is required when enabled and must be an integer from 30 through 3650. Enabling or shortening becomes effective no sooner than 24 hours after request and may be cancelled until activation. Disabling or lengthening applies immediately. The write and its audit record use the normal audit application path in one transaction. Policy storage failures return 503 without internal details.
 
 ### `DELETE /api/v1/tenant/retention/pending/{changeId}`
 

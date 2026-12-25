@@ -1,0 +1,11 @@
+ALTER TABLE tenant_retention_policies
+    VALIDATE CONSTRAINT tenant_retention_policies_category_check,
+    VALIDATE CONSTRAINT tenant_retention_policies_period_check,
+    VALIDATE CONSTRAINT tenant_retention_policies_pending_check,
+    VALIDATE CONSTRAINT tenant_retention_policies_lease_check;
+ALTER TABLE retention_batch_outcomes
+    VALIDATE CONSTRAINT retention_batch_outcomes_category_check,
+    VALIDATE CONSTRAINT retention_batch_outcomes_status_check,
+    VALIDATE CONSTRAINT retention_batch_outcomes_counts_check;
+ALTER TABLE conversations
+    VALIDATE CONSTRAINT conversations_retention_markers_check;

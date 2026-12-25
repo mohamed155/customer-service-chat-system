@@ -1,6 +1,24 @@
 use sqlx::PgConnection;
 use uuid::Uuid;
 
+/// Returns customer IDs currently protected by a legal hold for the validated tenant.
+///
+/// This is a bounded read helper for owner modules filtering candidates before their batch limit;
+/// mutation paths still take the customer row lock and recheck the authoritative hold value.
+pub async fn held_customer_ids(
+    conn: &mut PgConnection,
+    tenant_id: Uuid,
+    customer_ids: &[Uuid],
+) -> sqlx::Result<Vec<Uuid>> {
+    sqlx::query_scalar(
+        "SELECT id FROM customers WHERE tenant_id = $1 AND id = ANY($2) AND legal_hold_at IS NOT NULL",
+    )
+    .bind(tenant_id)
+    .bind(customer_ids)
+    .fetch_all(conn)
+    .await
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LegalHold {
     pub held_at: Option<sqlx::types::chrono::DateTime<sqlx::types::chrono::Utc>>,
@@ -15,6 +33,23 @@ pub async fn lock_legal_hold(
 ) -> sqlx::Result<Option<LegalHold>> {
     sqlx::query_as::<_, (Option<sqlx::types::chrono::DateTime<sqlx::types::chrono::Utc>>,)>(
         "SELECT legal_hold_at FROM customers WHERE tenant_id = $1 AND id = $2 FOR UPDATE",
+    )
+    .bind(tenant_id)
+    .bind(customer_id)
+    .fetch_optional(conn)
+    .await
+    .map(|row| row.map(|(held_at,)| LegalHold { held_at }))
+}
+
+/// Locks a customer against a concurrent hold change without excluding ordinary replies and
+/// notes that also need a shared customer reference while they update a conversation.
+pub async fn lock_retention_hold(
+    conn: &mut PgConnection,
+    tenant_id: Uuid,
+    customer_id: Uuid,
+) -> sqlx::Result<Option<LegalHold>> {
+    sqlx::query_as::<_, (Option<sqlx::types::chrono::DateTime<sqlx::types::chrono::Utc>>,)>(
+        "SELECT legal_hold_at FROM customers WHERE tenant_id = $1 AND id = $2 FOR SHARE",
     )
     .bind(tenant_id)
     .bind(customer_id)

@@ -1820,6 +1820,7 @@ dependencies = [
  "axum",
  "chrono",
  "config",
+ "conversations",
  "db",
  "kernel",
  "serde",
@@ -4108,6 +4109,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "retention"
+version = "0.1.0"
+dependencies = [
+ "ai",
+ "async-trait",
+ "audit-log",
+ "authz",
+ "axum",
+ "chrono",
+ "conversations",
+ "db",
+ "escalations",
+ "feedback",
+ "identity",
+ "kernel",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "tenancy",
+ "tokio",
+ "tools",
+ "tracing",
+ "utoipa",
+ "uuid",
+ "whatsapp",
+]
+
+[[package]]
 name = "ring"
 version = "0.17.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4573,6 +4602,7 @@ dependencies = [
  "regex",
  "reqwest",
  "resilience",
+ "retention",
  "secrets",
  "serde",
  "serde_json",

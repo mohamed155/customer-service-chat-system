@@ -98,6 +98,7 @@ pub mod prompt_routes;
 pub mod prompt_store;
 pub mod prompt_validate;
 pub mod resolution;
+pub mod retention;
 pub mod routes;
 pub mod service;
 pub mod summary;

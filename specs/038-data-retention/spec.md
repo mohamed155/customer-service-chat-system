@@ -153,7 +153,7 @@ A tenant can put a conversation or customer on legal hold; held data is excluded
 ## API Contracts
 
 - `GET /api/v1/tenant/retention`: requires `settings.manage`; returns currently shipped category values and pending effective changes. A category is listed only after its deleter and tests ship.
-- `PUT /api/v1/tenant/retention`: requires `settings.manage`; replaces settings for currently shipped categories atomically and returns effective/pending state. Invalid range/unavailable category returns RFC 9457 422; missing permission returns 403.
+- `PUT /api/v1/tenant/retention`: requires `settings.manage` and a fresh MFA step-up; replaces settings for currently shipped categories atomically and returns effective/pending state. Invalid range/unavailable category returns RFC 9457 422; missing permission returns 403; stale or missing step-up returns 401.
 - `PUT /api/v1/tenant/conversations/{id}/legal-hold` and `PUT /api/v1/tenant/customers/{id}/legal-hold`: require the existing conversation/customer management permission plus `settings.manage`; accept `{held, reason?}`; unknown/wrong-tenant ID returns 404.
 - `GET /api/v1/tenant/retention/runs`: requires `settings.manage`; paginated newest-first batch outcomes, without content or object keys.
 

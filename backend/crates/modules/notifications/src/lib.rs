@@ -48,6 +48,8 @@ pub mod emit;
 pub mod model;
 pub mod queries;
 pub mod recipients;
+/// Retention operations for notifications owned by this module.
+pub mod retention;
 pub mod routes;
 pub mod worker;
 

@@ -64,6 +64,8 @@ pub mod events;
 pub mod model;
 pub mod presence;
 pub mod queries;
+/// Retention operations for escalation-owned text.
+pub mod retention;
 pub mod routes;
 pub mod routing;
 pub mod sla;

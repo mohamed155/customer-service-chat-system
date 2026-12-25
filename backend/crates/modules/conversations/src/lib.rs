@@ -86,3 +86,6 @@ pub mod attachments {
 
 /// Customer data operations for the tenant privacy workflow.
 pub mod customer_privacy;
+
+/// Tenant-scoped conversation content retention operations.
+pub mod retention;

@@ -829,6 +829,23 @@ fn platform_routes(include_test_routes: bool) -> OpenApiRouter<sqlx::PgPool> {
 fn tenant_routes(include_test_routes: bool) -> OpenApiRouter<sqlx::PgPool> {
     let mut router = OpenApiRouter::new()
         .routes(
+            routes!(retention::api::get_policy)
+                .layer(require_permission(Permission::SettingsManage)),
+        )
+        .routes(
+            routes!(retention::api::replace_policy)
+                .layer(middleware::from_fn(identity::step_up::require_step_up))
+                .layer(require_permission(Permission::SettingsManage)),
+        )
+        .routes(
+            routes!(retention::api::cancel_pending)
+                .layer(require_permission(Permission::SettingsManage)),
+        )
+        .routes(
+            routes!(retention::api::list_runs)
+                .layer(require_permission(Permission::SettingsManage)),
+        )
+        .routes(
             routes!(tenancy::routes::get_tenant)
                 .layer(require_permission(Permission::OverviewView)),
         )

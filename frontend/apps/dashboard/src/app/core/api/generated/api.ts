@@ -2296,6 +2296,54 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/tenant/retention': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: operations['get_policy'];
+    put: operations['replace_policy'];
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/tenant/retention/pending/{changeId}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post?: never;
+    delete: operations['cancel_pending'];
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/tenant/retention/runs': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: operations['list_runs'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/tenant/routing/capacity': {
     parameters: {
       query?: never;
@@ -3035,6 +3083,8 @@ export interface components {
       subscription_status: string;
       usage: components['schemas']['UsageDto'];
     };
+    /** @enum {string} */
+    Category: 'conversations_messages';
     ChannelBreakdownItem: {
       channel: string;
       /** Format: int64 */
@@ -4226,6 +4276,26 @@ export interface components {
       range: components['schemas']['DateRangeDto'];
       tenants: components['schemas']['TenantCountsDto'];
     };
+    PolicyInput: {
+      category: string;
+      enabled: boolean;
+      /** Format: int32 */
+      periodDays?: number | null;
+    };
+    PolicyResponse: {
+      availableCategories: components['schemas']['Category'][];
+      policies: components['schemas']['PolicyView'][];
+    };
+    PolicyView: {
+      category: components['schemas']['Category'];
+      /** Format: date-time */
+      effectiveAt?: string | null;
+      enabled: boolean;
+      /** Format: uuid */
+      pendingChange?: string | null;
+      /** Format: int32 */
+      periodDays?: number | null;
+    };
     /** @description One preference submitted by a member or tenant administrator. */
     PreferenceChangeDto: {
       /** @description Whether email is enabled for this kind. */
@@ -4494,6 +4564,9 @@ export interface components {
     RenameSkillPayload: {
       name: string;
     };
+    ReplacePolicyRequest: {
+      policies: components['schemas']['PolicyInput'][];
+    };
     RequestStatus: {
       /** Format: uuid */
       request_id: string;
@@ -4528,6 +4601,33 @@ export interface components {
     /** @enum {string} */
     RoutingReason:
       'skill_match' | 'load_fallback' | 'manual_claim' | 'queue_auto' | 'manual_reassignment';
+    RunPage: {
+      items: components['schemas']['RunView'][];
+      nextCursor?: string | null;
+    };
+    RunView: {
+      /** Format: int32 */
+      anonymized: number;
+      category: components['schemas']['Category'];
+      /** Format: date-time */
+      completedAt?: string | null;
+      /** Format: date-time */
+      cutoff: string;
+      /** Format: int32 */
+      deleted: number;
+      errorCode?: string | null;
+      /** Format: int32 */
+      failed: number;
+      /** Format: uuid */
+      id: string;
+      /** Format: int32 */
+      scanned: number;
+      /** Format: int32 */
+      skipped: number;
+      /** Format: date-time */
+      startedAt: string;
+      status: string;
+    };
     SendMessagePayload: {
       body: string;
     };
@@ -14338,6 +14438,244 @@ export interface operations {
           [name: string]: unknown;
         };
         content?: never;
+      };
+    };
+  };
+  get_policy: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Available tenant retention policies */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['PolicyResponse'];
+        };
+      };
+      /** @description Insufficient permissions */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorEnvelope'];
+          'application/problem+json': components['schemas']['ProblemDetails'];
+        };
+      };
+      /** @description Retention storage unavailable */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorEnvelope'];
+          'application/problem+json': components['schemas']['ProblemDetails'];
+        };
+      };
+    };
+  };
+  replace_policy: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['ReplacePolicyRequest'];
+      };
+    };
+    responses: {
+      /** @description Updated retention policy */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['PolicyResponse'];
+        };
+      };
+      /** @description Fresh multi-factor authentication required */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorEnvelope'];
+          'application/problem+json': components['schemas']['ProblemDetails'];
+        };
+      };
+      /** @description Insufficient permissions */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorEnvelope'];
+          'application/problem+json': components['schemas']['ProblemDetails'];
+        };
+      };
+      /** @description Invalid policy or unavailable category */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorEnvelope'];
+          'application/problem+json': components['schemas']['ProblemDetails'];
+        };
+      };
+      /** @description Retention storage unavailable */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorEnvelope'];
+          'application/problem+json': components['schemas']['ProblemDetails'];
+        };
+      };
+    };
+  };
+  cancel_pending: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Pending retention change identifier */
+        changeId: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Pending change cancelled */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description Invalid change identifier */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorEnvelope'];
+          'application/problem+json': components['schemas']['ProblemDetails'];
+        };
+      };
+      /** @description Insufficient permissions */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorEnvelope'];
+          'application/problem+json': components['schemas']['ProblemDetails'];
+        };
+      };
+      /** @description Pending change not found */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorEnvelope'];
+          'application/problem+json': components['schemas']['ProblemDetails'];
+        };
+      };
+      /** @description Change already effective */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorEnvelope'];
+          'application/problem+json': components['schemas']['ProblemDetails'];
+        };
+      };
+      /** @description Retention storage unavailable */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorEnvelope'];
+          'application/problem+json': components['schemas']['ProblemDetails'];
+        };
+      };
+    };
+  };
+  list_runs: {
+    parameters: {
+      query?: {
+        cursor?: string;
+        limit?: number;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Retention batch outcomes */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['RunPage'];
+        };
+      };
+      /** @description Invalid cursor or query value */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorEnvelope'];
+          'application/problem+json': components['schemas']['ProblemDetails'];
+        };
+      };
+      /** @description Insufficient permissions */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorEnvelope'];
+          'application/problem+json': components['schemas']['ProblemDetails'];
+        };
+      };
+      /** @description Invalid page limit */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorEnvelope'];
+          'application/problem+json': components['schemas']['ProblemDetails'];
+        };
+      };
+      /** @description Retention storage unavailable */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorEnvelope'];
+          'application/problem+json': components['schemas']['ProblemDetails'];
+        };
       };
     };
   };
