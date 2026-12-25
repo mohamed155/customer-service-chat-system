@@ -474,7 +474,17 @@ async fn customer_export_omits_legal_hold_metadata() {
     .unwrap();
     work.commit().await.unwrap();
 
-    for row in exported.rows {
+    let customer_row = exported
+        .rows
+        .iter()
+        .find(|row| row["id"] == customer.to_string())
+        .expect("held customer row is present");
+    let conversation_row = exported
+        .rows
+        .iter()
+        .find(|row| row["id"] == conversation.to_string())
+        .expect("held conversation row is present");
+    for row in [customer_row, conversation_row] {
         for private_field in [
             "legal_hold_at",
             "legal_hold_by_membership_id",

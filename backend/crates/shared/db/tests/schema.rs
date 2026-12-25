@@ -162,6 +162,7 @@ async fn run_migrations_succeeds() {
         (118, "sla"),
         (119, "aggregate versions"),
         (120, "legal holds"),
+        (121, "validate legal holds"),
     ];
     assert_eq!(
         rows.len(),
@@ -2883,6 +2884,38 @@ async fn migration_0025_0026_foreign_keys_exist() {
             "{table}.{column} should reference {referenced_table}.id"
         );
     }
+}
+
+#[tokio::test]
+async fn migration_0120_0121_legal_hold_constraints_are_validated_without_hold_indexes() {
+    let Some(_pool) = get_pool().await else {
+        return;
+    };
+    db::testing::migrate().await;
+    let owner = db::testing::owner_pool();
+    let constraints: Vec<(String, bool)> = sqlx::query_as(
+        "SELECT conname, convalidated FROM pg_constraint
+         WHERE conrelid IN ('customers'::regclass, 'conversations'::regclass, 'privacy_requests'::regclass)
+           AND conname IN (
+             'customers_legal_hold_fields_consistent', 'customers_legal_hold_membership_fkey',
+             'conversations_legal_hold_fields_consistent', 'conversations_legal_hold_membership_fkey',
+             'privacy_requests_status_check')
+         ORDER BY conname",
+    )
+    .fetch_all(&owner)
+    .await
+    .expect("query legal hold constraints");
+    assert_eq!(constraints.len(), 5);
+    assert!(constraints.iter().all(|(_, validated)| *validated));
+
+    let hold_indexes: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM pg_indexes WHERE schemaname = 'public'
+         AND indexname IN ('customers_held_tenant_idx', 'conversations_held_tenant_idx')",
+    )
+    .fetch_one(&owner)
+    .await
+    .expect("query removed hold indexes");
+    assert_eq!(hold_indexes, 0);
 }
 
 // ---------------------------------------------------------------------------

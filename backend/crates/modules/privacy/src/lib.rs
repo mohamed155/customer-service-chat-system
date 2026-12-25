@@ -61,6 +61,21 @@ pub async fn request(
     kind: Kind,
 ) -> Result<RequestStatus, RequestError> {
     let mut work = db::UnitOfWork::begin_for_tenant(pool, tenant).await?;
+    // Existing erasure requests follow the worker's lock order: request, customer,
+    // then conversations. A worker may already hold the request while checking holds.
+    let existing_erasure: Option<(Uuid, String)> = if matches!(kind, Kind::Erase) {
+        sqlx::query_as(
+            "SELECT id, status FROM privacy_requests
+             WHERE tenant_id = $1 AND customer_id = $2 AND kind = 'erase'
+             FOR UPDATE",
+        )
+        .bind(tenant)
+        .bind(customer)
+        .fetch_optional(work.conn())
+        .await?
+    } else {
+        None
+    };
     let erasing = customers::customer_privacy::lock_customer(work.conn(), tenant, customer)
         .await?
         .ok_or(RequestError::NotFound)?;
@@ -75,15 +90,7 @@ pub async fn request(
         if customer_hold || conversation_hold {
             return Err(RequestError::Held);
         }
-        let existing: Option<(Uuid, String)> = sqlx::query_as(
-            "SELECT id, status FROM privacy_requests
-             WHERE tenant_id = $1 AND customer_id = $2 AND kind = 'erase'",
-        )
-        .bind(tenant)
-        .bind(customer)
-        .fetch_optional(work.conn())
-        .await?;
-        if let Some((request_id, status)) = existing {
+        if let Some((request_id, status)) = existing_erasure {
             if status == "held" {
                 sqlx::query(
                     "UPDATE privacy_requests SET status = 'queued', failure_code = NULL,
