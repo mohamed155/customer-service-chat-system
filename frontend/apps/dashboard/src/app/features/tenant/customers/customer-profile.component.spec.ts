@@ -482,6 +482,43 @@ describe('CustomerProfileComponent', () => {
       expect(status?.textContent).toContain('Your edits are still in the form');
     });
 
+    it('shows the legal-hold message without treating it as a stale-version conflict', async () => {
+      await setup();
+      customer.set(buildCustomer());
+      customerId.set('customer-1');
+      mockApi.updateCustomer.mockReturnValue(
+        throwError(() => ({
+          code: 'legal_hold_active',
+          message: 'Backend detail must not be rendered',
+          status: 409,
+        })),
+      );
+      await TestBed.compileComponents();
+      const fixture = TestBed.createComponent(CustomerProfileComponent);
+      fixture.detectChanges();
+      const edit = Array.from(
+        fixture.nativeElement.querySelectorAll('button') as NodeListOf<HTMLButtonElement>,
+      ).find((button) => button.textContent?.trim() === 'Edit')!;
+      edit.click();
+      fixture.detectChanges();
+      await fixture.whenStable();
+      fixture.detectChanges();
+      const save = Array.from(
+        fixture.nativeElement.querySelectorAll('button') as NodeListOf<HTMLButtonElement>,
+      ).find((button) => button.textContent?.includes('Save changes'))!;
+      save.click();
+      fixture.detectChanges();
+
+      expect(fixture.nativeElement.textContent).toContain(
+        'This customer is under legal hold. Clear the hold before changing preserved customer information.',
+      );
+      expect(fixture.nativeElement.textContent).not.toContain(
+        'Backend detail must not be rendered',
+      );
+      expect(fixture.nativeElement.textContent).not.toContain('The latest profile is loaded');
+      expect(replaceCustomer).not.toHaveBeenCalled();
+    });
+
     it('closes the edit dialog when the route customer changes', async () => {
       const routeParams = new Subject<ParamMap>();
       await setup({ paramMap: routeParams.asObservable() });

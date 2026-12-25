@@ -40,6 +40,8 @@ If an attachment has a durable storage deletion intent in progress, the hold wri
 
 `POST /api/v1/tenant/customers/{id}/erase` returns 409 with state `legal_hold_active` when the customer or any linked conversation is held. A hold discovered after a request is queued causes the worker to stop before the next mutation and persist a held/deferred state. Clearing a hold does not automatically resume that request. An authorized caller must submit the erase request again; the existing held request is requeued, its failure and lease state are cleared, and the resubmission is audited.
 
+While a customer hold is active, `PATCH /api/v1/tenant/customers/{id}` returns RFC 9457 409 with code `legal_hold_active` if the normalized request would change the display name, email, phone, metadata, or existing channel-identifier set. A normalized no-op succeeds. Other customer contact-field writers are guarded by the same customer row lock and leave held values unchanged. Adding a new channel identifier remains allowed. When the worker defers a queued erasure because it finds a hold, the same transaction writes a `customer.erase_held` audit record with the privacy request ID in details and the customer ID as the resource.
+
 ## Batch outcomes
 
 ### `GET /api/v1/tenant/retention/runs?cursor=...&limit=...`
@@ -53,6 +55,6 @@ Permission: `settings.manage`. Keyset pagination newest-first. Response includes
 | 400 | Malformed JSON, invalid UUID, unsupported cursor or malformed input |
 | 403 | Required permission absent |
 | 404 | Subject or change does not exist in validated tenant |
-| 409 | Active legal hold on erasure; attachment deletion intent blocks hold change; pending change is active/cancelled; conflicting transition |
+| 409 | Active legal hold on erasure or customer data change; attachment deletion intent blocks hold change; pending change is active/cancelled; conflicting transition |
 | 422 | Unavailable/unknown category, missing enabled period, or period outside 30–3650 days |
 | 503 | Policy storage unavailable; response contains no internal detail |

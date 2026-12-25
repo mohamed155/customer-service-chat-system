@@ -123,6 +123,7 @@ A tenant can put a conversation or customer on legal hold; held data is excluded
 - **FR-017**: Candidate scans MUST exclude held, active, and processed subjects before applying the batch limit. Every batch MUST re-read effective policy and use the exact cutoffs/statuses in the worker contract.
 - **FR-018**: Attachment processing MUST persist a deletion intent under subject locks, commit, call storage without PostgreSQL row locks, then reacquire locks and recheck before deleting the locator. A hold write while the intent is outstanding returns 409 and is not applied.
 - **FR-019**: A dashboard MUST provide retention settings, hold controls, and paginated run history with permission/loading/empty/error states and e2e coverage. A category MUST NOT be exposed in the API or dashboard until its worker operation and required invariance/security tests ship.
+- **FR-020**: A customer legal hold MUST preserve the customer's display name, email, phone, metadata, and existing channel-identifier set. A customer PATCH that would change or remove any of those values MUST return RFC 9457 `409 legal_hold_active`; a normalized no-op MUST succeed. Other customer-field writers MUST refuse changes while held, while additive channel-identifier attachment remains allowed. The worker MUST write an audit record containing the privacy request ID and customer ID in the same transaction that transitions an erasure request to `held`.
 
 ### Key Entities
 

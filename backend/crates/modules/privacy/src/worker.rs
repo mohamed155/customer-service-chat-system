@@ -159,6 +159,16 @@ impl Worker {
                 .bind(token)
                 .execute(work.conn())
                 .await?;
+                audit_log::record_in_tx(
+                    work.conn(),
+                    "customer.erase_held",
+                    None,
+                    Some(tenant),
+                    "customer",
+                    Some(&request.customer_id.to_string()),
+                    &serde_json::json!({"request_id": request.id}),
+                )
+                .await?;
                 work.commit().await?;
                 return Ok(());
             }

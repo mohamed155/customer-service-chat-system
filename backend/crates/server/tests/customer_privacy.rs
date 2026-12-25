@@ -273,6 +273,24 @@ async fn legal_holds_block_erasure_submission_and_defer_queued_work() {
         attempts, 4,
         "hold deferral must not consume a claim attempt"
     );
+    let held_audit: Option<(String, String)> = sqlx::query_as(
+        "SELECT action, details->>'request_id' FROM audit_logs \
+         WHERE tenant_id = $1 AND resource_type = 'customer' AND resource_id = $2 \
+           AND action = 'customer.erase_held'",
+    )
+    .bind(tenant)
+    .bind(customer.to_string())
+    .fetch_optional(&owner)
+    .await
+    .unwrap();
+    assert_eq!(
+        held_audit,
+        Some((
+            "customer.erase_held".to_owned(),
+            request.request_id.to_string()
+        )),
+        "the held transition audit identifies its request and customer"
+    );
     let body: String = sqlx::query_scalar("SELECT body FROM messages WHERE conversation_id = $1")
         .bind(conversation)
         .fetch_one(&owner)
