@@ -10,7 +10,7 @@ type AttachmentIntentDbRow = (
     Option<String>,
     Option<chrono::DateTime<chrono::Utc>>,
     i32,
-    Option<chrono::DateTime<chrono::Utc>>,
+    bool,
 );
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -69,7 +69,7 @@ pub async fn attachment_candidates(
                  AND GREATEST(c.closed_at, c.last_activity_at) < $2
                 ))
            AND (a.retention_delete_next_attempt_at IS NULL OR a.retention_delete_next_attempt_at <= now())
-           AND (a.retention_delete_lease_until IS NULL OR a.retention_delete_lease_until < now())
+           AND (a.retention_delete_lease_until IS NULL OR a.retention_delete_lease_until < clock_timestamp())
          ORDER BY a.id LIMIT $4",
     )
     .bind(tenant_id)
@@ -105,7 +105,7 @@ pub async fn attachment_candidates(
                 (c.status IN ('resolved','closed') AND c.closed_at IS NOT NULL
                  AND GREATEST(c.closed_at,c.last_activity_at)<$3))
            AND (a.retention_delete_next_attempt_at IS NULL OR a.retention_delete_next_attempt_at<=now())
-           AND (a.retention_delete_lease_until IS NULL OR a.retention_delete_lease_until<now()))",
+           AND (a.retention_delete_lease_until IS NULL OR a.retention_delete_lease_until<clock_timestamp()))",
     ).bind(tenant_id).bind(last_id).bind(cutoff).fetch_one(&mut *conn).await?;
     Ok(AttachmentCandidatePage {
         candidates,
@@ -173,17 +173,17 @@ pub async fn lease_attachment_deletion(
     }
     let row: Option<AttachmentIntentDbRow> = sqlx::query_as(
         "SELECT message_id, storage_key, retention_delete_intent_at, retention_delete_attempts,
-                retention_delete_lease_until
+                COALESCE(retention_delete_lease_until > clock_timestamp(), false)
          FROM message_attachments WHERE tenant_id=$1 AND id=$2 AND status='stored' FOR UPDATE",
     )
     .bind(tenant_id)
     .bind(attachment_id)
     .fetch_optional(&mut *conn)
     .await?;
-    let Some((message_id, Some(storage_key), intent_at, attempts, lease_until)) = row else {
+    let Some((message_id, Some(storage_key), intent_at, attempts, lease_active)) = row else {
         return Ok(None);
     };
-    if lease_until.is_some_and(|until| until > chrono::Utc::now()) {
+    if lease_active {
         return Ok(None);
     }
     if intent_at.is_none() && (!policy_enabled || !eligible) {
@@ -213,8 +213,8 @@ pub async fn lease_attachment_deletion(
         return Ok(None);
     }
     sqlx::query(
-        "UPDATE message_attachments SET retention_delete_intent_at=COALESCE(retention_delete_intent_at,now()),
-         retention_delete_lease_token=$3, retention_delete_lease_until=now()+interval '5 minutes'
+        "UPDATE message_attachments SET retention_delete_intent_at=COALESCE(retention_delete_intent_at,clock_timestamp()),
+         retention_delete_lease_token=$3, retention_delete_lease_until=clock_timestamp()+interval '5 minutes'
          WHERE tenant_id=$1 AND id=$2",
     ).bind(tenant_id).bind(attachment_id).bind(lease_token).execute(&mut *conn).await?;
     let _ = attempts;
@@ -289,7 +289,7 @@ pub async fn lock_current_attachment_deletion(
                  AND c.closed_at <= $3 AND c.last_activity_at <= $3)
                 OR (c.status IN ('open','pending') AND c.closed_at IS NULL
                     AND a.retention_delete_lease_token=$4
-                    AND a.retention_delete_lease_until > now()), false)
+                    AND a.retention_delete_lease_until > clock_timestamp()), false)
          FROM conversations c
          JOIN messages m ON m.tenant_id=c.tenant_id AND m.conversation_id=c.id
          JOIN message_attachments a ON a.tenant_id=m.tenant_id AND a.message_id=m.id
@@ -310,7 +310,7 @@ pub async fn lock_current_attachment_deletion(
     let current: Option<Uuid> = sqlx::query_scalar(
         "SELECT id FROM message_attachments
          WHERE tenant_id=$1 AND id=$2 AND retention_delete_intent_at IS NOT NULL
-           AND retention_delete_lease_token=$3 AND retention_delete_lease_until > now()
+           AND retention_delete_lease_token=$3 AND retention_delete_lease_until > clock_timestamp()
          FOR UPDATE",
     )
     .bind(tenant_id)
@@ -321,17 +321,18 @@ pub async fn lock_current_attachment_deletion(
     if current.is_none() {
         return Ok(false);
     }
-    sqlx::query(
-        "UPDATE message_attachments SET retention_delete_lease_until=now()+interval '5 minutes'
+    let renewed = sqlx::query(
+        "UPDATE message_attachments SET retention_delete_lease_until=clock_timestamp()+interval '5 minutes'
          WHERE tenant_id=$1 AND id=$2 AND retention_delete_lease_token=$3
-           AND retention_delete_lease_until > now()",
+           AND retention_delete_lease_until > clock_timestamp()",
     )
     .bind(tenant_id)
     .bind(intent.attachment_id)
     .bind(intent.lease_token)
     .execute(&mut *conn)
-    .await?;
-    Ok(true)
+    .await?
+    .rows_affected();
+    Ok(renewed == 1)
 }
 
 /// Releases a deletion lease when storage has not been called. Invalid intents are cancelled.
@@ -362,7 +363,7 @@ pub async fn release_attachment_deletion_before_storage(
              WHERE m.tenant_id=$1 AND m.id=a.message_id
                AND c.status IN ('resolved','closed') AND c.closed_at IS NOT NULL
                AND c.closed_at <= $4 AND c.last_activity_at <= $4 AND c.legal_hold_at IS NULL
-           ) THEN a.retention_delete_next_attempt_at ELSE NULL END,
+           ) THEN COALESCE(a.retention_delete_next_attempt_at, now()) ELSE NULL END,
            retention_delete_lease_token=NULL, retention_delete_lease_until=NULL
          WHERE a.tenant_id=$1 AND a.id=$2 AND a.retention_delete_lease_token=$3",
     )
@@ -383,7 +384,8 @@ pub async fn defer_unknown_attachment_deletion(
 ) -> sqlx::Result<()> {
     sqlx::query(
         "UPDATE message_attachments SET retention_delete_attempts=retention_delete_attempts+1,
-         retention_delete_next_attempt_at=retention_delete_lease_until
+         retention_delete_next_attempt_at=retention_delete_lease_until +
+           LEAST(interval '1 hour', interval '1 minute' * power(2, LEAST(retention_delete_attempts, 6)))
          WHERE tenant_id=$1 AND id=$2 AND retention_delete_lease_token=$3",
     )
     .bind(tenant_id)

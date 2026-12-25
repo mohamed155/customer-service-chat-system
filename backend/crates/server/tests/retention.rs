@@ -1392,7 +1392,10 @@ async fn unknown_delete_after_reopen_keeps_hold_fence_until_lease_expiry() {
         "ambiguous deletion keeps its intent: {retained:?}"
     );
     assert_eq!(retained.1, 1);
-    assert_eq!(retained.2, retained.4, "retry waits for the lease expiry");
+    assert!(
+        retained.2 > retained.4,
+        "retry waits through post-lease backoff"
+    );
     assert!(retained.3.is_some() && retained.4.is_some());
 
     let hold_error = sqlx::query(
@@ -1408,6 +1411,41 @@ async fn unknown_delete_after_reopen_keeps_hold_fence_until_lease_expiry() {
     assert!(hold_error
         .to_string()
         .contains("attachment_deletion_in_progress"));
+
+    sqlx::query(
+        "UPDATE message_attachments SET retention_delete_lease_until=clock_timestamp()-interval '1 second'
+         WHERE tenant_id=$1 AND id=$2",
+    )
+    .bind(tenant_id)
+    .bind(attachment_id)
+    .execute(&owner)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE customers SET legal_hold_at=now(),legal_hold_by_membership_id=$3
+         WHERE tenant_id=$1 AND id=$2",
+    )
+    .bind(tenant_id)
+    .bind(customer)
+    .bind(membership)
+    .execute(&owner)
+    .await
+    .unwrap();
+    let cancelled: (
+        Option<chrono::DateTime<Utc>>,
+        Option<Uuid>,
+        Option<chrono::DateTime<Utc>>,
+    ) = sqlx::query_as(
+        "SELECT retention_delete_intent_at,retention_delete_lease_token,
+                    retention_delete_next_attempt_at
+             FROM message_attachments WHERE tenant_id=$1 AND id=$2",
+    )
+    .bind(tenant_id)
+    .bind(attachment_id)
+    .fetch_one(&owner)
+    .await
+    .unwrap();
+    assert_eq!(cancelled, (None, None, None));
 }
 
 #[tokio::test]

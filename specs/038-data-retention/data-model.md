@@ -94,11 +94,11 @@ The implementation MUST add a regression/invariance test for each family, coveri
 
 - Attachment deletion follows one lease invariant. Before `storage.delete` starts, failed
   validation releases the lease and clears an intent that is no longer valid. Once deletion starts,
-  a timeout or other unknown outcome preserves the intent and lease token until `lease_until`, so
-  hold attempts return 409 and the worker retries only after lease expiry. A confirmed success or
-  NotFound removes the locator; a definite storage failure releases the lease with retry state.
-  If a hold is set after an unknown-outcome lease expires, the object may already be gone while its
-  locator remains; this is the one residual reconciliation case.
+  every storage error except NotFound is unknown: it preserves the intent and lease token until
+  `lease_until`, then applies capped exponential backoff before retrying. Hold attempts return 409
+  during the lease; after expiry, a hold can cancel the intent during the backoff window. A confirmed
+  success or NotFound removes the locator. If a hold is set after an unknown-outcome lease expires,
+  the object may already be gone while its locator remains; this is the one residual reconciliation case.
 - Attachment keys are tenant namespaced and must be validated against the expected tenant and attachment ID before deletion.
 - Object bytes are removed before deleting the database locator. A retry can address the same key; NotFound is treated as successful deletion.
 - Never hold PostgreSQL row locks during object-storage calls. In one tenant transaction, lock customer then conversation, re-read hold/effective policy, and persist an attachment deletion intent; commit before deleting the object. Then start a fresh transaction, reacquire the same subject locks, re-read hold and intent, and remove the locator row only if still eligible. Hold writes that encounter a committed in-flight delete intent return 409 and are not applied until the operation completes; callers can retry. Thus no effective hold can be placed between check and object deletion. If deletion fails, leave the locator and retry state; if object deletion succeeds but the second transaction fails, retry treats NotFound as success.

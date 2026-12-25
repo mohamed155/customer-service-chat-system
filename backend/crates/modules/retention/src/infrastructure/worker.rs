@@ -244,7 +244,7 @@ async fn process_claimed(
     sqlx::query(
         "UPDATE retention_batch_outcomes SET status = 'completed', completed_at = now(),
             scanned = $3, anonymized = $4, skipped = $5, failed = $6
-         WHERE tenant_id = $1 AND id = $2 AND lease_token = $7",
+         WHERE tenant_id = $1 AND id = $2 AND lease_token = $7 AND status = 'running'",
     )
     .bind(tenant_id)
     .bind(outcome)
@@ -385,14 +385,6 @@ async fn process_attachments_claimed(
             &result,
             Ok(Ok(())) | Ok(Err(storage::StorageError::NotFound))
         );
-        if let Ok(Err(storage::StorageError::Other(_))) = &result {
-            let mut retry = db::UnitOfWork::begin_for_tenant(pool, tenant_id).await?;
-            conversations::retention::retry_attachment_deletion(retry.conn(), tenant_id, &intent)
-                .await?;
-            retry.commit().await?;
-            persist_attachment_progress(pool, tenant_id, outcome, lease_token, 0, 0, 1).await?;
-            continue;
-        }
         if !storage_ok {
             let mut retry = db::UnitOfWork::begin_for_tenant(pool, tenant_id).await?;
             conversations::retention::defer_unknown_attachment_deletion(
@@ -420,12 +412,25 @@ async fn process_attachments_claimed(
         }
     }
     let mut finish = db::UnitOfWork::begin_for_tenant(pool, tenant_id).await?;
+    let owns_policy_lease: Option<Uuid> = sqlx::query_scalar(
+        "SELECT lease_token FROM tenant_retention_policies
+         WHERE tenant_id=$1 AND category='attachments' AND lease_token=$2
+           AND lease_until > clock_timestamp() FOR UPDATE",
+    )
+    .bind(tenant_id)
+    .bind(lease_token)
+    .fetch_optional(finish.conn())
+    .await?;
+    if owns_policy_lease.is_none() {
+        finish.rollback().await?;
+        return Ok(true);
+    }
     let next_retry =
         conversations::retention::next_attachment_retry_at(finish.conn(), tenant_id).await?;
     sqlx::query(
         "UPDATE retention_batch_outcomes SET status='completed',completed_at=now(),
          error_code=CASE WHEN failed>0 THEN 'attachment_storage_failure' END
-         WHERE tenant_id=$1 AND id=$2 AND lease_token=$3",
+         WHERE tenant_id=$1 AND id=$2 AND lease_token=$3 AND status='running'",
     )
     .bind(tenant_id)
     .bind(outcome)
