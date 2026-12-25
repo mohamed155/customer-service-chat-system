@@ -414,8 +414,7 @@ async fn process_attachments_claimed(
     let mut finish = db::UnitOfWork::begin_for_tenant(pool, tenant_id).await?;
     let owns_policy_lease: Option<Uuid> = sqlx::query_scalar(
         "SELECT lease_token FROM tenant_retention_policies
-         WHERE tenant_id=$1 AND category='attachments' AND lease_token=$2
-           AND lease_until > clock_timestamp() FOR UPDATE",
+         WHERE tenant_id=$1 AND category='attachments' AND lease_token=$2 FOR UPDATE",
     )
     .bind(tenant_id)
     .bind(lease_token)
