@@ -169,6 +169,18 @@ describe('the two error formats (ADR-012 gap A2, MOH-199)', () => {
     expect(result.status).toBe(409);
   });
 
+  it('preserves current state in RFC 9457 conflict details', () => {
+    const current = { id: 'customer-1', version: 2 };
+    const result = mapHttpError(
+      response(409, {
+        ...problem(409, 'version_conflict', 'Customer changed'),
+        details: [{ code: 'version_conflict', message: 'Version mismatch', current }],
+      }),
+    );
+    expect(result.code).toBe('version_conflict');
+    expect(result.details?.[0]).toMatchObject({ code: 'version_conflict', current });
+  });
+
   it('maps a 5xx the same way in each format, with nothing but its public message', () => {
     const fromLegacy = mapHttpError(
       response(500, legacy('internal_error', 'Internal server error', [], 'req_srv')),

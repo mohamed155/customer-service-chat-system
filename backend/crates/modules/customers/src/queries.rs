@@ -140,7 +140,7 @@ pub async fn attach_identifier_in_tx(
     channel: &str,
     identifier: &str,
 ) -> sqlx::Result<()> {
-    sqlx::query(
+    let inserted = sqlx::query(
         "INSERT INTO customer_channel_identifiers (tenant_id, customer_id, channel, identifier) \
          VALUES ($1, $2, $3, $4) \
          ON CONFLICT (tenant_id, channel, identifier) WHERE deleted_at IS NULL DO NOTHING",
@@ -151,6 +151,17 @@ pub async fn attach_identifier_in_tx(
     .bind(identifier)
     .execute(&mut **tx)
     .await?;
+
+    if inserted.rows_affected() > 0 {
+        sqlx::query(
+            "UPDATE customers SET updated_at = now() \
+             WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL",
+        )
+        .bind(tenant_id)
+        .bind(customer_id)
+        .execute(&mut **tx)
+        .await?;
+    }
     Ok(())
 }
 

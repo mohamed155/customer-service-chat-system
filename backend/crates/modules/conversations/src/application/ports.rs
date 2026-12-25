@@ -42,7 +42,7 @@ pub trait ConversationStore: Send {
         &mut self,
         tenant_id: Uuid,
         conversation_id: Uuid,
-    ) -> StoreResult<(String, Option<Uuid>)>;
+    ) -> StoreResult<(String, Option<Uuid>, i64)>;
 
     async fn set_status(
         &mut self,

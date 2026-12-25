@@ -341,7 +341,11 @@ async function installCustomersApi(page: Page, state: CustomersState) {
         return json(route, apiErrorBody('not_found', 'Customer not found'), 404);
       }
       const body = route.request().postDataJSON() as Partial<CustomerDetail>;
+      if (body.version !== detail.version) {
+        return json(route, apiErrorBody('version_conflict', 'Customer changed elsewhere'), 409);
+      }
       Object.assign(detail, body);
+      detail.version += 1;
       detail.updated_at = new Date().toISOString();
       return json(route, { data: detail });
     }

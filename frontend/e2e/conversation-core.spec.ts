@@ -307,9 +307,13 @@ async function installApi(page: Page, identity: ReturnType<typeof agentIdentity>
       const conv = inbox.find((c) => c.id === convMatch[1]);
       if (!conv) return json(route, apiError('not_found', 'Conversation not found'), 404);
       const patch = route.request().postDataJSON() as {
+        version: number;
         status?: ConversationStatus;
         assigned_membership_id?: string | null;
       };
+      if (patch.version !== conv.version) {
+        return json(route, apiError('version_conflict', 'Conversation changed elsewhere'), 409);
+      }
       if (patch.status !== undefined) conv.status = patch.status;
       if (patch.assigned_membership_id !== undefined) {
         conv.assignee = patch.assigned_membership_id
@@ -323,6 +327,7 @@ async function installApi(page: Page, identity: ReturnType<typeof agentIdentity>
             }
           : null;
       }
+      conv.version += 1;
       return json(route, {
         data: {
           ...conv,

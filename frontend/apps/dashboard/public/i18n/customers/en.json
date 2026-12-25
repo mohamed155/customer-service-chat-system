@@ -21,6 +21,8 @@
     "loadMore": "Load more"
   },
   "profile": {
+    "conflictFields": "This profile changed elsewhere ({fields}). The latest profile is loaded. Your edits are still in the form.",
+    "conflictGeneric": "This profile changed elsewhere. The latest profile is loaded. Your edits are still in the form.",
     "back": "Back to customers",
     "description": "Contact, identifiers, metadata, and conversation history",
     "edit": "Edit",

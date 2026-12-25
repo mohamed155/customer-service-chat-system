@@ -194,6 +194,15 @@ fn json_patch(uri: &str, user_id: Uuid, tenant_id: Uuid, body: serde_json::Value
         .unwrap()
 }
 
+async fn current_conversation_version(tenant_id: Uuid, conversation_id: Uuid) -> i64 {
+    sqlx::query_scalar("SELECT version FROM conversations WHERE tenant_id = $1 AND id = $2")
+        .bind(tenant_id)
+        .bind(conversation_id)
+        .fetch_one(&db::testing::seed_pool())
+        .await
+        .unwrap()
+}
+
 fn json_delete(uri: &str, user_id: Uuid, tenant_id: Uuid) -> Request<Body> {
     Request::builder()
         .uri(uri)
@@ -1481,13 +1490,14 @@ async fn resolve_queued_removes_from_queue() {
     .await;
 
     // Resolve the conversation
+    let version = current_conversation_version(tenant, conv).await;
     let patch_resp = send(
         &state,
         json_patch(
             &format!("/api/v1/tenant/conversations/{conv}"),
             agent.user_id,
             tenant,
-            serde_json::json!({"status": "resolved"}),
+            serde_json::json!({"status": "resolved", "version": version}),
         ),
     )
     .await;
@@ -2205,13 +2215,14 @@ async fn patch_assignee_escalated_conversation_relabels() {
     } else {
         agent_a.membership_id
     };
+    let version = current_conversation_version(tenant, conv).await;
     let patch_resp = send(
         &state,
         json_patch(
             &format!("/api/v1/tenant/conversations/{conv}"),
             agent_a.user_id,
             tenant,
-            serde_json::json!({"assigned_membership_id": target}),
+            serde_json::json!({"assigned_membership_id": target, "version": version}),
         ),
     )
     .await;
@@ -3435,13 +3446,14 @@ async fn sla_replies_and_resolution_clear_their_deadlines() {
         assert_eq!(row.0.is_none(), kind == "reply");
         assert_eq!(row.1.is_some(), kind == "reply");
     }
+    let version = current_conversation_version(tenant, conv).await;
     let response = send(
         &state,
         json_patch(
             &format!("/api/v1/tenant/conversations/{conv}"),
             admin.user_id,
             tenant,
-            serde_json::json!({"status":"resolved"}),
+            serde_json::json!({"status":"resolved", "version": version}),
         ),
     )
     .await;
@@ -3532,6 +3544,7 @@ async fn sla_sweeper_is_idempotent_across_concurrent_runs_and_restart() {
     assert_eq!(sla_subject_rows, 4);
     let unrelated_notification: Uuid = sqlx::query_scalar("INSERT INTO notifications (tenant_id,recipient_membership_id,kind,title,subject_type,subject_id,dedupe_key) VALUES ($1,$2,'escalation.new','Other conversation alert','conversation',$3,$4) RETURNING id")
         .bind(tenant).bind(manager.membership_id).bind(conv).bind(format!("unrelated:{conv}")).fetch_one(&seed).await.unwrap();
+    let version = current_conversation_version(tenant, conv).await;
     assert_eq!(
         send(
             &state,
@@ -3539,7 +3552,7 @@ async fn sla_sweeper_is_idempotent_across_concurrent_runs_and_restart() {
                 &format!("/api/v1/tenant/conversations/{conv}"),
                 manager.user_id,
                 tenant,
-                serde_json::json!({"status":"resolved"})
+                serde_json::json!({"status":"resolved", "version": version})
             )
         )
         .await
@@ -3784,6 +3797,7 @@ async fn sla_pause_extends_deadlines_and_suppresses_sweeps() {
     .fetch_one(&seed)
     .await
     .unwrap();
+    let version = current_conversation_version(tenant, conv).await;
     assert_eq!(
         send(
             &state,
@@ -3791,7 +3805,7 @@ async fn sla_pause_extends_deadlines_and_suppresses_sweeps() {
                 &format!("/api/v1/tenant/conversations/{conv}"),
                 admin.user_id,
                 tenant,
-                serde_json::json!({"status":"pending"})
+                serde_json::json!({"status":"pending", "version": version})
             )
         )
         .await
@@ -3803,6 +3817,7 @@ async fn sla_pause_extends_deadlines_and_suppresses_sweeps() {
     assert!(paused);
     sqlx::query("UPDATE escalations SET sla_paused_at = sla_paused_at - interval '90 seconds', first_response_due_at = now() - interval '1 second' WHERE tenant_id=$1 AND conversation_id=$2").bind(tenant).bind(conv).execute(&seed).await.unwrap();
     assert_eq!(escalations::sla_sweeper::sweep(&pool).await.unwrap(), 0);
+    let version = current_conversation_version(tenant, conv).await;
     assert_eq!(
         send(
             &state,
@@ -3810,7 +3825,7 @@ async fn sla_pause_extends_deadlines_and_suppresses_sweeps() {
                 &format!("/api/v1/tenant/conversations/{conv}"),
                 admin.user_id,
                 tenant,
-                serde_json::json!({"status":"open"})
+                serde_json::json!({"status":"open", "version": version})
             )
         )
         .await
@@ -3856,6 +3871,7 @@ async fn sla_pause_extends_deadlines_and_suppresses_sweeps() {
     .fetch_one(&seed)
     .await
     .unwrap();
+    let version = current_conversation_version(tenant, second).await;
     assert_eq!(
         send(
             &state,
@@ -3863,7 +3879,7 @@ async fn sla_pause_extends_deadlines_and_suppresses_sweeps() {
                 &format!("/api/v1/tenant/conversations/{second}"),
                 admin.user_id,
                 tenant,
-                serde_json::json!({"status":"pending"})
+                serde_json::json!({"status":"pending", "version": version})
             )
         )
         .await

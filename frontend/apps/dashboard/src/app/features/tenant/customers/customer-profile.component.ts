@@ -12,7 +12,13 @@ import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { ActivatedRoute, RouterLink } from '@angular/router';
 import { catchError, distinctUntilChanged, EMPTY, filter, map, tap } from 'rxjs';
 import { ApiError } from '../../../core/api/api.models';
-import { ConversationSummary, UpdateCustomerPayload } from '../../../core/api/tenant-api.models';
+import {
+  ConversationSummary,
+  CustomerDetail,
+  CustomerDetailWire,
+  UpdateCustomerPayload,
+  customerDetailFromWire,
+} from '../../../core/api/tenant-api.models';
 import { PermissionsService } from '../../../core/authz/permissions.service';
 import { onTenantChange } from '../../../core/state/tenant-scope';
 import { APP_PATHS } from '../../../core/router/app-paths';
@@ -292,28 +298,33 @@ export class CustomerProfileComponent {
         takeUntilDestroyed(this.destroyRef),
       )
       .subscribe((id) => {
+        this.closeEditDialog();
         this.store.loadProfile(id);
       });
   }
 
   protected openEditDialog(): void {
+    this.dialogCustomer.set(this.store.customer());
     this.showEditDialog.set(true);
     this.dialogError.set(null);
+    this.conflictAnnouncement.set('');
   }
 
   protected closeEditDialog(): void {
     this.showEditDialog.set(false);
     this.dialogSubmitting.set(false);
     this.dialogError.set(null);
+    this.conflictAnnouncement.set('');
   }
 
   protected onUpdate(payload: UpdateCustomerPayload): void {
     const id = this.store.customerId();
-    if (!id) return;
+    const previous = this.store.customer();
+    if (!id || !previous) return;
     this.dialogSubmitting.set(true);
     this.dialogError.set(null);
     this.api
-      .updateCustomer(id, payload)
+      .updateCustomer(id, { ...payload, version: previous.version })
       .pipe(
         takeUntilDestroyed(this.destroyRef),
         tap(() => {
@@ -322,12 +333,44 @@ export class CustomerProfileComponent {
         }),
         catchError((error: unknown) => {
           this.dialogSubmitting.set(false);
-          this.dialogError.set(error as ApiError);
+          const apiError = error as ApiError;
+          if (apiError.code === 'version_conflict') {
+            const detail = apiError.details?.find((item) => 'current' in item) as
+              { current?: unknown } | undefined;
+            const currentWire = detail?.current as CustomerDetailWire | undefined;
+            if (currentWire) {
+              const current = customerDetailFromWire(currentWire);
+              const changes = [
+                previous.displayName !== current.displayName ? 'name' : null,
+                previous.email !== current.email ? 'email' : null,
+                previous.phone !== current.phone ? 'phone' : null,
+                JSON.stringify(previous.identifiers) !== JSON.stringify(current.identifiers)
+                  ? 'identifiers'
+                  : null,
+                JSON.stringify(previous.metadata) !== JSON.stringify(current.metadata)
+                  ? 'metadata'
+                  : null,
+              ].filter((value): value is string => value !== null);
+              this.store.replaceCustomer(current);
+              this.conflictAnnouncement.set(
+                this.locale.translate(
+                  changes.length > 0
+                    ? marker('customers.profile.conflictFields')
+                    : marker('customers.profile.conflictGeneric'),
+                  { fields: changes.join(', ') },
+                ),
+              );
+            }
+          }
+          this.dialogError.set(apiError);
           return EMPTY;
         }),
       )
       .subscribe();
   }
+
+  protected readonly conflictAnnouncement = signal('');
+  protected readonly dialogCustomer = signal<CustomerDetail | null>(null);
 
   protected initials(displayName: string): string {
     return displayName

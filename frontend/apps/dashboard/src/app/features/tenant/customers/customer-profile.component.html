@@ -141,7 +141,8 @@
   @if (showEditDialog()) {
     <app-customer-dialog
       mode="edit"
-      [customer]="customer()"
+      [customer]="dialogCustomer()"
+      [conflictAnnouncement]="conflictAnnouncement()"
       [submitting]="dialogSubmitting()"
       [error]="dialogError()"
       (update)="onUpdate($event)"

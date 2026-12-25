@@ -776,6 +776,10 @@ pub async fn create_customer(
                   to set it. `identifiers` and `metadata` are replace-the-set: omit to leave them \
                   alone, send an array/map to replace the entire set. On success the response body \
                   is the same `CustomerDetail` shape as `GET /tenant/customers/{id}`. \
+                  Omitting `version` is deprecated; it will be required no earlier than 2027-03-25. \
+                  When supplied, `version` must match the latest version returned by GET or a prior \
+                  write; stale versions return 409 with code `version_conflict` and current \
+                  CustomerDetail in `error.details[].current`. \
                   Requires permission: customers.manage",
     params(("id" = Uuid, Path, description = "Customer identifier")),
     request_body = UpdateCustomerPayload,
@@ -785,7 +789,7 @@ pub async fn create_customer(
         (status = 401, description = "Authentication required.", body = ErrorEnvelope),
         (status = 403, description = "Insufficient permissions.", body = ErrorEnvelope),
         (status = 404, description = "Customer not found.", body = ErrorEnvelope),
-        (status = 409, description = "Channel identifier in the new set is already held by another customer in this tenant.", body = ErrorEnvelope),
+        (status = 409, description = "Channel identifier conflict, or stale version (`version_conflict`) with current CustomerDetail in `error.details[].current`.", body = ErrorEnvelope),
         (status = 422, description = "Validation failed (per-field, e.g. invalid email/phone, unknown channel, or too many metadata keys).", body = ErrorEnvelope),
         (status = 500, description = "Internal server error.", body = ErrorEnvelope),
     ),
@@ -806,6 +810,14 @@ pub async fn update_customer(
                 .into_response()
         }
     };
+
+    if payload.version.is_none() {
+        tracing::warn!(
+            tenant_id = %ctx.tenant_id,
+            route = "/tenant/customers/{id}",
+            "deprecated PATCH request omitted version"
+        );
+    }
 
     if let Err(error) = validate_update(&payload) {
         return error.with_request_id(&ctx.request_id).into_response();
@@ -831,9 +843,10 @@ pub async fn update_customer(
             serde_json::Value,
             DateTimeUtc,
             DateTimeUtc,
+            i64,
         ),
     >(
-        "SELECT id, display_name, email::text, phone, metadata, created_at, updated_at \
+        "SELECT id, display_name, email::text, phone, metadata, created_at, updated_at, version \
          FROM customers \
          WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL \
            AND erasure_pending_at IS NULL AND erased_at IS NULL \
@@ -852,6 +865,7 @@ pub async fn update_customer(
         existing_metadata,
         _existing_created_at,
         _previous_updated_at,
+        current_version,
     ) = match existing {
         Ok(Some(row)) => row,
         Ok(None) => {
@@ -866,6 +880,66 @@ pub async fn update_customer(
                 .into_response();
         }
     };
+
+    if let Some(expected_version) = payload.version {
+        if expected_version != current_version {
+            let identifier_rows = match sqlx::query(
+                "SELECT id, channel, identifier FROM customer_channel_identifiers \
+             WHERE customer_id = $1 AND tenant_id = $2 AND deleted_at IS NULL \
+             ORDER BY created_at, id",
+            )
+            .bind(customer_id)
+            .bind(ctx.tenant_id)
+            .fetch_all(tx.conn())
+            .await
+            {
+                Ok(rows) => rows,
+                Err(error) => {
+                    tracing::error!(%error, "failed to load identifiers after customer version conflict");
+                    return ApiError::internal_error("Failed to load customer")
+                        .with_request_id(&ctx.request_id)
+                        .into_response();
+                }
+            };
+            let identifiers: Vec<ChannelIdentifier> = identifier_rows
+                .iter()
+                .map(|row| ChannelIdentifier {
+                    id: row.get("id"),
+                    channel: row.get("channel"),
+                    identifier: row.get("identifier"),
+                })
+                .collect();
+            let current = CustomerDetail {
+                id: customer_id,
+                version: current_version,
+                display_name: existing_name,
+                email: existing_email,
+                phone: existing_phone,
+                channels: identifiers
+                    .iter()
+                    .map(|identifier| identifier.channel.clone())
+                    .collect(),
+                created_at: _existing_created_at,
+                updated_at: _previous_updated_at,
+                erasure_pending_at: None,
+                erased_at: None,
+                identifiers,
+                metadata: metadata_to_map(existing_metadata),
+            };
+            return ApiError::new_with_code(
+            StatusCode::CONFLICT,
+            "version_conflict",
+            "Customer changed since it was loaded",
+        )
+        .with_details(vec![json!({
+            "code": "version_conflict",
+            "message": format!("Expected version {expected_version}; current version is {current_version}"),
+            "current": current,
+        })])
+        .with_request_id(&ctx.request_id)
+        .into_response();
+        }
+    }
 
     let mut set_clauses: Vec<String> = Vec::new();
     let mut changed_fields: Vec<String> = Vec::new();

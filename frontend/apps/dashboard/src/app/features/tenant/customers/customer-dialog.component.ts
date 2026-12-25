@@ -185,6 +185,7 @@ const CHANNEL_LABEL_KEYS: Readonly<Record<string, string>> = {
 export class CustomerDialogComponent {
   readonly mode = input<CustomerDialogMode>('create');
   readonly customer = input<CustomerDetail | null>(null);
+  readonly conflictAnnouncement = input('');
   readonly submitting = input(false);
   readonly error = input<ApiError | null>(null);
   readonly closeDialog = output<void>();
