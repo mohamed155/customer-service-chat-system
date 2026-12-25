@@ -1178,6 +1178,15 @@ async fn failed_storage_step_resumes_without_repeating_completed_steps() {
     .execute(&owner)
     .await
     .unwrap();
+    sqlx::query(
+        "UPDATE message_attachments SET retention_delete_intent_at=now()
+         WHERE tenant_id=$1 AND message_id=$2",
+    )
+    .bind(tenant)
+    .bind(message)
+    .execute(&owner)
+    .await
+    .unwrap();
     let storage = Arc::new(FailFirstDelete {
         inner: storage::InMemoryStorage::default(),
         fail: std::sync::atomic::AtomicBool::new(true),

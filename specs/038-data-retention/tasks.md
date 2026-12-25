@@ -27,14 +27,14 @@
 
 **Independent verification**: Default OFF; enable/shorten delay and undo work; bounded live worker removes only eligible content/objects, preserves analytic outputs and handles retries/races.
 
-- [x] T009 Add tenant policy schema, effective/pending policy application, validated period bounds, default OFF, delayed enable/shorten, immediate disable/lengthen, cancellation, and normal audit writes.
+- [x] T009 Add tenant policy schema, effective/pending policy application, validated period bounds, default OFF, delayed enable/shorten, immediate disable/lengthen, cancellation, and normal audit writes for conversations/messages and attachments.
 - [x] T010 Implement policy API routes with permission/OpenAPI contract tests; return only categories whose deleter has shipped and passed this PR’s checks.
 - [x] T011 Add `conversations.closed_at` (set by trigger when status becomes `resolved` or `closed`, cleared on reopen, backfilled from `updated_at`) and `conversations.content_expired_at`; define and implement the marker reset/age-anchor behavior for conversation reopen. Attachment deletion-intent/retry state is deferred to T014.
 - [x] T012 Add batch scanner that re-reads effective policy every batch and excludes held, `open`/`pending`, and processed rows before applying `LIMIT`; use strict `GREATEST(closed_at, last_activity_at) < cutoff` for eligible `resolved`/`closed` conversations.
 - [x] T013 Add conversation owner operation to scrub eligible messages, citations, feedback and attributable child content while preserving structural rows and analytics-required timestamps/status/channel/associations.
-- [ ] T014 Add attachment owner operation using the parent conversation age anchor; persist intent under customer then conversation lock, commit, delete object without row locks, then reacquire locks and recheck before locator deletion. A hold request during intent returns 409 without taking effect.
-- [x] T015 Add bounded lease/fencing, per-item outcome counts and run-history reads. Attachment storage retry and NotFound handling are deferred with T014.
-- [x] T016 Add real PostgreSQL conversation-slice tests for category boundaries, open/pending/closed/resolved status handling, held and preprocessed rows, content scrubbing, repeat-batch idempotence, reopen markers, tenant isolation and attachment metadata preservation. Attachment storage and deletion-intent race tests are deferred with T014.
+- [x] T014 Add attachment owner operation using the parent conversation age anchor; persist intent under customer then conversation lock, commit, delete object without row locks, then reacquire locks and recheck before locator deletion. A hold request during intent returns 409 without taking effect.
+- [x] T015 Add bounded lease/fencing, per-item outcome counts and run-history reads, including attachment storage retry and NotFound handling.
+- [x] T016 Add real PostgreSQL conversation-slice and attachment tests for category boundaries, status handling, holds, idempotence, reopen markers, tenant isolation, storage retry/NotFound, customer erasure of pending intents, intent completion after category disable, wrong-tenant keys, and concurrent workers.
 - [x] T017 Add before/after invariance tests for `analytics::{conversation_counts,avg_first_response_seconds,avg_response_seconds,satisfaction,token_totals,channel_breakdown,token_totals_for_channel,daily_series}`, escalation SLA rates, and billing conversation/token usage.
 - [x] T018 Verify boundaries, targeted tests, format, clippy and migration/RLS checks; expose only `conversations_messages` after the checks pass.
 

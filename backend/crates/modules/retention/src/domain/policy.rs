@@ -9,12 +9,22 @@ pub const ACTIVATION_DELAY: Duration = Duration::hours(24);
 #[serde(rename_all = "snake_case")]
 pub enum Category {
     ConversationsMessages,
+    Attachments,
 }
 
 impl Category {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::ConversationsMessages => "conversations_messages",
+            Self::Attachments => "attachments",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "conversations_messages" => Some(Self::ConversationsMessages),
+            "attachments" => Some(Self::Attachments),
+            _ => None,
         }
     }
 }

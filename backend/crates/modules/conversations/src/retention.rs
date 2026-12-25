@@ -5,6 +5,14 @@ use std::collections::HashSet;
 use sqlx::PgConnection;
 use uuid::Uuid;
 
+type AttachmentIntentDbRow = (
+    Uuid,
+    Option<String>,
+    Option<chrono::DateTime<chrono::Utc>>,
+    i32,
+    Option<chrono::DateTime<chrono::Utc>>,
+);
+
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct BatchResult {
     pub scanned: i32,
@@ -23,6 +31,291 @@ pub struct ExpirationCandidatePage {
 }
 
 pub const MAX_SCANNED: i64 = 100;
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AttachmentDeletionIntent {
+    pub attachment_id: Uuid,
+    pub message_id: Uuid,
+    pub conversation_id: Uuid,
+    pub customer_id: Option<Uuid>,
+    pub storage_key: String,
+    pub lease_token: Uuid,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct AttachmentCandidatePage {
+    pub candidates: Vec<Uuid>,
+    pub scanned: i32,
+    pub skipped: i32,
+    pub scan_cursor: Option<Uuid>,
+}
+
+/// Lists eligible stored attachments and retryable intents in a bounded page.
+pub async fn attachment_candidates(
+    conn: &mut PgConnection,
+    tenant_id: Uuid,
+    cutoff: sqlx::types::chrono::DateTime<sqlx::types::chrono::Utc>,
+    start_after: Option<Uuid>,
+) -> sqlx::Result<AttachmentCandidatePage> {
+    let page: Vec<(Uuid, Option<Uuid>)> = sqlx::query_as(
+        "SELECT a.id, c.customer_id FROM message_attachments a
+         JOIN messages m ON m.tenant_id = a.tenant_id AND m.id = a.message_id
+         JOIN conversations c ON c.tenant_id = m.tenant_id AND c.id = m.conversation_id
+         WHERE a.tenant_id = $1 AND a.id > COALESCE($3, '00000000-0000-0000-0000-000000000000'::uuid)
+           AND a.status = 'stored' AND a.storage_key IS NOT NULL AND c.legal_hold_at IS NULL
+           AND (a.retention_delete_intent_at IS NOT NULL OR
+                (c.status IN ('resolved', 'closed') AND c.closed_at IS NOT NULL
+                 AND GREATEST(c.closed_at, c.last_activity_at) < $2
+                ))
+           AND (a.retention_delete_next_attempt_at IS NULL OR a.retention_delete_next_attempt_at <= now())
+           AND (a.retention_delete_lease_until IS NULL OR a.retention_delete_lease_until < now())
+         ORDER BY a.id LIMIT $4",
+    )
+    .bind(tenant_id)
+    .bind(cutoff)
+    .bind(start_after)
+    .bind(MAX_SCANNED)
+    .fetch_all(&mut *conn)
+    .await?;
+    let scanned = i32::try_from(page.len()).unwrap_or(i32::MAX);
+    let Some(last_id) = page.last().map(|(id, _)| *id) else {
+        return Ok(AttachmentCandidatePage::default());
+    };
+    let customer_ids: Vec<Uuid> = page.iter().filter_map(|(_, id)| *id).collect();
+    let held: HashSet<Uuid> =
+        customers::customer_privacy::held_customer_ids(conn, tenant_id, &customer_ids)
+            .await?
+            .into_iter()
+            .collect();
+    let candidates: Vec<Uuid> = page
+        .iter()
+        .filter_map(|(id, customer)| {
+            (!customer.is_some_and(|customer| held.contains(&customer))).then_some(*id)
+        })
+        .collect();
+    let candidate_count = i32::try_from(candidates.len()).unwrap_or(i32::MAX);
+    let more: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM message_attachments a
+         JOIN messages m ON m.tenant_id=a.tenant_id AND m.id=a.message_id
+         JOIN conversations c ON c.tenant_id=m.tenant_id AND c.id=m.conversation_id
+         WHERE a.tenant_id=$1 AND a.id>$2 AND a.status='stored' AND a.storage_key IS NOT NULL
+           AND c.legal_hold_at IS NULL
+           AND (a.retention_delete_intent_at IS NOT NULL OR
+                (c.status IN ('resolved','closed') AND c.closed_at IS NOT NULL
+                 AND GREATEST(c.closed_at,c.last_activity_at)<$3))
+           AND (a.retention_delete_next_attempt_at IS NULL OR a.retention_delete_next_attempt_at<=now())
+           AND (a.retention_delete_lease_until IS NULL OR a.retention_delete_lease_until<now()))",
+    ).bind(tenant_id).bind(last_id).bind(cutoff).fetch_one(&mut *conn).await?;
+    Ok(AttachmentCandidatePage {
+        candidates,
+        scanned,
+        skipped: scanned - candidate_count,
+        scan_cursor: more.then_some(last_id),
+    })
+}
+
+/// Under customer then conversation locks, persists/leases one attachment intent. Existing
+/// intents remain executable even when attachment retention is currently disabled.
+pub async fn lease_attachment_deletion(
+    conn: &mut PgConnection,
+    tenant_id: Uuid,
+    attachment_id: Uuid,
+    cutoff: sqlx::types::chrono::DateTime<sqlx::types::chrono::Utc>,
+    policy_enabled: bool,
+    lease_token: Uuid,
+) -> sqlx::Result<Option<AttachmentDeletionIntent>> {
+    let parent: Option<(Uuid, Uuid, Option<Uuid>)> = sqlx::query_as(
+        "SELECT m.conversation_id, c.id, c.customer_id FROM message_attachments a
+         JOIN messages m ON m.tenant_id = a.tenant_id AND m.id = a.message_id
+         JOIN conversations c ON c.tenant_id = m.tenant_id AND c.id = m.conversation_id
+         WHERE a.tenant_id = $1 AND a.id = $2",
+    )
+    .bind(tenant_id)
+    .bind(attachment_id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let Some((conversation_id, _, customer_id)) = parent else {
+        return Ok(None);
+    };
+    if let Some(customer_id) = customer_id {
+        let Some(hold) =
+            customers::customer_privacy::lock_retention_hold(conn, tenant_id, customer_id).await?
+        else {
+            return Ok(None);
+        };
+        if hold.held_at.is_some() {
+            return Ok(None);
+        }
+    }
+    let Some((current_customer, held, eligible, finished)): Option<(
+        Option<Uuid>,
+        bool,
+        bool,
+        bool,
+    )> = sqlx::query_as(
+        "SELECT customer_id, legal_hold_at IS NOT NULL,
+                status IN ('resolved','closed') AND closed_at IS NOT NULL
+                AND GREATEST(closed_at,last_activity_at) < $3,
+                status IN ('resolved','closed')
+         FROM conversations WHERE tenant_id=$1 AND id=$2 FOR UPDATE",
+    )
+    .bind(tenant_id)
+    .bind(conversation_id)
+    .bind(cutoff)
+    .fetch_optional(&mut *conn)
+    .await?
+    else {
+        return Ok(None);
+    };
+    if current_customer != customer_id || held {
+        return Ok(None);
+    }
+    let row: Option<AttachmentIntentDbRow> = sqlx::query_as(
+        "SELECT message_id, storage_key, retention_delete_intent_at, retention_delete_attempts,
+                retention_delete_lease_until
+         FROM message_attachments WHERE tenant_id=$1 AND id=$2 AND status='stored' FOR UPDATE",
+    )
+    .bind(tenant_id)
+    .bind(attachment_id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let Some((message_id, Some(storage_key), intent_at, attempts, lease_until)) = row else {
+        return Ok(None);
+    };
+    if lease_until.is_some_and(|until| until > chrono::Utc::now()) {
+        return Ok(None);
+    }
+    if intent_at.is_none() && (!policy_enabled || !eligible) {
+        return Ok(None);
+    }
+    if intent_at.is_some() && !finished {
+        sqlx::query(
+            "UPDATE message_attachments SET retention_delete_intent_at=NULL, retention_delete_attempts=0,
+             retention_delete_next_attempt_at=NULL, retention_delete_lease_token=NULL, retention_delete_lease_until=NULL
+             WHERE tenant_id=$1 AND id=$2",
+        ).bind(tenant_id).bind(attachment_id).execute(&mut *conn).await?;
+        return Ok(None);
+    }
+    sqlx::query(
+        "UPDATE message_attachments SET retention_delete_intent_at=COALESCE(retention_delete_intent_at,now()),
+         retention_delete_lease_token=$3, retention_delete_lease_until=now()+interval '5 minutes'
+         WHERE tenant_id=$1 AND id=$2",
+    ).bind(tenant_id).bind(attachment_id).bind(lease_token).execute(&mut *conn).await?;
+    let _ = attempts;
+    Ok(Some(AttachmentDeletionIntent {
+        attachment_id,
+        message_id,
+        conversation_id,
+        customer_id,
+        storage_key,
+        lease_token,
+    }))
+}
+
+/// Removes an attachment locator only after storage deletion succeeded or returned NotFound.
+pub async fn complete_attachment_deletion(
+    conn: &mut PgConnection,
+    tenant_id: Uuid,
+    intent: &AttachmentDeletionIntent,
+) -> sqlx::Result<bool> {
+    if let Some(customer_id) = intent.customer_id {
+        let Some(hold) =
+            customers::customer_privacy::lock_retention_hold(conn, tenant_id, customer_id).await?
+        else {
+            return Ok(false);
+        };
+        if hold.held_at.is_some() {
+            return Ok(false);
+        }
+    }
+    let current =
+        super::customer_privacy::lock_legal_hold(conn, tenant_id, intent.conversation_id).await?;
+    let Some((customer_id, held)) = current else {
+        return Ok(false);
+    };
+    if customer_id != intent.customer_id || held {
+        return Ok(false);
+    }
+    let deleted = sqlx::query(
+        "DELETE FROM message_attachments WHERE tenant_id=$1 AND id=$2
+         AND retention_delete_lease_token=$3 AND retention_delete_intent_at IS NOT NULL",
+    )
+    .bind(tenant_id)
+    .bind(intent.attachment_id)
+    .bind(intent.lease_token)
+    .execute(conn)
+    .await?
+    .rows_affected()
+        > 0;
+    Ok(deleted)
+}
+
+/// Locks an attachment intent through the object-store operation and confirms its lease is live.
+/// The caller must use the same transaction for deletion completion or retry release so a hold or
+/// reopen cannot cancel this intent after the check but before storage deletion starts.
+pub async fn lock_current_attachment_deletion(
+    conn: &mut PgConnection,
+    tenant_id: Uuid,
+    intent: &AttachmentDeletionIntent,
+) -> sqlx::Result<bool> {
+    if let Some(customer_id) = intent.customer_id {
+        let Some(hold) =
+            customers::customer_privacy::lock_retention_hold(conn, tenant_id, customer_id).await?
+        else {
+            return Ok(false);
+        };
+        if hold.held_at.is_some() {
+            return Ok(false);
+        }
+    }
+    let current_parent =
+        super::customer_privacy::lock_legal_hold(conn, tenant_id, intent.conversation_id).await?;
+    if !current_parent.is_some_and(|(customer_id, held)| customer_id == intent.customer_id && !held)
+    {
+        return Ok(false);
+    }
+    let current: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM message_attachments
+         WHERE tenant_id=$1 AND id=$2 AND retention_delete_intent_at IS NOT NULL
+           AND retention_delete_lease_token=$3 AND retention_delete_lease_until > now()
+         FOR UPDATE",
+    )
+    .bind(tenant_id)
+    .bind(intent.attachment_id)
+    .bind(intent.lease_token)
+    .fetch_optional(conn)
+    .await?;
+    Ok(current.is_some())
+}
+
+/// Releases an intent after a retryable storage failure, with capped exponential backoff.
+pub async fn retry_attachment_deletion(
+    conn: &mut PgConnection,
+    tenant_id: Uuid,
+    intent: &AttachmentDeletionIntent,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE message_attachments SET retention_delete_attempts=retention_delete_attempts+1,
+         retention_delete_next_attempt_at=now()+LEAST(interval '1 hour', interval '1 minute' * power(2, LEAST(retention_delete_attempts, 6))),
+         retention_delete_lease_token=NULL, retention_delete_lease_until=NULL
+         WHERE tenant_id=$1 AND id=$2 AND retention_delete_lease_token=$3",
+    ).bind(tenant_id).bind(intent.attachment_id).bind(intent.lease_token).execute(conn).await?;
+    Ok(())
+}
+
+/// Returns the next due time for outstanding attachment intents without exposing their keys.
+pub async fn next_attachment_retry_at(
+    conn: &mut PgConnection,
+    tenant_id: Uuid,
+) -> sqlx::Result<Option<chrono::DateTime<chrono::Utc>>> {
+    sqlx::query_scalar(
+        "SELECT min(retention_delete_next_attempt_at) FROM message_attachments
+         WHERE tenant_id=$1 AND retention_delete_intent_at IS NOT NULL",
+    )
+    .bind(tenant_id)
+    .fetch_one(conn)
+    .await
+}
 
 /// Returns one bounded page of retention subjects after the cursor. The cursor advances across
 /// customer-held subjects too, so a worker call never scans an unbounded held-customer tail.

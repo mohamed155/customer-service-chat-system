@@ -10,11 +10,14 @@ use crate::domain::Category;
 pub async fn run(
     pool: PgPool,
     notification_scrubber: Arc<dyn crate::application::NotificationScrubber>,
+    storage: Arc<dyn storage::ObjectStorage>,
 ) {
     let mut interval = tokio::time::interval(Duration::from_secs(15));
     loop {
         interval.tick().await;
-        if let Err(error) = process_one(&pool, notification_scrubber.as_ref()).await {
+        if let Err(error) =
+            process_one_with_storage(&pool, notification_scrubber.as_ref(), storage.as_ref()).await
+        {
             tracing::warn!(%error, "retention worker batch failed");
         }
     }
@@ -32,6 +35,24 @@ pub async fn process_one_for_tenant(
     only_tenant: Option<Uuid>,
     notification_scrubber: &dyn crate::application::NotificationScrubber,
 ) -> sqlx::Result<bool> {
+    let storage = storage::InMemoryStorage::default();
+    process_one_for_tenant_with_storage(pool, only_tenant, notification_scrubber, &storage).await
+}
+
+pub async fn process_one_with_storage(
+    pool: &PgPool,
+    notification_scrubber: &dyn crate::application::NotificationScrubber,
+    storage: &dyn storage::ObjectStorage,
+) -> sqlx::Result<bool> {
+    process_one_for_tenant_with_storage(pool, None, notification_scrubber, storage).await
+}
+
+pub async fn process_one_for_tenant_with_storage(
+    pool: &PgPool,
+    only_tenant: Option<Uuid>,
+    notification_scrubber: &dyn crate::application::NotificationScrubber,
+    storage: &dyn storage::ObjectStorage,
+) -> sqlx::Result<bool> {
     let token = Uuid::now_v7();
     let claim: Option<(Uuid, String, Uuid)> = sqlx::query_as(
         "SELECT tenant_id, category, lease_token FROM xtenant.retention_claim($1, $2)",
@@ -43,6 +64,17 @@ pub async fn process_one_for_tenant(
     let Some((tenant_id, category, lease_token)) = claim else {
         return Ok(false);
     };
+    if category == Category::Attachments.as_str() {
+        let result = process_attachments_claimed(pool, tenant_id, lease_token, storage).await;
+        if result.is_err() {
+            if let Err(record_error) =
+                record_batch_failure(pool, tenant_id, &category, lease_token).await
+            {
+                tracing::error!(%record_error, %tenant_id, "failed to persist attachment retention failure");
+            }
+        }
+        return result;
+    }
     if category != Category::ConversationsMessages.as_str() {
         return Ok(true);
     }
@@ -253,6 +285,165 @@ async fn process_claimed(
     .execute(work.conn())
     .await?;
     work.commit().await?;
+    Ok(true)
+}
+
+async fn process_attachments_claimed(
+    pool: &PgPool,
+    tenant_id: Uuid,
+    lease_token: Uuid,
+    storage: &dyn storage::ObjectStorage,
+) -> sqlx::Result<bool> {
+    let mut scan = db::UnitOfWork::begin_for_tenant(pool, tenant_id).await?;
+    let (days, scan_cursor): (Option<i32>, Option<Uuid>) = sqlx::query_as(
+        "SELECT period_days, scan_cursor FROM tenant_retention_policies
+         WHERE tenant_id=$1 AND category='attachments' AND lease_token=$2",
+    )
+    .bind(tenant_id)
+    .bind(lease_token)
+    .fetch_one(scan.conn())
+    .await?;
+    let cutoff = Utc::now() - ChronoDuration::days(i64::from(days.unwrap_or(3650)));
+    let page = conversations::retention::attachment_candidates(
+        scan.conn(),
+        tenant_id,
+        cutoff,
+        scan_cursor,
+    )
+    .await?;
+    let scanned = page.scanned;
+    let next_cursor = page.scan_cursor;
+    let outcome: Uuid = sqlx::query_scalar(
+        "INSERT INTO retention_batch_outcomes (tenant_id,category,cutoff,lease_token,scanned)
+         VALUES ($1,'attachments',$2,$3,$4) RETURNING id",
+    )
+    .bind(tenant_id)
+    .bind(cutoff)
+    .bind(lease_token)
+    .bind(scanned)
+    .fetch_one(scan.conn())
+    .await?;
+    scan.commit().await?;
+
+    let mut deleted = 0_i32;
+    let mut skipped = 0_i32;
+    let mut failed = 0_i32;
+    for attachment_id in page.candidates {
+        let token = Uuid::now_v7();
+        let mut intent_work = db::UnitOfWork::begin_for_tenant(pool, tenant_id).await?;
+        let (current_enabled, current_days): (bool, Option<i32>) = sqlx::query_as(
+            "SELECT enabled, period_days FROM tenant_retention_policies
+             WHERE tenant_id=$1 AND category='attachments' AND lease_token=$2 FOR SHARE",
+        )
+        .bind(tenant_id)
+        .bind(lease_token)
+        .fetch_one(intent_work.conn())
+        .await?;
+        let current_cutoff =
+            Utc::now() - ChronoDuration::days(i64::from(current_days.unwrap_or(3650)));
+        let intent = conversations::retention::lease_attachment_deletion(
+            intent_work.conn(),
+            tenant_id,
+            attachment_id,
+            current_cutoff,
+            current_enabled,
+            token,
+        )
+        .await?;
+        intent_work.commit().await?;
+        let Some(intent) = intent else {
+            skipped += 1;
+            continue;
+        };
+        let expected = format!("whatsapp-media/{tenant_id}/{}", intent.attachment_id);
+        if intent.storage_key != expected {
+            let mut retry = db::UnitOfWork::begin_for_tenant(pool, tenant_id).await?;
+            conversations::retention::retry_attachment_deletion(retry.conn(), tenant_id, &intent)
+                .await?;
+            retry.commit().await?;
+            failed += 1;
+            continue;
+        }
+        let mut deletion = db::UnitOfWork::begin_for_tenant(pool, tenant_id).await?;
+        if !conversations::retention::lock_current_attachment_deletion(
+            deletion.conn(),
+            tenant_id,
+            &intent,
+        )
+        .await?
+        {
+            deletion.commit().await?;
+            skipped += 1;
+            continue;
+        }
+        let result =
+            tokio::time::timeout(Duration::from_secs(10), storage.delete(&intent.storage_key))
+                .await;
+        let storage_ok = matches!(
+            result,
+            Ok(Ok(())) | Ok(Err(storage::StorageError::NotFound))
+        );
+        if !storage_ok {
+            conversations::retention::retry_attachment_deletion(
+                deletion.conn(),
+                tenant_id,
+                &intent,
+            )
+            .await?;
+            deletion.commit().await?;
+            failed += 1;
+            continue;
+        }
+        if conversations::retention::complete_attachment_deletion(
+            deletion.conn(),
+            tenant_id,
+            &intent,
+        )
+        .await?
+        {
+            deleted += 1;
+        } else {
+            conversations::retention::retry_attachment_deletion(
+                deletion.conn(),
+                tenant_id,
+                &intent,
+            )
+            .await?;
+            skipped += 1;
+        }
+        deletion.commit().await?;
+    }
+    let mut finish = db::UnitOfWork::begin_for_tenant(pool, tenant_id).await?;
+    let next_retry =
+        conversations::retention::next_attachment_retry_at(finish.conn(), tenant_id).await?;
+    sqlx::query(
+        "UPDATE retention_batch_outcomes SET status='completed',completed_at=now(),deleted=$3,
+         skipped=$4,failed=$5,error_code=CASE WHEN $5>0 THEN 'attachment_storage_failure' END
+         WHERE tenant_id=$1 AND id=$2 AND lease_token=$6",
+    )
+    .bind(tenant_id)
+    .bind(outcome)
+    .bind(deleted)
+    .bind(skipped)
+    .bind(failed)
+    .bind(lease_token)
+    .execute(finish.conn())
+    .await?;
+    sqlx::query(
+        "UPDATE tenant_retention_policies SET lease_token=NULL,lease_until=NULL,
+         scan_cursor=$3,
+         next_run_at=CASE WHEN $4::uuid IS NOT NULL THEN now()
+                          ELSE COALESCE($5,now()+interval '1 day') END,updated_at=now()
+         WHERE tenant_id=$1 AND category='attachments' AND lease_token=$2",
+    )
+    .bind(tenant_id)
+    .bind(lease_token)
+    .bind(next_cursor)
+    .bind(next_cursor)
+    .bind(next_retry)
+    .execute(finish.conn())
+    .await?;
+    finish.commit().await?;
     Ok(true)
 }
 

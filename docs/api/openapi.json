@@ -1111,7 +1111,8 @@
       },
       "Category": {
         "enum": [
-          "conversations_messages"
+          "conversations_messages",
+          "attachments"
         ],
         "type": "string"
       },
@@ -17231,6 +17232,22 @@
             },
             "description": "Conversation not found"
           },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                },
+                "x-deprecated": true
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Attachment deletion is in progress"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -18620,6 +18637,22 @@
               }
             },
             "description": "Customer not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                },
+                "x-deprecated": true
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Attachment deletion is in progress"
           },
           "422": {
             "content": {

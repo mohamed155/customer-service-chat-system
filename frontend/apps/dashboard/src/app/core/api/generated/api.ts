@@ -3084,7 +3084,7 @@ export interface components {
       usage: components['schemas']['UsageDto'];
     };
     /** @enum {string} */
-    Category: 'conversations_messages';
+    Category: 'conversations_messages' | 'attachments';
     ChannelBreakdownItem: {
       channel: string;
       /** Format: int64 */
@@ -11254,6 +11254,16 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDetails'];
         };
       };
+      /** @description Attachment deletion is in progress */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorEnvelope'];
+          'application/problem+json': components['schemas']['ProblemDetails'];
+        };
+      };
       /** @description Invalid hold reason */
       422: {
         headers: {
@@ -12086,6 +12096,16 @@ export interface operations {
       };
       /** @description Customer not found */
       404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorEnvelope'];
+          'application/problem+json': components['schemas']['ProblemDetails'];
+        };
+      };
+      /** @description Attachment deletion is in progress */
+      409: {
         headers: {
           [name: string]: unknown;
         };
