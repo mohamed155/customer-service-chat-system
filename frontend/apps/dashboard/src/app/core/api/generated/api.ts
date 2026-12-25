@@ -14618,12 +14618,12 @@ export interface operations {
   };
   list_runs: {
     parameters: {
-      query?: never;
-      header?: never;
-      path: {
-        cursor: string | null;
-        limit: number | null;
+      query?: {
+        cursor?: string;
+        limit?: number;
       };
+      header?: never;
+      path?: never;
       cookie?: never;
     };
     requestBody?: never;

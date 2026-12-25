@@ -7,8 +7,6 @@ use uuid::Uuid;
 
 use crate::domain::Category;
 
-const BATCH_LIMIT: i64 = 100;
-
 pub async fn run(
     pool: PgPool,
     notification_scrubber: Arc<dyn crate::application::NotificationScrubber>,
@@ -128,24 +126,21 @@ async fn process_claimed(
 
     // Holding the policy row lock across the owner call fences API changes until this batch ends.
     // Conversation and child rows are still locked only by their owner and in subject order.
-    let mut result = conversations::retention::BatchResult::default();
+    let candidate_page = conversations::retention::expiration_candidate_page(
+        work.conn(),
+        tenant_id,
+        cutoff,
+        scan_cursor,
+    )
+    .await?;
+    let mut result = conversations::retention::BatchResult {
+        scanned: candidate_page.scanned,
+        skipped: candidate_page.skipped,
+        scan_cursor: candidate_page.scan_cursor,
+        ..Default::default()
+    };
     let mut failed = 0_i32;
-    let mut cursor = scan_cursor;
-    for _ in 0..BATCH_LIMIT {
-        let candidate = conversations::retention::next_expiration_candidate(
-            work.conn(),
-            tenant_id,
-            cutoff,
-            cursor,
-        )
-        .await?;
-        let Some(conversation_id) = candidate else {
-            result.scan_cursor = None;
-            break;
-        };
-        cursor = Some(conversation_id);
-        result.scan_cursor = cursor;
-        result.scanned += 1;
+    for conversation_id in candidate_page.candidates {
         sqlx::query("SAVEPOINT retention_conversation")
             .execute(work.conn())
             .await?;
@@ -331,12 +326,14 @@ mod tests {
 
     #[tokio::test]
     async fn failed_pending_enable_records_the_attempted_cutoff() {
+        let required = std::env::var("REQUIRE_DB_TESTS").as_deref() == Ok("1");
         let Ok(database_url) = std::env::var("DATABASE_URL") else {
+            assert!(!required, "DATABASE_URL is required");
             return;
         };
         let pool = db::lazy_pool(&database_url, 4, Duration::from_secs(5));
         if sqlx::query("SELECT 1").execute(&pool).await.is_err() {
-            assert_ne!(std::env::var("REQUIRE_DB_TESTS").as_deref(), Ok("1"));
+            assert!(!required, "DATABASE_URL is unreachable");
             return;
         }
         db::testing::migrate().await;

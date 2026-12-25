@@ -325,6 +325,22 @@ fn documented_set_is_non_trivially_populated() {
 }
 
 #[test]
+fn retention_run_cursor_and_limit_are_optional_query_parameters() {
+    let doc = serde_json::to_value(documented_openapi(false)).unwrap();
+    let parameters = doc["paths"]["/tenant/retention/runs"]["get"]["parameters"]
+        .as_array()
+        .unwrap();
+    for name in ["cursor", "limit"] {
+        let parameter = parameters
+            .iter()
+            .find(|parameter| parameter["name"] == name)
+            .unwrap_or_else(|| panic!("missing retention query parameter {name}"));
+        assert_eq!(parameter["in"], "query", "{name} must be a query parameter");
+        assert_eq!(parameter["required"], false, "{name} must remain optional");
+    }
+}
+
+#[test]
 fn retention_policy_update_documents_step_up_unauthorized_response() {
     let doc = serde_json::to_value(documented_openapi(false)).unwrap();
     assert!(

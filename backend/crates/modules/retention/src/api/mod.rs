@@ -123,6 +123,7 @@ pub async fn cancel_pending(
 }
 
 #[derive(Debug, Deserialize, ToSchema, IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct RunQuery {
     pub cursor: Option<Uuid>,
     pub limit: Option<i64>,

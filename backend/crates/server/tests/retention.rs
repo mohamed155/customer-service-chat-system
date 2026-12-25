@@ -923,7 +923,7 @@ async fn worker_records_one_conversation_failure_and_continues_the_batch() {
 }
 
 #[tokio::test]
-async fn customer_held_candidates_do_not_consume_the_retention_batch_limit() {
+async fn customer_held_candidate_scan_is_bounded_and_resumes_immediately() {
     let Some(pool) = pool().await else { return };
     let (tenant_id, _, membership) = tenant(&pool, "retention-held-page").await;
     let owner = db::testing::seed_pool();
@@ -985,17 +985,54 @@ async fn customer_held_candidates_do_not_consume_the_retention_batch_limit() {
     .await
     .unwrap();
     assert!(
-        marker.is_some(),
-        "held candidates must not consume the batch limit"
+        marker.is_none(),
+        "the first bounded scan must not reach rows after its held-candidate limit"
     );
     let (scanned, skipped): (i32, i32) = sqlx::query_as(
-        "SELECT scanned, skipped FROM retention_batch_outcomes WHERE tenant_id = $1",
+        "SELECT scanned, skipped FROM retention_batch_outcomes WHERE tenant_id = $1
+         ORDER BY started_at DESC LIMIT 1",
     )
     .bind(tenant_id)
     .fetch_one(&owner)
     .await
     .unwrap();
-    assert_eq!((scanned, skipped), (1, 0));
+    assert_eq!((scanned, skipped), (100, 100));
+    let (cursor, next_run_at): (Option<Uuid>, Option<chrono::DateTime<Utc>>) = sqlx::query_as(
+        "SELECT scan_cursor, next_run_at FROM tenant_retention_policies
+         WHERE tenant_id = $1 AND category = 'conversations_messages'",
+    )
+    .bind(tenant_id)
+    .fetch_one(&owner)
+    .await
+    .unwrap();
+    assert!(
+        cursor.is_some(),
+        "bounded partial scans must retain their keyset cursor"
+    );
+    assert_eq!(
+        next_run_at, None,
+        "partial scans must be claimable immediately"
+    );
+
+    assert!(retention::infrastructure::worker::process_one_for_tenant(
+        &pool,
+        Some(tenant_id),
+        &server::retention_ports::NotificationPort,
+    )
+    .await
+    .unwrap());
+    let marker: Option<chrono::DateTime<Utc>> = sqlx::query_scalar(
+        "SELECT content_expired_at FROM conversations WHERE tenant_id = $1 AND id = $2",
+    )
+    .bind(tenant_id)
+    .bind(eligible)
+    .fetch_one(&owner)
+    .await
+    .unwrap();
+    assert!(
+        marker.is_some(),
+        "the resumed scan must reach eligible rows"
+    );
 }
 
 #[tokio::test]

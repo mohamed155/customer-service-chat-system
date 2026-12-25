@@ -14,45 +14,75 @@ pub struct BatchResult {
     pub scan_cursor: Option<Uuid>,
 }
 
-/// Returns the next retention subject after the cursor. Mutation is deliberately separate so the
-/// worker knows the subject ID before opening its per-conversation savepoint.
-pub async fn next_expiration_candidate(
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct ExpirationCandidatePage {
+    pub candidates: Vec<Uuid>,
+    pub scanned: i32,
+    pub skipped: i32,
+    pub scan_cursor: Option<Uuid>,
+}
+
+pub const MAX_SCANNED: i64 = 100;
+
+/// Returns one bounded page of retention subjects after the cursor. The cursor advances across
+/// customer-held subjects too, so a worker call never scans an unbounded held-customer tail.
+pub async fn expiration_candidate_page(
     conn: &mut PgConnection,
     tenant_id: Uuid,
     cutoff: sqlx::types::chrono::DateTime<sqlx::types::chrono::Utc>,
     start_after: Option<Uuid>,
-) -> sqlx::Result<Option<Uuid>> {
-    let mut cursor = start_after;
-    loop {
-        let page: Vec<(Uuid, Option<Uuid>)> = sqlx::query_as(
-            "SELECT id, customer_id FROM conversations
-             WHERE tenant_id = $1 AND ($2::uuid IS NULL OR id > $2)
+) -> sqlx::Result<ExpirationCandidatePage> {
+    let page: Vec<(Uuid, Option<Uuid>)> = sqlx::query_as(
+        "SELECT id, customer_id FROM conversations
+         WHERE tenant_id = $1 AND ($2::uuid IS NULL OR id > $2)
+           AND status IN ('resolved', 'closed') AND content_expired_at IS NULL
+           AND closed_at IS NOT NULL AND legal_hold_at IS NULL
+           AND GREATEST(closed_at, last_activity_at) < $3
+         ORDER BY id LIMIT $4",
+    )
+    .bind(tenant_id)
+    .bind(start_after)
+    .bind(cutoff)
+    .bind(MAX_SCANNED)
+    .fetch_all(&mut *conn)
+    .await?;
+    let scanned = i32::try_from(page.len()).unwrap_or(i32::MAX);
+    let Some(last_id) = page.last().map(|(id, _)| *id) else {
+        return Ok(ExpirationCandidatePage::default());
+    };
+    let customer_ids: Vec<Uuid> = page.iter().filter_map(|(_, customer)| *customer).collect();
+    let held: HashSet<Uuid> =
+        customers::customer_privacy::held_customer_ids(&mut *conn, tenant_id, &customer_ids)
+            .await?
+            .into_iter()
+            .collect();
+    let candidates: Vec<Uuid> = page
+        .iter()
+        .filter_map(|(conversation_id, customer_id)| {
+            (!customer_id.is_some_and(|customer| held.contains(&customer)))
+                .then_some(*conversation_id)
+        })
+        .collect();
+    let more: bool = sqlx::query_scalar(
+        "SELECT EXISTS (
+            SELECT 1 FROM conversations
+             WHERE tenant_id = $1 AND id > $2
                AND status IN ('resolved', 'closed') AND content_expired_at IS NULL
                AND closed_at IS NOT NULL AND legal_hold_at IS NULL
                AND GREATEST(closed_at, last_activity_at) < $3
-             ORDER BY id LIMIT 100",
-        )
-        .bind(tenant_id)
-        .bind(cursor)
-        .bind(cutoff)
-        .fetch_all(&mut *conn)
-        .await?;
-        let Some(last_id) = page.last().map(|(id, _)| *id) else {
-            return Ok(None);
-        };
-        let customer_ids: Vec<Uuid> = page.iter().filter_map(|(_, customer)| *customer).collect();
-        let held: HashSet<Uuid> =
-            customers::customer_privacy::held_customer_ids(&mut *conn, tenant_id, &customer_ids)
-                .await?
-                .into_iter()
-                .collect();
-        for (conversation_id, customer_id) in page {
-            if !customer_id.is_some_and(|customer| held.contains(&customer)) {
-                return Ok(Some(conversation_id));
-            }
-        }
-        cursor = Some(last_id);
-    }
+         )",
+    )
+    .bind(tenant_id)
+    .bind(last_id)
+    .bind(cutoff)
+    .fetch_one(&mut *conn)
+    .await?;
+    Ok(ExpirationCandidatePage {
+        skipped: scanned - i32::try_from(candidates.len()).unwrap_or(i32::MAX),
+        candidates,
+        scanned,
+        scan_cursor: more.then_some(last_id),
+    })
 }
 
 /// Checks expiry while holding a shared lock so late notifications cannot restore copied text.
