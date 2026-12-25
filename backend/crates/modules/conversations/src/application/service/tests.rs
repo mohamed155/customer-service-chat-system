@@ -50,6 +50,7 @@ fn down() -> StoreError {
 #[derive(Default)]
 struct FakeUnit {
     status: String,
+    version: i64,
     assignee: Option<Uuid>,
     active_members: HashSet<Uuid>,
     members: HashMap<Uuid, Member>,
@@ -78,6 +79,7 @@ impl FakeUnit {
     fn with_conversation(status: &str) -> Self {
         let mut unit = Self {
             status: status.to_owned(),
+            version: 1,
             customer_name: "Ada".to_owned(),
             ..Self::default()
         };
@@ -117,9 +119,9 @@ impl ConversationStore for FakeUnit {
         &mut self,
         _: Uuid,
         _: Uuid,
-    ) -> StoreResult<(String, Option<Uuid>)> {
+    ) -> StoreResult<(String, Option<Uuid>, i64)> {
         self.writes.push("lock".into());
-        Ok((self.status.clone(), self.assignee))
+        Ok((self.status.clone(), self.assignee, self.version))
     }
 
     async fn set_status(&mut self, _: Uuid, _: Uuid, status: &str) -> StoreResult<()> {
@@ -555,6 +557,7 @@ async fn patching_to_the_current_status_changes_nothing_but_still_returns_the_de
         Some(ConversationStatus::Open),
         None,
         id(AGENT_USER),
+        1,
     )
     .await
     .unwrap();
@@ -577,6 +580,7 @@ async fn a_status_change_is_stored_audited_and_published() {
         Some(ConversationStatus::Resolved),
         None,
         id(AGENT_USER),
+        1,
     )
     .await
     .unwrap();
@@ -608,6 +612,7 @@ async fn patching_the_assignee_goes_through_the_assignment_rules() {
         None,
         Some(Some(id(AGENT_MEMBER))),
         id(AGENT_USER),
+        1,
     )
     .await
     .unwrap();
@@ -629,6 +634,7 @@ async fn patching_to_an_inactive_assignee_is_refused() {
         None,
         Some(Some(id(OTHER_MEMBER))),
         id(AGENT_USER),
+        1,
     )
     .await
     .unwrap_err();
@@ -651,6 +657,7 @@ async fn a_conversation_that_vanishes_during_the_patch_is_not_found() {
         Some(ConversationStatus::Pending),
         None,
         id(AGENT_USER),
+        1,
     )
     .await
     .unwrap_err();

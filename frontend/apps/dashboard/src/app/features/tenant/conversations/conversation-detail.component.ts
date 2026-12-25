@@ -38,6 +38,16 @@ const ERROR_KEYS: ErrorKeyOverrides = {
   whatsapp_body_too_long: marker('conversations.detail.errors.whatsappTooLong'),
 };
 
+const CONFLICT_KEYS = {
+  status: marker('conversations.detail.conflict.status'),
+  assignee: marker('conversations.detail.conflict.assignee'),
+  activity: marker('conversations.detail.conflict.activity'),
+  status_assignee: marker('conversations.detail.conflict.status_assignee'),
+  status_activity: marker('conversations.detail.conflict.status_activity'),
+  assignee_activity: marker('conversations.detail.conflict.assignee_activity'),
+  multiple: marker('conversations.detail.conflict.multiple'),
+} as const;
+
 @Component({
   selector: 'app-conversation-detail',
   imports: [
@@ -305,6 +315,10 @@ export class ConversationDetailComponent implements OnInit {
 
   protected onStatusChange(id: string, status: string): void {
     this.store.patchStatus(id, status as ConversationStatus);
+  }
+
+  protected conflictMessageKey(reason: keyof typeof CONFLICT_KEYS): string {
+    return CONFLICT_KEYS[reason];
   }
 
   protected onAssigneeChange(id: string, membershipId: string): void {

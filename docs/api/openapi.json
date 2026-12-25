@@ -4616,8 +4616,16 @@
                 "type": "null"
               }
             ]
+          },
+          "version": {
+            "description": "Version returned by the latest conversation read or write.",
+            "format": "int64",
+            "type": "integer"
           }
         },
+        "required": [
+          "version"
+        ],
         "type": "object"
       },
       "PendingFeedbackDto": {
@@ -6993,8 +7001,16 @@
               "string",
               "null"
             ]
+          },
+          "version": {
+            "description": "Version returned by the latest customer read or write.",
+            "format": "int64",
+            "type": "integer"
           }
         },
+        "required": [
+          "version"
+        ],
         "type": "object"
       },
       "UpdateItemPayload": {
@@ -16426,7 +16442,7 @@
         ]
       },
       "patch": {
-        "description": "Partial update of a conversation. At least one of `status` or `assigned_membership_id` MUST be supplied (422 otherwise). `status` accepts one of the `ConversationStatus` variants. `assigned_membership_id` is tri-state on the wire: omit the field to leave the assignment unchanged, send `null` to unassign, or supply a membership UUID to assign. Returns 200 with the refreshed `ConversationDetail`. Requires permission: conversations.manage",
+        "description": "Partial update of a conversation. At least one of `status` or `assigned_membership_id` MUST be supplied (422 otherwise). `status` accepts one of the `ConversationStatus` variants. `assigned_membership_id` is tri-state on the wire: omit the field to leave the assignment unchanged, send `null` to unassign, or supply a membership UUID to assign. Returns 200 with the refreshed `ConversationDetail`. `version` is required and must match the latest version returned by GET or a prior write; stale versions return 409 with code `version_conflict` and the current detail in `error.details[].current`. Requires permission: conversations.manage",
         "operationId": "patch_conversation",
         "parameters": [
           {
@@ -16524,6 +16540,22 @@
               }
             },
             "description": "Conversation not found."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                },
+                "x-deprecated": true
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Conversation changed since the supplied version; `error.details[].current` contains the current ConversationDetail."
           },
           "422": {
             "content": {
@@ -17593,7 +17625,7 @@
         ]
       },
       "patch": {
-        "description": "Partial update of a customer. Contact fields (`email`, `phone`) are tri-state: omit the field to leave it unchanged, send `null` to clear it, or send a string to set it. `identifiers` and `metadata` are replace-the-set: omit to leave them alone, send an array/map to replace the entire set. On success the response body is the same `CustomerDetail` shape as `GET /tenant/customers/{id}`. Requires permission: customers.manage",
+        "description": "Partial update of a customer. Contact fields (`email`, `phone`) are tri-state: omit the field to leave it unchanged, send `null` to clear it, or send a string to set it. `identifiers` and `metadata` are replace-the-set: omit to leave them alone, send an array/map to replace the entire set. On success the response body is the same `CustomerDetail` shape as `GET /tenant/customers/{id}`. `version` is required and must match the latest version returned by GET or a prior write; stale versions return 409 with code `version_conflict` and current CustomerDetail in `error.details[].current`. Requires permission: customers.manage",
         "operationId": "update_customer",
         "parameters": [
           {
@@ -17706,7 +17738,7 @@
                 }
               }
             },
-            "description": "Channel identifier in the new set is already held by another customer in this tenant."
+            "description": "Channel identifier conflict, or stale version (`version_conflict`) with current CustomerDetail in `error.details[].current`."
           },
           "422": {
             "content": {

@@ -1217,6 +1217,10 @@ fn json_post(uri: &str, user_id: Uuid, tenant_id: Uuid, body: serde_json::Value)
 }
 
 fn json_patch(uri: &str, user_id: Uuid, tenant_id: Uuid, body: serde_json::Value) -> Request<Body> {
+    let mut body = body;
+    if let Some(object) = body.as_object_mut() {
+        object.entry("version").or_insert(serde_json::json!(1));
+    }
     let bytes = serde_json::to_vec(&body).unwrap();
     Request::builder()
         .uri(uri)
@@ -1225,6 +1229,22 @@ fn json_patch(uri: &str, user_id: Uuid, tenant_id: Uuid, body: serde_json::Value
         .header("X-Tenant-ID", tenant_id.to_string())
         .header("content-type", "application/json")
         .body(Body::from(bytes))
+        .unwrap()
+}
+
+fn json_patch_without_version(
+    uri: &str,
+    user_id: Uuid,
+    tenant_id: Uuid,
+    body: serde_json::Value,
+) -> Request<Body> {
+    Request::builder()
+        .uri(uri)
+        .method(Method::PATCH)
+        .header("X-Dev-User-Id", user_id.to_string())
+        .header("X-Tenant-ID", tenant_id.to_string())
+        .header("content-type", "application/json")
+        .body(Body::from(serde_json::to_vec(&body).unwrap()))
         .unwrap()
 }
 
@@ -2313,8 +2333,9 @@ async fn patch_status_any_to_any() {
     )
     .await;
 
+    let mut version = 1;
     for status in ["pending", "resolved", "closed", "open"] {
-        let payload = serde_json::json!({"status": status});
+        let payload = serde_json::json!({"status": status, "version": version});
         let response = send(
             pool.clone(),
             json_patch(
@@ -2331,6 +2352,7 @@ async fn patch_status_any_to_any() {
             "PATCH status to {status} should succeed"
         );
         let body = body_json(response).await;
+        version = body["data"]["version"].as_i64().unwrap();
         assert_eq!(
             body["data"]["status"].as_str().unwrap(),
             status,
@@ -3327,15 +3349,20 @@ async fn two_members_update_status_and_assignment_concurrently() {
     let r1 = r1.expect("spawn 1 completed");
     let r2 = r2.expect("spawn 2 completed");
 
+    let statuses = [r1.status(), r2.status()];
     assert_eq!(
-        r1.status(),
-        StatusCode::OK,
-        "concurrent status update must succeed"
+        statuses
+            .iter()
+            .filter(|status| **status == StatusCode::OK)
+            .count(),
+        1
     );
     assert_eq!(
-        r2.status(),
-        StatusCode::OK,
-        "concurrent assignment update must succeed"
+        statuses
+            .iter()
+            .filter(|status| **status == StatusCode::CONFLICT)
+            .count(),
+        1
     );
 
     let db_status: String = sqlx::query_scalar("SELECT status FROM conversations WHERE id = $1")
@@ -3439,4 +3466,90 @@ async fn viewer_403_for_create() {
         audit_count_after, audit_count_before,
         "no audit row should be written for viewer create attempt"
     );
+}
+
+#[tokio::test]
+#[serial_test::serial(conversations_db)]
+async fn conversation_patch_requires_version() {
+    let Some(pool) = get_pool().await else { return };
+    setup(&pool).await;
+    let tenant_id = seed_tenant(&pool, "Conversation Version Required").await;
+    let admin = seed_admin(
+        &pool,
+        tenant_id,
+        "conversation-version-required@example.com",
+    )
+    .await;
+    let customer_id = seed_customer(&pool, tenant_id, "Version Required", None, None).await;
+    let conversation_id = seed_conversation(
+        &pool,
+        tenant_id,
+        customer_id,
+        "web_chat",
+        "open",
+        None,
+        Utc::now(),
+    )
+    .await;
+    let response = send(
+        pool,
+        json_patch_without_version(
+            &format!("/api/v1/tenant/conversations/{conversation_id}"),
+            admin.user_id,
+            tenant_id,
+            serde_json::json!({"status": "resolved"}),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let body = body_json(response).await;
+    assert_eq!(body["error"]["details"][0]["field"], "version");
+}
+
+#[tokio::test]
+#[serial_test::serial(conversations_db)]
+async fn reply_then_resolve_with_latest_version_succeeds() {
+    let Some(pool) = get_pool().await else { return };
+    setup(&pool).await;
+    let tenant_id = seed_tenant(&pool, "Reply Then Resolve Version").await;
+    let admin = seed_admin(&pool, tenant_id, "reply-then-resolve-version@example.com").await;
+    let customer_id = seed_customer(&pool, tenant_id, "Reply Then Resolve", None, None).await;
+    let conversation_id = seed_conversation(
+        &pool,
+        tenant_id,
+        customer_id,
+        "web_chat",
+        "open",
+        Some(admin.membership_id),
+        Utc::now(),
+    )
+    .await;
+    let reply = send(
+        pool.clone(),
+        json_post(
+            &format!("/api/v1/tenant/conversations/{conversation_id}/messages"),
+            admin.user_id,
+            tenant_id,
+            serde_json::json!({"kind": "reply", "body": "One last update"}),
+        ),
+    )
+    .await;
+    assert_eq!(reply.status(), StatusCode::OK);
+    let reply_body = body_json(reply).await;
+    let version = reply_body["data"]["conversation"]["version"]
+        .as_i64()
+        .unwrap();
+    let resolve = send(
+        pool,
+        json_patch(
+            &format!("/api/v1/tenant/conversations/{conversation_id}"),
+            admin.user_id,
+            tenant_id,
+            serde_json::json!({"status": "resolved", "version": version}),
+        ),
+    )
+    .await;
+    assert_eq!(resolve.status(), StatusCode::OK);
+    let resolve_body = body_json(resolve).await;
+    assert_eq!(resolve_body["data"]["status"], "resolved");
 }

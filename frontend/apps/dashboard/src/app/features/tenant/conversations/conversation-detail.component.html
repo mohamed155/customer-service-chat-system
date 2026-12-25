@@ -1,20 +1,27 @@
 @if (store.loading()) {
   <app-loading-state />
-} @else if (store.error(); as err) {
-  <app-empty-state
-    icon="@tui.alert-circle"
-    [title]="'conversations.detail.errorTitle' | transloco"
-    [description]="errorKey(err) | transloco"
-  >
-    <button type="button" (click)="goBack()">
-      {{ 'conversations.detail.goBack' | transloco }}
-    </button>
-    @if (err.requestId; as id) {
-      <app-error-reference [requestId]="id" />
-    }
-  </app-empty-state>
+} @else if (store.error() && !store.conflictReason()) {
+  @if (store.error(); as err) {
+    <app-empty-state
+      icon="@tui.alert-circle"
+      [title]="'conversations.detail.errorTitle' | transloco"
+      [description]="errorKey(err) | transloco"
+    >
+      <button type="button" (click)="goBack()">
+        {{ 'conversations.detail.goBack' | transloco }}
+      </button>
+      @if (err.requestId; as id) {
+        <app-error-reference [requestId]="id" />
+      }
+    </app-empty-state>
+  }
 } @else if (store.conversation(); as conv) {
   <section class="detail-shell">
+    @if (store.conflictReason(); as reason) {
+      <p role="status" aria-live="polite">
+        {{ conflictMessageKey(reason) | transloco }}
+      </p>
+    }
     <header class="detail-header">
       <div class="header-left">
         <button type="button" class="back-btn app-arrow-back" (click)="goBack()">

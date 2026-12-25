@@ -16,11 +16,13 @@ import {
   AiMessageDelta,
   AiMessageStarted,
   ConversationDetailEscalation,
+  ConversationDetailWire,
   ConversationStatus,
   Message,
   MessageDelivery,
   ToolRequest,
   ToolRequestUpdatedEvent,
+  conversationDetailFromWire,
 } from '../../../core/api/tenant-api.models';
 import { RealtimeService, SseEvent } from '../../../core/realtime/realtime.service';
 import { ConversationsApiService } from './conversations-api.service';
@@ -50,6 +52,15 @@ interface ConversationDetailState {
   readonly submitting: boolean;
   /** What went wrong, kept whole: the page shows the text for its code and its request reference. */
   readonly error: ApiError | null;
+  readonly conflictReason:
+    | 'status'
+    | 'assignee'
+    | 'activity'
+    | 'status_assignee'
+    | 'status_activity'
+    | 'assignee_activity'
+    | 'multiple'
+    | null;
   readonly timelineError: ApiError | null;
   readonly activeGeneration: ActiveGeneration | null;
   readonly openConversationId: string | null;
@@ -63,6 +74,7 @@ const initialState: ConversationDetailState = {
   loadingTimeline: false,
   submitting: false,
   error: null,
+  conflictReason: null,
   timelineError: null,
   activeGeneration: null,
   openConversationId: null,
@@ -90,7 +102,7 @@ export const ConversationDetailStore = signalStore(
   withMethods((store, api = inject(ConversationsApiService)) => {
     const loadDetail = rxMethod<string>(
       pipe(
-        tap(() => patchState(store, { loading: true, error: null })),
+        tap(() => patchState(store, { loading: true, error: null, conflictReason: null })),
         switchMap((id) =>
           api.get(id).pipe(
             map(({ data }) => data),
@@ -235,19 +247,22 @@ export const ConversationDetailStore = signalStore(
         });
       },
       patchStatus(id: string, status: ConversationStatus): void {
-        api.patch(id, { status }).subscribe({
+        const previous = store.conversation();
+        if (!previous) return;
+        patchState(store, { conflictReason: null });
+        api.patch(id, { status, version: previous.version }).subscribe({
           next: (response) => {
             const current = store.conversation();
             patchState(store, {
               conversation: current
                 ? { ...response.data, escalation: current.escalation }
                 : (response.data as ConversationDetailEscalation),
+              error: null,
+              conflictReason: null,
             });
           },
           error: (err: unknown) => {
-            patchState(store, {
-              error: toApiError(err),
-            });
+            applyPatchError(err, previous);
           },
         });
       },
@@ -423,23 +438,56 @@ export const ConversationDetailStore = signalStore(
       },
 
       patchAssignment(id: string, membershipId: string | null): void {
-        api.patch(id, { assignedMembershipId: membershipId }).subscribe({
+        const previous = store.conversation();
+        if (!previous) return;
+        patchState(store, { conflictReason: null });
+        api.patch(id, { assignedMembershipId: membershipId, version: previous.version }).subscribe({
           next: (response) => {
             const current = store.conversation();
             patchState(store, {
               conversation: current
                 ? { ...response.data, escalation: current.escalation }
                 : (response.data as ConversationDetailEscalation),
+              error: null,
+              conflictReason: null,
             });
           },
           error: (err: unknown) => {
-            patchState(store, {
-              error: toApiError(err),
-            });
+            applyPatchError(err, previous);
           },
         });
       },
     };
+
+    function applyPatchError(err: unknown, previous: ConversationDetailEscalation): void {
+      const error = toApiError(err);
+      const detail = error.details?.find((item) => 'current' in item);
+      const currentWire = (detail as { current?: unknown } | undefined)?.current as
+        ConversationDetailWire | undefined;
+      if (error.code === 'version_conflict' && currentWire) {
+        const current = {
+          ...conversationDetailFromWire(currentWire),
+          escalation: previous.escalation,
+        };
+        const changed: Array<'status' | 'assignee' | 'activity'> = [];
+        if (previous.status !== current.status) changed.push('status');
+        if (previous.assignee?.membershipId !== current.assignee?.membershipId)
+          changed.push('assignee');
+        if (previous.lastActivityAt !== current.lastActivityAt) changed.push('activity');
+        patchState(store, {
+          conversation: current,
+          error,
+          conflictReason:
+            changed.length === 3
+              ? 'multiple'
+              : changed.length === 2
+                ? (changed.join('_') as 'status_assignee' | 'status_activity' | 'assignee_activity')
+                : (changed[0] ?? 'multiple'),
+        });
+        return;
+      }
+      patchState(store, { error, conflictReason: null });
+    }
   }),
   withHooks({
     onInit(store, _realtime = inject(RealtimeService)) {
@@ -466,11 +514,33 @@ export const ConversationDetailStore = signalStore(
         )
         .subscribe((e) => store.handleMessageStatusEvent(e));
 
+      const refreshSub = _realtime
+        .events()
+        .pipe(
+          filter((e) =>
+            [
+              'conversation.status_changed',
+              'conversation.assignment_changed',
+              'conversation.customer_message',
+              'conversation.human_reply',
+            ].includes(e.event),
+          ),
+        )
+        .subscribe((event) => {
+          const payload = tryParseJson(event.data);
+          const conversationId = payload?.['conversationId'] ?? payload?.['conversation_id'];
+          const openId = store.openConversationId();
+          if (openId && conversationId === openId) {
+            store.load(openId);
+          }
+        });
+
       (
         store as unknown as {
           realtimeSub: { unsubscribe: () => void };
           toolRealtimeSub: { unsubscribe: () => void };
           msgStatusSub: { unsubscribe: () => void };
+          refreshSub: { unsubscribe: () => void };
         }
       ).realtimeSub = sub;
       (
@@ -487,6 +557,7 @@ export const ConversationDetailStore = signalStore(
           msgStatusSub: { unsubscribe: () => void };
         }
       ).msgStatusSub = msgStatusSub;
+      (store as unknown as { refreshSub: { unsubscribe: () => void } }).refreshSub = refreshSub;
     },
     onDestroy(store) {
       (
@@ -498,6 +569,7 @@ export const ConversationDetailStore = signalStore(
       (
         store as unknown as { msgStatusSub?: { unsubscribe: () => void } }
       ).msgStatusSub?.unsubscribe();
+      (store as unknown as { refreshSub?: { unsubscribe: () => void } }).refreshSub?.unsubscribe();
     },
   }),
   withTenantScope({ initialState }),

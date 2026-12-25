@@ -235,6 +235,9 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for TriState<T> {
 ///   * `"value"`      → value   → JSON `"value"`
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default, ToSchema)]
 pub struct UpdateCustomerPayload {
+    /// Version returned by the latest customer read or write.
+    #[schema(required = true, value_type = i64)]
+    pub version: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
     #[serde(default, skip_serializing_if = "TriState::is_absent")]

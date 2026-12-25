@@ -57,7 +57,7 @@
               },
               "budgets": [
                 { "type": "initial", "maximumWarning": "735kb", "maximumError": "750kb" },
-                { "type": "allScript", "maximumWarning": "2384kb", "maximumError": "2404kb" },
+                { "type": "allScript", "maximumWarning": "2388kb", "maximumError": "2404kb" },
                 { "type": "anyScript", "maximumError": "450kb" },
                 {
                   "type": "bundle",

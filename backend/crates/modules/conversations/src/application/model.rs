@@ -239,6 +239,9 @@ pub struct AddMessagePayload {
 ///   * field = `uuid`          → assign to that membership.
 #[derive(Debug, Clone, Serialize, Deserialize, Default, ToSchema)]
 pub struct PatchConversationPayload {
+    /// Version returned by the latest conversation read or write.
+    #[schema(required = true, value_type = i64)]
+    pub version: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<ConversationStatus>,
     #[serde(

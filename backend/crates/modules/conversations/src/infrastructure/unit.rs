@@ -230,9 +230,9 @@ impl ConversationStore for PgUnit<'_, '_> {
         &mut self,
         tenant_id: Uuid,
         conversation_id: Uuid,
-    ) -> StoreResult<(String, Option<Uuid>)> {
-        Ok(sqlx::query_as::<_, (String, Option<Uuid>)>(
-            "SELECT status, assigned_membership_id \
+    ) -> StoreResult<(String, Option<Uuid>, i64)> {
+        Ok(sqlx::query_as::<_, (String, Option<Uuid>, i64)>(
+            "SELECT status, assigned_membership_id, version \
              FROM conversations \
              WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL \
              FOR UPDATE",

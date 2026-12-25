@@ -1472,7 +1472,7 @@ export interface paths {
     head?: never;
     /**
      * Update a conversation (status / assignment)
-     * @description Partial update of a conversation. At least one of `status` or `assigned_membership_id` MUST be supplied (422 otherwise). `status` accepts one of the `ConversationStatus` variants. `assigned_membership_id` is tri-state on the wire: omit the field to leave the assignment unchanged, send `null` to unassign, or supply a membership UUID to assign. Returns 200 with the refreshed `ConversationDetail`. Requires permission: conversations.manage
+     * @description Partial update of a conversation. At least one of `status` or `assigned_membership_id` MUST be supplied (422 otherwise). `status` accepts one of the `ConversationStatus` variants. `assigned_membership_id` is tri-state on the wire: omit the field to leave the assignment unchanged, send `null` to unassign, or supply a membership UUID to assign. Returns 200 with the refreshed `ConversationDetail`. `version` is required and must match the latest version returned by GET or a prior write; stale versions return 409 with code `version_conflict` and the current detail in `error.details[].current`. Requires permission: conversations.manage
      */
     patch: operations['patch_conversation'];
     trace?: never;
@@ -1604,7 +1604,7 @@ export interface paths {
     head?: never;
     /**
      * Update a tenant customer
-     * @description Partial update of a customer. Contact fields (`email`, `phone`) are tri-state: omit the field to leave it unchanged, send `null` to clear it, or send a string to set it. `identifiers` and `metadata` are replace-the-set: omit to leave them alone, send an array/map to replace the entire set. On success the response body is the same `CustomerDetail` shape as `GET /tenant/customers/{id}`. Requires permission: customers.manage
+     * @description Partial update of a customer. Contact fields (`email`, `phone`) are tri-state: omit the field to leave it unchanged, send `null` to clear it, or send a string to set it. `identifiers` and `metadata` are replace-the-set: omit to leave them alone, send an array/map to replace the entire set. On success the response body is the same `CustomerDetail` shape as `GET /tenant/customers/{id}`. `version` is required and must match the latest version returned by GET or a prior write; stale versions return 409 with code `version_conflict` and current CustomerDetail in `error.details[].current`. Requires permission: customers.manage
      */
     patch: operations['update_customer'];
     trace?: never;
@@ -4088,6 +4088,11 @@ export interface components {
       /** Format: uuid */
       assigned_membership_id?: string | null;
       status?: components['schemas']['ConversationStatus'] | null;
+      /**
+       * Format: int64
+       * @description Version returned by the latest conversation read or write.
+       */
+      version: number;
     };
     PendingFeedbackDto: {
       /** Format: uuid */
@@ -4820,6 +4825,11 @@ export interface components {
         [key: string]: string;
       } | null;
       phone?: string | null;
+      /**
+       * Format: int64
+       * @description Version returned by the latest customer read or write.
+       */
+      version: number;
     };
     UpdateItemPayload: {
       body?: string | null;
@@ -10819,6 +10829,16 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDetails'];
         };
       };
+      /** @description Conversation changed since the supplied version; `error.details[].current` contains the current ConversationDetail. */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorEnvelope'];
+          'application/problem+json': components['schemas']['ProblemDetails'];
+        };
+      };
       /** @description Validation failed (no fields supplied, or the target membership is not active in this tenant). */
       422: {
         headers: {
@@ -11524,7 +11544,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDetails'];
         };
       };
-      /** @description Channel identifier in the new set is already held by another customer in this tenant. */
+      /** @description Channel identifier conflict, or stale version (`version_conflict`) with current CustomerDetail in `error.details[].current`. */
       409: {
         headers: {
           [name: string]: unknown;

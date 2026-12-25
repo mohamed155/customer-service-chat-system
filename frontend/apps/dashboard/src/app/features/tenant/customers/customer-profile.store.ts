@@ -114,6 +114,9 @@ export const CustomerProfileStore = signalStore(
       reset(): void {
         patchState(store, initialState);
       },
+      replaceCustomer(customer: CustomerDetail): void {
+        patchState(store, { customer });
+      },
     };
   }),
   withTenantScope({ initialState }),

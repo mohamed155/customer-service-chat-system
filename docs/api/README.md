@@ -34,6 +34,15 @@ legacy answer for two weeks across a full release cycle (ADR-012, gap A2): widge
 embedded on customers' pages are the slowest clients to update, and a shorter quiet period could
 break one that comes back later.
 
+## Versioned tenant updates
+
+`PATCH /tenant/conversations/{id}` and `PATCH /tenant/customers/{id}` require the `version` returned
+by the latest GET or successful write. The server locks the tenant-scoped row and checks the version
+once before applying the whole update. A stale request returns HTTP 409 with code `version_conflict`;
+the current GET-shaped record is in `error.details[].current` (or Problem Details `details[]`). A
+missing version returns 422. A missing or foreign-tenant ID remains 404 and never includes current
+state.
+
 ## What checks it
 
 | Check | Where | Fails when |

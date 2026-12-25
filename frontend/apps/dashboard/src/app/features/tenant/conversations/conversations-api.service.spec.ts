@@ -253,6 +253,7 @@ describe('ConversationsApiService', () => {
     it('sends status and assignment changes mapped to wire', async () => {
       const payload: PatchConversationPayload = {
         status: 'resolved',
+        version: 1,
       };
       const detailWire: ConversationDetailWire = {
         id: 'c1',
@@ -270,13 +271,17 @@ describe('ConversationsApiService', () => {
 
       const result = await firstValueFrom(service.patch('c1', payload));
 
-      expect(api.patch).toHaveBeenCalledWith('/tenant/conversations/c1', { status: 'resolved' });
+      expect(api.patch).toHaveBeenCalledWith('/tenant/conversations/c1', {
+        status: 'resolved',
+        version: 1,
+      });
       expect(result.data).toEqual(conversationDetailFromWire(detailWire));
     });
 
     it('sends null assigned_membership_id for unassignment', async () => {
       const payload: PatchConversationPayload = {
         assignedMembershipId: null,
+        version: 1,
       };
       const detailWire: ConversationDetailWire = {
         id: 'c1',
@@ -296,6 +301,7 @@ describe('ConversationsApiService', () => {
 
       expect(api.patch).toHaveBeenCalledWith('/tenant/conversations/c1', {
         assigned_membership_id: null,
+        version: 1,
       });
     });
   });

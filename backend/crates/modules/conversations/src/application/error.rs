@@ -48,6 +48,8 @@ pub enum ConversationError {
         tenant_id: Uuid,
         membership_id: Uuid,
     },
+    /// The caller's expected version is older than the locked conversation.
+    VersionConflict { expected: i64, current: i64 },
     /// The store failed.
     Store(StoreError),
 }
@@ -67,6 +69,12 @@ impl fmt::Display for ConversationError {
                 f,
                 "Membership {membership_id} is not active in tenant {tenant_id}"
             ),
+            Self::VersionConflict { expected, current } => {
+                write!(
+                    f,
+                    "Conversation version conflict: expected {expected}, current {current}"
+                )
+            }
             Self::Store(error) => error.fmt(f),
         }
     }

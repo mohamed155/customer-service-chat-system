@@ -359,9 +359,17 @@ async function installEscalationApi(page: Page) {
       const conv = conversations.find((c) => c.id === convDetail[1]);
       if (!conv) return json(route, { error: { message: 'not found' } }, 404);
       const patch = route.request().postDataJSON() as {
+        version: number;
         status?: string;
         assigned_membership_id?: string | null;
       };
+      if (patch.version !== conv.version) {
+        return json(
+          route,
+          { error: { code: 'version_conflict', message: 'Conversation changed elsewhere' } },
+          409,
+        );
+      }
       if (patch.status) conv.status = patch.status;
       if (patch.assigned_membership_id !== undefined) {
         if (conv.escalation) {
@@ -374,6 +382,7 @@ async function installEscalationApi(page: Page) {
           conv.escalation.status = 'assigned';
         }
       }
+      conv.version += 1;
       return json(route, { data: { ...conv } });
     }
 

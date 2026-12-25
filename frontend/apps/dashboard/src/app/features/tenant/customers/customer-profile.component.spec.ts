@@ -51,6 +51,7 @@ describe('CustomerProfileComponent', () => {
   const loadProfile = vi.fn();
   const retry = vi.fn();
   const reset = vi.fn();
+  const replaceCustomer = vi.fn((value: CustomerDetail) => customer.set(value));
 
   const store = {
     customer,
@@ -63,6 +64,7 @@ describe('CustomerProfileComponent', () => {
     loadProfile,
     retry,
     reset,
+    replaceCustomer,
   };
 
   const mockPermissions = { has: vi.fn().mockReturnValue(true) };
@@ -72,6 +74,8 @@ describe('CustomerProfileComponent', () => {
     loadProfile.mockReset();
     retry.mockReset();
     reset.mockReset();
+    replaceCustomer.mockReset();
+    replaceCustomer.mockImplementation((value) => customer.set(value));
     customer.set(null);
     conversations.set([]);
     hasMoreConversations.set(false);
@@ -414,6 +418,66 @@ describe('CustomerProfileComponent', () => {
       expect(fixture.nativeElement.textContent).not.toContain('Name is too short');
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       expect((fixture.componentInstance as any).dialogSubmitting()).toBe(false);
+    });
+
+    it('keeps typed values on a stale-version conflict while showing current profile', async () => {
+      await setup();
+      const original = buildCustomer();
+      customer.set(original);
+      customerId.set('customer-1');
+      mockApi.updateCustomer.mockReturnValue(
+        throwError(() => ({
+          code: 'version_conflict',
+          message: 'Changed elsewhere',
+          status: 409,
+          details: [
+            {
+              code: 'version_conflict',
+              message: 'Changed elsewhere',
+              current: {
+                id: 'customer-1',
+                version: 2,
+                display_name: 'Updated elsewhere',
+                email: original.email,
+                phone: original.phone,
+                channels: original.channels,
+                identifiers: original.identifiers,
+                metadata: original.metadata,
+                created_at: original.createdAt,
+                updated_at: '2026-07-13T12:00:00Z',
+              },
+            },
+          ],
+        })),
+      );
+      await TestBed.compileComponents();
+      const fixture = TestBed.createComponent(CustomerProfileComponent);
+      fixture.detectChanges();
+      fixture.nativeElement.querySelector('button').click();
+      fixture.detectChanges();
+      const name = fixture.nativeElement.querySelector(
+        'input[formControlName="displayName"]',
+      ) as HTMLInputElement;
+      name.value = 'My local edit';
+      name.dispatchEvent(new Event('input'));
+      fixture.detectChanges();
+      const save = Array.from(
+        fixture.nativeElement.querySelectorAll('button') as NodeListOf<HTMLButtonElement>,
+      ).find((button) => button.textContent?.includes('Save changes'))!;
+      save.click();
+      fixture.detectChanges();
+
+      expect(mockApi.updateCustomer).toHaveBeenCalledWith(
+        'customer-1',
+        expect.objectContaining({ version: 1 }),
+      );
+      expect(replaceCustomer).toHaveBeenCalledWith(
+        expect.objectContaining({ version: 2, displayName: 'Updated elsewhere' }),
+      );
+      expect(name.value).toBe('My local edit');
+      expect(fixture.nativeElement.querySelector('[aria-live="polite"]')?.textContent).toContain(
+        'Your edits are still in the form',
+      );
     });
   });
 });

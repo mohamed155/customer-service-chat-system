@@ -249,6 +249,10 @@ export interface UpdateCustomerPayload {
   readonly metadata?: Record<string, string>;
 }
 
+export interface UpdateCustomerRequest extends UpdateCustomerPayload {
+  readonly version: number;
+}
+
 // Wire DTOs matching the backend's snake_case serialization
 export interface CustomerWire {
   readonly id: string;
@@ -298,6 +302,7 @@ export interface CreateCustomerPayloadWire {
 }
 
 export interface UpdateCustomerPayloadWire {
+  readonly version: number;
   readonly display_name?: string;
   readonly email?: string | null;
   readonly phone?: string | null;
@@ -529,6 +534,7 @@ export interface AddMessagePayload {
 }
 
 export interface PatchConversationPayload {
+  readonly version: number;
   readonly status?: ConversationStatus;
   readonly assignedMembershipId?: string | null;
 }
@@ -637,6 +643,7 @@ export interface AddMessagePayloadWire {
 }
 
 export interface PatchConversationPayloadWire {
+  readonly version: number;
   readonly status?: string;
   readonly assigned_membership_id?: string | null;
 }
@@ -741,8 +748,9 @@ export function createPayloadToWire(payload: CreateCustomerPayload): CreateCusto
   };
 }
 
-export function updatePayloadToWire(payload: UpdateCustomerPayload): UpdateCustomerPayloadWire {
+export function updatePayloadToWire(payload: UpdateCustomerRequest): UpdateCustomerPayloadWire {
   return {
+    version: payload.version,
     ...('displayName' in payload ? { display_name: payload.displayName } : {}),
     ...('email' in payload ? { email: payload.email } : {}),
     ...('phone' in payload ? { phone: payload.phone } : {}),
@@ -858,6 +866,7 @@ export function patchPayloadToWire(
   payload: PatchConversationPayload,
 ): PatchConversationPayloadWire {
   return {
+    version: payload.version,
     ...('status' in payload ? { status: payload.status } : {}),
     ...('assignedMembershipId' in payload
       ? { assigned_membership_id: payload.assignedMembershipId }

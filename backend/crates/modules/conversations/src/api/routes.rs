@@ -742,7 +742,10 @@ pub async fn add_message(
                   one of the `ConversationStatus` variants. `assigned_membership_id` is \
                   tri-state on the wire: omit the field to leave the assignment unchanged, \
                   send `null` to unassign, or supply a membership UUID to assign. Returns 200 \
-                  with the refreshed `ConversationDetail`. Requires permission: conversations.manage",
+                  with the refreshed `ConversationDetail`. `version` is required and must match \
+                  the latest version returned by GET or a prior write; stale versions return 409 \
+                  with code `version_conflict` and the current detail in `error.details[].current`. \
+                  Requires permission: conversations.manage",
     params(("id" = Uuid, Path, description = "Conversation identifier")),
     request_body = model::PatchConversationPayload,
     responses(
@@ -751,6 +754,7 @@ pub async fn add_message(
         (status = 401, description = "Authentication required.", body = ErrorEnvelope),
         (status = 403, description = "Insufficient permissions.", body = ErrorEnvelope),
         (status = 404, description = "Conversation not found.", body = ErrorEnvelope),
+        (status = 409, description = "Conversation changed since the supplied version; `error.details[].current` contains the current ConversationDetail.", body = ErrorEnvelope),
         (status = 422, description = "Validation failed (no fields supplied, or the target membership is not active in this tenant).", body = ErrorEnvelope),
         (status = 500, description = "Internal server error.", body = ErrorEnvelope),
     ),
@@ -794,6 +798,18 @@ pub async fn patch_conversation(
                 .into_response();
         }
     };
+    if let Err(error) = sqlx::query(
+        "SELECT pg_advisory_xact_lock(hashtext('escalations.routing'), hashtext($1::text))",
+    )
+    .bind(ctx.tenant_id.to_string())
+    .execute(&mut **tx)
+    .await
+    {
+        tracing::error!(%error, "failed to take tenant routing lock for conversation patch");
+        return ApiError::internal_error("Failed to update conversation")
+            .with_request_id(&ctx.request_id)
+            .into_response();
+    }
     let mut unit = PgUnit::new(&mut tx);
 
     match unit.find_live(ctx.tenant_id, id).await {
@@ -807,6 +823,17 @@ pub async fn patch_conversation(
         }
     }
 
+    let Some(expected_version) = payload.version else {
+        return ApiError::unprocessable_entity("Conversation version is required")
+            .with_details(vec![json!({
+                "field": "version",
+                "code": "required",
+                "message": "Specify the conversation version"
+            })])
+            .with_request_id(&ctx.request_id)
+            .into_response();
+    };
+
     let detail = match service::patch(
         &mut unit,
         ctx.tenant_id,
@@ -814,11 +841,36 @@ pub async fn patch_conversation(
         payload.status,
         payload.assigned_membership_id,
         principal.user_id,
+        expected_version,
     )
     .await
     {
         Ok(detail) => detail,
         Err(error) => {
+            if let ConversationError::VersionConflict { expected, current } = &error {
+                let current_detail = match service::detail(&mut unit, ctx.tenant_id, id).await {
+                    Ok(Some(detail)) => detail,
+                    Ok(None) => return not_found(&ctx, "Conversation not found"),
+                    Err(load_error) => {
+                        tracing::error!(%load_error, conversation_id = %id, "failed to load current conversation after version conflict");
+                        return ApiError::internal_error("Failed to update conversation")
+                            .with_request_id(&ctx.request_id)
+                            .into_response();
+                    }
+                };
+                return ApiError::new_with_code(
+                    StatusCode::CONFLICT,
+                    "version_conflict",
+                    "Conversation changed since it was loaded",
+                )
+                .with_details(vec![json!({
+                    "code": "version_conflict",
+                    "message": format!("Expected version {expected}; current version is {current}"),
+                    "current": current_detail,
+                })])
+                .with_request_id(&ctx.request_id)
+                .into_response();
+            }
             tracing::error!(%error, conversation_id = %id, "patch conversation failed");
             if matches!(error, ConversationError::MembershipNotActive { .. }) {
                 return ApiError::unprocessable_entity("Invalid assignment target")

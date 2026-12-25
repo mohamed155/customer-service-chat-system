@@ -253,6 +253,42 @@ describe('ConversationDetailStore', () => {
     expect(store.conversation()?.lastActivityAt).toBe(mockConversation.lastActivityAt);
   });
 
+  it('replaces stale conversation state after a 409 and sends the store version', async () => {
+    api.get.mockReturnValue(of({ data: mockConversation }));
+    api.getTimeline.mockReturnValue(of({ data: { items: [], nextCursor: null, hasMore: false } }));
+    api.getToolActivity.mockReturnValue(of({ data: { items: [] } }));
+    const current = {
+      id: 'c1',
+      version: 2,
+      customer: { id: 'cu1', display_name: 'Maya Chen' },
+      channel: 'web_chat',
+      status: 'resolved',
+      assignee: { membership_id: 'm1', display_name: 'Alice', active: true },
+      last_message: null,
+      last_activity_at: '2026-07-13T10:00:00Z',
+      created_at: '2026-07-13T09:00:00Z',
+      participants: [],
+    };
+    api.patch.mockReturnValue(
+      throwError(() => ({
+        code: 'version_conflict',
+        message: 'Changed elsewhere',
+        status: 409,
+        details: [{ code: 'version_conflict', message: 'Changed elsewhere', current }],
+      })),
+    );
+
+    const store = TestBed.inject(ConversationDetailStore);
+    store.load('c1');
+    await vi.waitFor(() => expect(store.conversation()).toBeTruthy());
+    store.patchStatus('c1', 'pending');
+
+    expect(api.patch).toHaveBeenCalledWith('c1', { status: 'pending', version: 1 });
+    expect(store.conversation()?.version).toBe(2);
+    expect(store.conversation()?.status).toBe('resolved');
+    expect(store.conflictReason()).toBe('status');
+  });
+
   it('sets error when addMessage fails', async () => {
     api.get.mockReturnValue(of({ data: mockConversation }));
     api.getTimeline.mockReturnValue(of({ data: { items: [], nextCursor: null, hasMore: false } }));

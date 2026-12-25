@@ -15,7 +15,7 @@ import {
   CustomerDetailWire,
   customerFromWire,
   CustomerWire,
-  UpdateCustomerPayload,
+  UpdateCustomerRequest,
   updatePayloadToWire,
 } from './tenant-api.models';
 
@@ -82,7 +82,7 @@ export class CustomersApiService {
 
   updateCustomer(
     id: string,
-    payload: UpdateCustomerPayload,
+    payload: UpdateCustomerRequest,
   ): Observable<ApiResponse<CustomerDetail>> {
     const wirePayload = updatePayloadToWire(payload);
     return this.api.patch<CustomerDetailWireResponse>(`/tenant/customers/${id}`, wirePayload).pipe(

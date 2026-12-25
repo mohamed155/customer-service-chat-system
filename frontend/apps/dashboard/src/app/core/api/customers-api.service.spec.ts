@@ -6,7 +6,7 @@ import {
   ConversationSummaryWire,
   CreateCustomerPayload,
   CustomerDetailWire,
-  UpdateCustomerPayload,
+  UpdateCustomerRequest,
   conversationSummaryFromWire,
   customerDetailFromWire,
   customerFromWire,
@@ -203,7 +203,8 @@ describe('CustomersApiService', () => {
   });
 
   describe('updateCustomer', () => {
-    const payload: UpdateCustomerPayload = {
+    const payload: UpdateCustomerRequest = {
+      version: 1,
       displayName: 'Sara Updated',
       email: null,
       identifiers: [],
@@ -232,6 +233,7 @@ describe('CustomersApiService', () => {
       const result = await firstValueFrom(service.updateCustomer('customer-1', payload));
 
       expect(api.patch).toHaveBeenCalledWith('/tenant/customers/customer-1', {
+        version: 1,
         display_name: 'Sara Updated',
         email: null,
         identifiers: [],
@@ -244,7 +246,8 @@ describe('CustomersApiService', () => {
     });
 
     it('sends explicit null clears in the snake_case wire body', async () => {
-      const clearPayload: UpdateCustomerPayload = {
+      const clearPayload: UpdateCustomerRequest = {
+        version: 1,
         displayName: 'Sara',
         email: null,
         phone: null,
@@ -260,6 +263,7 @@ describe('CustomersApiService', () => {
       await firstValueFrom(service.updateCustomer('customer-1', clearPayload));
 
       expect(api.patch).toHaveBeenCalledWith('/tenant/customers/customer-1', {
+        version: 1,
         display_name: 'Sara',
         email: null,
         phone: null,

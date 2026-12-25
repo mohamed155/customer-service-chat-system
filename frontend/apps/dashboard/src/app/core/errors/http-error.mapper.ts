@@ -18,6 +18,7 @@ interface ProblemDocument {
   status?: unknown;
   request_id?: unknown;
   errors?: unknown;
+  details?: unknown;
 }
 
 /** What both formats say, in the shape the rest of the mapper uses. */
@@ -88,12 +89,15 @@ const parseBody = (body: unknown): ParsedBody | undefined => {
     typeof problem.detail === 'string' &&
     typeof problem.status === 'number'
   ) {
-    const details = problemDetails(problem.errors);
+    const details = [
+      ...(validDetails(problem.details) ?? []),
+      ...(problemDetails(problem.errors) ?? []),
+    ];
     const requestId = nonEmpty(problem.request_id);
     return {
       code: problem.code,
       message: problem.detail,
-      ...(details ? { details } : {}),
+      ...(details.length ? { details } : {}),
       ...(requestId ? { requestId } : {}),
     };
   }
