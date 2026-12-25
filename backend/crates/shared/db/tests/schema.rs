@@ -167,6 +167,10 @@ async fn run_migrations_succeeds() {
         (123, "validate conversation retention"),
         (124, "conversation retention backfill"),
         (125, "conversation retention indexes"),
+        (126, "attachment retention intents"),
+        (127, "validate attachment retention"),
+        (128, "retention abandoned outcomes"),
+        (129, "retention running outcome index"),
     ];
     assert_eq!(
         rows.len(),
@@ -2923,7 +2927,7 @@ async fn migration_0120_0121_legal_hold_constraints_are_validated_without_hold_i
 }
 
 #[tokio::test]
-async fn migration_0122_0123_retention_constraints_and_rls_are_installed() {
+async fn retention_constraints_and_rls_are_installed() {
     let Some(_pool) = get_pool().await else {
         return;
     };
@@ -2932,18 +2936,20 @@ async fn migration_0122_0123_retention_constraints_and_rls_are_installed() {
     let constraints: Vec<(String, bool)> = sqlx::query_as(
         "SELECT conname, convalidated FROM pg_constraint
          WHERE conrelid IN ('tenant_retention_policies'::regclass,
-                            'retention_batch_outcomes'::regclass, 'conversations'::regclass)
+                            'retention_batch_outcomes'::regclass, 'conversations'::regclass,
+                            'message_attachments'::regclass)
            AND conname IN (
              'tenant_retention_policies_category_check', 'tenant_retention_policies_period_check',
              'tenant_retention_policies_pending_check', 'tenant_retention_policies_lease_check',
              'retention_batch_outcomes_category_check', 'retention_batch_outcomes_status_check',
-             'retention_batch_outcomes_counts_check', 'conversations_retention_markers_check')
+             'retention_batch_outcomes_counts_check', 'conversations_retention_markers_check',
+             'message_attachments_retention_intent_check')
          ORDER BY conname",
     )
     .fetch_all(&owner)
     .await
     .expect("query retention constraints");
-    assert_eq!(constraints.len(), 8);
+    assert_eq!(constraints.len(), 9);
     assert!(constraints.iter().all(|(_, validated)| *validated));
     let rls: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM pg_class WHERE relname IN ('tenant_retention_policies', 'retention_batch_outcomes')

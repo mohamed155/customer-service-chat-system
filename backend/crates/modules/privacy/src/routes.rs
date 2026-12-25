@@ -45,6 +45,7 @@ pub struct LegalHoldResponse {
         (status = 401, description = "Fresh multi-factor authentication required", body = ErrorEnvelope),
         (status = 403, description = "Insufficient permissions", body = ErrorEnvelope),
         (status = 404, description = "Customer not found", body = ErrorEnvelope),
+        (status = 409, description = "Attachment deletion is in progress", body = ErrorEnvelope),
         (status = 422, description = "Invalid hold reason", body = ErrorEnvelope)),
     security(("session_cookie" = []))
 )]
@@ -74,7 +75,7 @@ pub async fn set_customer_legal_hold(
             .filter(|reason| !reason.is_empty()),
     )
     .await
-    .map_err(internal)?
+    .map_err(|error| hold_write_error(error, &ctx.request_id))?
     .ok_or_else(not_found)?;
     let changed_at = sqlx::query_scalar("SELECT now()")
         .fetch_one(work.conn())
@@ -96,6 +97,7 @@ pub async fn set_customer_legal_hold(
         (status = 401, description = "Fresh multi-factor authentication required", body = ErrorEnvelope),
         (status = 403, description = "Insufficient permissions", body = ErrorEnvelope),
         (status = 404, description = "Conversation not found", body = ErrorEnvelope),
+        (status = 409, description = "Attachment deletion is in progress", body = ErrorEnvelope),
         (status = 422, description = "Invalid hold reason", body = ErrorEnvelope)),
     security(("session_cookie" = []))
 )]
@@ -125,7 +127,7 @@ pub async fn set_conversation_legal_hold(
             .filter(|reason| !reason.is_empty()),
     )
     .await
-    .map_err(internal)?
+    .map_err(|error| hold_write_error(error, &ctx.request_id))?
     .ok_or_else(not_found)?;
     let changed_at = sqlx::query_scalar("SELECT now()")
         .fetch_one(work.conn())
@@ -148,6 +150,22 @@ fn validate_hold_reason(reason: Option<&str>, request_id: &str) -> Result<(), Ap
         .with_request_id(request_id));
     }
     Ok(())
+}
+
+fn hold_write_error(error: sqlx::Error, request_id: &str) -> ApiError {
+    if error
+        .to_string()
+        .contains("attachment_deletion_in_progress")
+    {
+        ApiError::new_with_code(
+            axum::http::StatusCode::CONFLICT,
+            "attachment_deletion_in_progress",
+            "Attachment deletion is in progress; retry the hold change after it completes",
+        )
+        .with_request_id(request_id)
+    } else {
+        internal(error).with_request_id(request_id)
+    }
 }
 
 #[utoipa::path(

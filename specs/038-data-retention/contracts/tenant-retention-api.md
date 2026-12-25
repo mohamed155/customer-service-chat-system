@@ -8,7 +8,7 @@ All routes are under `/api/v1`, use validated tenant context, and return RFC 945
 
 Permission: `settings.manage`.
 
-Returns only currently available categories. Each category is `{enabled, periodDays, effectiveAt, pendingChange}`. OFF is `{enabled:false, periodDays:null}`. New tenants default OFF.
+Returns only currently available categories (`conversations_messages` and `attachments` in this slice). Each category is `{enabled, periodDays, effectiveAt, pendingChange}`. OFF is `{enabled:false, periodDays:null}`. New tenants default OFF.
 
 ### `PUT /api/v1/tenant/retention`
 
@@ -35,6 +35,8 @@ Permission: `customers.manage` plus `settings.manage`.
 Request: `{ "held": true|false, "reason": "optional bounded text" }`. Response returns subject type/ID, held state, and the request transaction time as `changedAt`. Customer hold protects customer data, conversations, attachments, and attributable AI logs. Conversation hold protects that conversation and blocks anonymizing its customer.
 
 If an attachment has a durable storage deletion intent in progress, the hold write returns 409 `attachment_deletion_in_progress`, leaves hold state unchanged, and may be retried after that intent settles. This avoids a hold becoming effective after object bytes have irreversibly been removed.
+
+Reopening a conversation before an attachment intent is leased cancels that intent. A reopen while a leased object deletion is in progress is rejected by the database fence so bytes cannot be removed from a conversation that has just become active.
 
 ## MOH-101 erasure
 

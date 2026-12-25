@@ -74,7 +74,7 @@ pub async fn replace_policy(
         .map_err(|error| {
             match error {
                 ReplaceError::UnavailableCategory => ApiError::unprocessable_entity(
-                    "Only the conversations_messages category is currently available",
+                    "Only the currently available retention categories may be configured",
                 ),
                 ReplaceError::InvalidPeriod => ApiError::unprocessable_entity(
                     "Enabled retention periods must be between 30 and 3650 days",

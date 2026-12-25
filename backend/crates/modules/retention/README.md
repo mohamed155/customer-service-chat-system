@@ -5,7 +5,7 @@ conversation and message owner performs content scrubbing through its public ret
 
 ## Available category
 
-Only `conversations_messages` is available in this slice. Enabling or shortening a policy is
+`conversations_messages` and `attachments` are available. Enabling or shortening a policy is
 pending for at least 24 hours and can be cancelled. Disabling or lengthening applies immediately.
 All policy writes, activation and cancellation are written through the normal audit path.
 
@@ -14,9 +14,17 @@ redacts message bodies and removes citations after checking customer and convers
 customer-before-conversation locks. `open` and `pending` conversations are excluded. The age
 anchor is `GREATEST(closed_at, last_activity_at)`; reopening clears the processed marker.
 
-Attachment rows, filenames, storage keys and object bytes are preserved by this category. The
-`attachments` category is not available until its durable intent and object deletion protocol ships.
-This keeps attachment data coherent instead of removing a locator without deleting its object.
+The `attachments` category uses the parent conversation age anchor and only processes stored media
+on old, resolved or closed conversations without a customer or conversation hold. It commits a
+durable intent before calling object storage, holds no database row locks during that call, treats
+NotFound as success, and removes the locator in a fresh tenant transaction. Storage failures keep
+the locator and retry with capped exponential backoff. Existing intents finish even if the category
+is disabled after the object operation begins. Attachment keys must exactly match
+`whatsapp-media/{tenant_id}/{attachment_id}`; outcomes and logs contain no key or filename.
+
+Customer erasure continues to remove attachments with pending retention intents. Both operations
+are idempotent: whichever deletes the object first leaves the other with a successful NotFound or
+missing-row result.
 
 ## Owned tables
 

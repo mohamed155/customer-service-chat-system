@@ -545,7 +545,7 @@ fn spawn_workers(
     let retention_notifications = Arc::new(server::retention_ports::NotificationPort)
         as Arc<dyn retention::application::NotificationScrubber>;
     workers.spawn(async move {
-        retention::run(retention_pool, retention_notifications).await;
+        retention::run(retention_pool, retention_notifications, storage.clone()).await;
         "retention worker"
     });
 
