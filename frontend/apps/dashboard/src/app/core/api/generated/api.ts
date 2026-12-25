@@ -1517,6 +1517,22 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/tenant/conversations/{id}/legal-hold': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put: operations['set_conversation_legal_hold'];
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/tenant/conversations/{id}/messages': {
     parameters: {
       query?: never;
@@ -1604,7 +1620,7 @@ export interface paths {
     head?: never;
     /**
      * Update a tenant customer
-     * @description Partial update of a customer. Contact fields (`email`, `phone`) are tri-state: omit the field to leave it unchanged, send `null` to clear it, or send a string to set it. `identifiers` and `metadata` are replace-the-set: omit to leave them alone, send an array/map to replace the entire set. On success the response body is the same `CustomerDetail` shape as `GET /tenant/customers/{id}`. Omitting `version` is deprecated; it will be required no earlier than 2027-03-25. When supplied, `version` must match the latest version returned by GET or a prior write; stale versions return 409 with code `version_conflict` and current CustomerDetail in `error.details[].current`. Requires permission: customers.manage
+     * @description Partial update of a customer. Contact fields (`email`, `phone`) are tri-state: omit the field to leave it unchanged, send `null` to clear it, or send a string to set it. `identifiers` and `metadata` are replace-the-set: omit to leave them alone, send an array/map to replace the entire set. On success the response body is the same `CustomerDetail` shape as `GET /tenant/customers/{id}`. Omitting `version` is deprecated; it will be required no earlier than 2027-03-25. When supplied, `version` must match the latest version returned by GET or a prior write; stale versions return 409 with code `version_conflict` and current CustomerDetail in `error.details[].current`. A customer under legal hold rejects any change to display name, contact fields, metadata, or the existing identifier set with 409 code `legal_hold_active`; a normalized no-op succeeds. Channels can still attach a new identifier from inbound messages. Requires permission: customers.manage
      */
     patch: operations['update_customer'];
     trace?: never;
@@ -1670,6 +1686,22 @@ export interface paths {
     };
     get: operations['download'];
     put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/tenant/customers/{id}/legal-hold': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put: operations['set_customer_legal_hold'];
     post?: never;
     delete?: never;
     options?: never;
@@ -3804,6 +3836,18 @@ export interface components {
     LastMessagePreview: {
       kind: components['schemas']['MessageKind'];
       preview: string;
+    };
+    LegalHoldRequest: {
+      held: boolean;
+      reason?: string | null;
+    };
+    LegalHoldResponse: {
+      /** Format: date-time */
+      changedAt: string;
+      held: boolean;
+      /** Format: uuid */
+      subjectId: string;
+      subjectType: string;
     };
     LimitsDto: {
       /** Format: int32 */
@@ -11055,6 +11099,73 @@ export interface operations {
       };
     };
   };
+  set_conversation_legal_hold: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Conversation identifier */
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['LegalHoldRequest'];
+      };
+    };
+    responses: {
+      /** @description Conversation legal hold state */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['LegalHoldResponse'];
+        };
+      };
+      /** @description Fresh multi-factor authentication required */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorEnvelope'];
+          'application/problem+json': components['schemas']['ProblemDetails'];
+        };
+      };
+      /** @description Insufficient permissions */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorEnvelope'];
+          'application/problem+json': components['schemas']['ProblemDetails'];
+        };
+      };
+      /** @description Conversation not found */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorEnvelope'];
+          'application/problem+json': components['schemas']['ProblemDetails'];
+        };
+      };
+      /** @description Invalid hold reason */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorEnvelope'];
+          'application/problem+json': components['schemas']['ProblemDetails'];
+        };
+      };
+    };
+  };
   get_timeline: {
     parameters: {
       query?: {
@@ -11544,7 +11655,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDetails'];
         };
       };
-      /** @description Channel identifier conflict, or stale version (`version_conflict`) with current CustomerDetail in `error.details[].current`. */
+      /** @description Channel identifier conflict, stale version (`version_conflict`) with current CustomerDetail in `error.details[].current`, or a data change blocked by an active legal hold (`legal_hold_active`). */
       409: {
         headers: {
           [name: string]: unknown;
@@ -11694,6 +11805,16 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDetails'];
         };
       };
+      /** @description Customer or linked conversation is on legal hold */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorEnvelope'];
+          'application/problem+json': components['schemas']['ProblemDetails'];
+        };
+      };
       /** @description Confirmation required */
       422: {
         headers: {
@@ -11808,6 +11929,73 @@ export interface operations {
       };
       /** @description Bundle unavailable */
       404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorEnvelope'];
+          'application/problem+json': components['schemas']['ProblemDetails'];
+        };
+      };
+    };
+  };
+  set_customer_legal_hold: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Customer identifier */
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['LegalHoldRequest'];
+      };
+    };
+    responses: {
+      /** @description Customer legal hold state */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['LegalHoldResponse'];
+        };
+      };
+      /** @description Fresh multi-factor authentication required */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorEnvelope'];
+          'application/problem+json': components['schemas']['ProblemDetails'];
+        };
+      };
+      /** @description Insufficient permissions */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorEnvelope'];
+          'application/problem+json': components['schemas']['ProblemDetails'];
+        };
+      };
+      /** @description Customer not found */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorEnvelope'];
+          'application/problem+json': components['schemas']['ProblemDetails'];
+        };
+      };
+      /** @description Invalid hold reason */
+      422: {
         headers: {
           [name: string]: unknown;
         };

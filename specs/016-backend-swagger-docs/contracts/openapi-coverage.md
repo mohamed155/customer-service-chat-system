@@ -70,6 +70,7 @@ This is the authoritative inventory of every endpoint the OpenAPI document MUST 
 | GET | `/tenant/customers/{id}` | path `id: uuid` | 200 `CustomerDetailResponse` | 403, 404 | cookie | `customers.view` |
 | PATCH | `/tenant/customers/{id}` | `UpdateCustomerPayload` | 200 `CustomerDetailResponse` | 400, 403, 404, 409, 422 | cookie | `customers.manage` |
 | GET | `/tenant/customers/{id}/conversations` | path `id: uuid` | 200 conversation history | 403, 404 | cookie | `customers.view` |
+| PUT | `/tenant/customers/{id}/legal-hold` | `{held, reason?}` | 200 `LegalHoldResponse` | 401, 403, 404, 422 | cookie | `customers.manage` + `settings.manage` |
 
 ## Tenant — conversations & messages (tag: conversations)
 
@@ -79,6 +80,7 @@ This is the authoritative inventory of every endpoint the OpenAPI document MUST 
 | POST | `/tenant/conversations` | `CreateConversationPayload` | 201 `ConversationDetail` | 400, 403, 422 | cookie | `conversations.manage` |
 | GET | `/tenant/conversations/{id}` | path `id: uuid` | 200 `ConversationDetail` (+ optional escalation) | 403, 404 | cookie | `conversations.view` |
 | PATCH | `/tenant/conversations/{id}` | `PatchConversationPayload` | 200 `ConversationDetail` | 400, 403, 404, 422 | cookie | `conversations.manage` |
+| PUT | `/tenant/conversations/{id}/legal-hold` | `{held, reason?}` | 200 `LegalHoldResponse` | 401, 403, 404, 422 | cookie | `conversations.manage` + `settings.manage` |
 | GET | `/tenant/conversations/{id}/messages` | query `TimelineQueryParams` | 200 list of `Message` | 400, 403, 404 | cookie | `conversations.view` |
 | POST | `/tenant/conversations/{id}/messages` | `AddMessagePayload` | 201 `AddMessageResponse` | 400, 403, 404, 422 | cookie | `conversations.manage` |
 

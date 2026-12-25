@@ -87,8 +87,11 @@ pub async fn update_contact_field_in_tx(
         }
     }
 
-    let _locked: Option<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM customers WHERE tenant_id = $1 AND id = $2 \
+    let locked: Option<(
+        Uuid,
+        Option<sqlx::types::chrono::DateTime<sqlx::types::chrono::Utc>>,
+    )> = sqlx::query_as(
+        "SELECT id, legal_hold_at FROM customers WHERE tenant_id = $1 AND id = $2 \
          AND deleted_at IS NULL AND erasure_pending_at IS NULL AND erased_at IS NULL \
          FOR UPDATE",
     )
@@ -96,6 +99,10 @@ pub async fn update_contact_field_in_tx(
     .bind(customer_id)
     .fetch_optional(&mut **tx)
     .await?;
+
+    if locked.is_some_and(|(_, legal_hold_at)| legal_hold_at.is_some()) {
+        return Ok(false);
+    }
 
     let sql = format!(
         "UPDATE customers SET {field} = $1, updated_at = now() \

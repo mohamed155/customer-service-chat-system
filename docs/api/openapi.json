@@ -3702,6 +3702,49 @@
         ],
         "type": "object"
       },
+      "LegalHoldRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "held": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "held"
+        ],
+        "type": "object"
+      },
+      "LegalHoldResponse": {
+        "properties": {
+          "changedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "held": {
+            "type": "boolean"
+          },
+          "subjectId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "subjectType": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "subjectType",
+          "subjectId",
+          "held",
+          "changedAt"
+        ],
+        "type": "object"
+      },
       "LimitsDto": {
         "properties": {
           "maxChangeNoteLength": {
@@ -16915,6 +16958,117 @@
         ]
       }
     },
+    "/tenant/conversations/{id}/legal-hold": {
+      "put": {
+        "operationId": "set_conversation_legal_hold",
+        "parameters": [
+          {
+            "description": "Conversation identifier",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LegalHoldRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LegalHoldResponse"
+                }
+              }
+            },
+            "description": "Conversation legal hold state"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                },
+                "x-deprecated": true
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Fresh multi-factor authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                },
+                "x-deprecated": true
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Insufficient permissions"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                },
+                "x-deprecated": true
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Conversation not found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                },
+                "x-deprecated": true
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Invalid hold reason"
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ],
+        "tags": [
+          "conversations"
+        ]
+      }
+    },
     "/tenant/conversations/{id}/messages": {
       "get": {
         "description": "Return a keyset-paginated list of messages for a conversation, ordered newest-first. The `pagination.next_cursor` is opaque and should be passed back verbatim on the next request. Returns 404 when the conversation does not exist (or belongs to another tenant). Requires permission: conversations.view",
@@ -17619,7 +17773,7 @@
         ]
       },
       "patch": {
-        "description": "Partial update of a customer. Contact fields (`email`, `phone`) are tri-state: omit the field to leave it unchanged, send `null` to clear it, or send a string to set it. `identifiers` and `metadata` are replace-the-set: omit to leave them alone, send an array/map to replace the entire set. On success the response body is the same `CustomerDetail` shape as `GET /tenant/customers/{id}`. Omitting `version` is deprecated; it will be required no earlier than 2027-03-25. When supplied, `version` must match the latest version returned by GET or a prior write; stale versions return 409 with code `version_conflict` and current CustomerDetail in `error.details[].current`. Requires permission: customers.manage",
+        "description": "Partial update of a customer. Contact fields (`email`, `phone`) are tri-state: omit the field to leave it unchanged, send `null` to clear it, or send a string to set it. `identifiers` and `metadata` are replace-the-set: omit to leave them alone, send an array/map to replace the entire set. On success the response body is the same `CustomerDetail` shape as `GET /tenant/customers/{id}`. Omitting `version` is deprecated; it will be required no earlier than 2027-03-25. When supplied, `version` must match the latest version returned by GET or a prior write; stale versions return 409 with code `version_conflict` and current CustomerDetail in `error.details[].current`. A customer under legal hold rejects any change to display name, contact fields, metadata, or the existing identifier set with 409 code `legal_hold_active`; a normalized no-op succeeds. Channels can still attach a new identifier from inbound messages. Requires permission: customers.manage",
         "operationId": "update_customer",
         "parameters": [
           {
@@ -17732,7 +17886,7 @@
                 }
               }
             },
-            "description": "Channel identifier conflict, or stale version (`version_conflict`) with current CustomerDetail in `error.details[].current`."
+            "description": "Channel identifier conflict, stale version (`version_conflict`) with current CustomerDetail in `error.details[].current`, or a data change blocked by an active legal hold (`legal_hold_active`)."
           },
           "422": {
             "content": {
@@ -17965,6 +18119,22 @@
             },
             "description": "Customer unavailable"
           },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                },
+                "x-deprecated": true
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Customer or linked conversation is on legal hold"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -18166,6 +18336,117 @@
               }
             },
             "description": "Bundle unavailable"
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ],
+        "tags": [
+          "customers"
+        ]
+      }
+    },
+    "/tenant/customers/{id}/legal-hold": {
+      "put": {
+        "operationId": "set_customer_legal_hold",
+        "parameters": [
+          {
+            "description": "Customer identifier",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LegalHoldRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LegalHoldResponse"
+                }
+              }
+            },
+            "description": "Customer legal hold state"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                },
+                "x-deprecated": true
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Fresh multi-factor authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                },
+                "x-deprecated": true
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Insufficient permissions"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                },
+                "x-deprecated": true
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Customer not found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                },
+                "x-deprecated": true
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Invalid hold reason"
           }
         },
         "security": [

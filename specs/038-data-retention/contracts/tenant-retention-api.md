@@ -32,13 +32,15 @@ Permission: `conversations.manage` plus `settings.manage`.
 
 Permission: `customers.manage` plus `settings.manage`.
 
-Request: `{ "held": true|false, "reason": "optional bounded text" }`. Response returns subject type/ID, held state, and changed time. Customer hold protects customer data, conversations, attachments, and attributable AI logs. Conversation hold protects that conversation and blocks anonymizing its customer.
+Request: `{ "held": true|false, "reason": "optional bounded text" }`. Response returns subject type/ID, held state, and the request transaction time as `changedAt`. Customer hold protects customer data, conversations, attachments, and attributable AI logs. Conversation hold protects that conversation and blocks anonymizing its customer.
 
 If an attachment has a durable storage deletion intent in progress, the hold write returns 409 `attachment_deletion_in_progress`, leaves hold state unchanged, and may be retried after that intent settles. This avoids a hold becoming effective after object bytes have irreversibly been removed.
 
 ## MOH-101 erasure
 
-`POST /api/v1/tenant/customers/{id}/erase` returns 409 with state `legal_hold_active` when the customer or any linked conversation is held. A hold discovered after a request is queued causes the worker to stop before the next mutation and persist a held/deferred state. Removing the hold does not silently resume an old request; an authorized caller must retry/explicitly resume under the privacy request contract.
+`POST /api/v1/tenant/customers/{id}/erase` returns 409 with state `legal_hold_active` when the customer or any linked conversation is held. A hold discovered after a request is queued causes the worker to stop before the next mutation and persist a held/deferred state. Clearing a hold does not automatically resume that request. An authorized caller must submit the erase request again; the existing held request is requeued, its failure and lease state are cleared, and the resubmission is audited.
+
+While a customer hold is active, `PATCH /api/v1/tenant/customers/{id}` returns RFC 9457 409 with code `legal_hold_active` if the normalized request would change the display name, email, phone, metadata, or existing channel-identifier set. A normalized no-op succeeds. Other customer contact-field writers are guarded by the same customer row lock and leave held values unchanged. Adding a new channel identifier remains allowed. When the worker defers a queued erasure because it finds a hold, the same transaction writes a `customer.erase_held` audit record with the privacy request ID in details and the customer ID as the resource.
 
 ## Batch outcomes
 
@@ -53,6 +55,6 @@ Permission: `settings.manage`. Keyset pagination newest-first. Response includes
 | 400 | Malformed JSON, invalid UUID, unsupported cursor or malformed input |
 | 403 | Required permission absent |
 | 404 | Subject or change does not exist in validated tenant |
-| 409 | Active legal hold on erasure; attachment deletion intent blocks hold change; pending change is active/cancelled; conflicting transition |
+| 409 | Active legal hold on erasure or customer data change; attachment deletion intent blocks hold change; pending change is active/cancelled; conflicting transition |
 | 422 | Unavailable/unknown category, missing enabled period, or period outside 30–3650 days |
 | 503 | Policy storage unavailable; response contains no internal detail |

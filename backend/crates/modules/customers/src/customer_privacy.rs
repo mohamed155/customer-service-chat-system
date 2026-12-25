@@ -1,6 +1,80 @@
 use sqlx::PgConnection;
 use uuid::Uuid;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LegalHold {
+    pub held_at: Option<sqlx::types::chrono::DateTime<sqlx::types::chrono::Utc>>,
+}
+
+/// Locks a customer and returns whether the customer itself is on legal hold.
+/// Callers that mutate customer descendants must lock conversations afterwards in ID order.
+pub async fn lock_legal_hold(
+    conn: &mut PgConnection,
+    tenant_id: Uuid,
+    customer_id: Uuid,
+) -> sqlx::Result<Option<LegalHold>> {
+    sqlx::query_as::<_, (Option<sqlx::types::chrono::DateTime<sqlx::types::chrono::Utc>>,)>(
+        "SELECT legal_hold_at FROM customers WHERE tenant_id = $1 AND id = $2 FOR UPDATE",
+    )
+    .bind(tenant_id)
+    .bind(customer_id)
+    .fetch_optional(conn)
+    .await
+    .map(|row| row.map(|(held_at,)| LegalHold { held_at }))
+}
+
+/// Changes hold state under the customer lock and records the change atomically.
+pub async fn set_legal_hold(
+    conn: &mut PgConnection,
+    tenant_id: Uuid,
+    customer_id: Uuid,
+    actor_user_id: Uuid,
+    held: bool,
+    reason: Option<&str>,
+) -> sqlx::Result<Option<LegalHold>> {
+    let Some(current) = lock_legal_hold(conn, tenant_id, customer_id).await? else {
+        return Ok(None);
+    };
+    if current.held_at.is_some() == held {
+        return Ok(Some(current));
+    }
+    let membership_id =
+        tenancy::directory::active_membership_id_of_user(&mut *conn, tenant_id, actor_user_id)
+            .await?;
+    let Some(membership_id) = membership_id else {
+        return Ok(None);
+    };
+    let next =
+        sqlx::query_as::<_, (Option<sqlx::types::chrono::DateTime<sqlx::types::chrono::Utc>>,)>(
+            "UPDATE customers SET legal_hold_at = CASE WHEN $3 THEN now() END,
+             legal_hold_by_membership_id = CASE WHEN $3 THEN $4 END,
+             legal_hold_reason = CASE WHEN $3 THEN $5 END
+         WHERE tenant_id = $1 AND id = $2 RETURNING legal_hold_at",
+        )
+        .bind(tenant_id)
+        .bind(customer_id)
+        .bind(held)
+        .bind(membership_id)
+        .bind(reason)
+        .fetch_one(&mut *conn)
+        .await?;
+    audit_log::record_in_tx(
+        &mut *conn,
+        if held {
+            "customer.legal_hold_set"
+        } else {
+            "customer.legal_hold_cleared"
+        },
+        Some(actor_user_id),
+        Some(tenant_id),
+        "customer",
+        Some(&customer_id.to_string()),
+        &serde_json::json!({ "held": held }),
+    )
+    .await?;
+    Ok(Some(LegalHold { held_at: next.0 }))
+}
+
 pub async fn lock_customer(
     conn: &mut PgConnection,
     tenant_id: Uuid,
@@ -60,7 +134,7 @@ pub async fn export_customer(
         export,
         "customer.json",
         sqlx::query_scalar(
-            "SELECT to_jsonb(c) FROM customers c
+            "SELECT to_jsonb(c) - 'legal_hold_at' - 'legal_hold_by_membership_id' - 'legal_hold_reason' FROM customers c
          WHERE tenant_id = $1 AND id = $2
            AND erasure_pending_at IS NULL AND erased_at IS NULL",
         )

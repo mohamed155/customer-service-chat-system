@@ -21,6 +21,7 @@
     "loadMore": "Load more"
   },
   "profile": {
+    "legalHoldActive": "This customer is under legal hold. Clear the hold before changing preserved customer information.",
     "conflictFields": "This profile changed elsewhere ({fields}). The latest profile is loaded. Your edits are still in the form.",
     "conflictGeneric": "This profile changed elsewhere. The latest profile is loaded. Your edits are still in the form.",
     "back": "Back to customers",

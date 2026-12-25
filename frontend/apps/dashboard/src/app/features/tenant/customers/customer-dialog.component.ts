@@ -444,7 +444,14 @@ export class CustomerDialogComponent {
     if (details.length === 0) {
       // conflictError() already renders a bare conflict; don't show it twice.
       if (err.status >= 400 && err.code !== 'conflict') {
-        return [{ field: '', key: errorMessageKey(err) }];
+        return [
+          {
+            field: '',
+            key: errorMessageKey(err, {
+              legal_hold_active: marker('customers.profile.legalHoldActive'),
+            }),
+          },
+        ];
       }
       return [];
     }

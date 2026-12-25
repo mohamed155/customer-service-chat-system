@@ -3852,6 +3852,155 @@ async fn attaching_channel_identifier_bumps_customer_version_and_stales_patch() 
 
 #[tokio::test]
 #[serial_test::serial(customers_db)]
+async fn held_customer_patch_preserves_data_until_hold_is_cleared() {
+    let Some(pool) = get_pool().await else { return };
+    setup(&pool).await;
+    let tenant_id = seed_tenant(&pool, "Held Customer Patch").await;
+    let user_id = seed_admin(&pool, tenant_id, "held-customer-patch@example.com").await;
+    let customer_id = seed_customer(
+        &pool,
+        tenant_id,
+        "Preserved Customer",
+        Some("preserved@example.com"),
+        Some("+15553334444"),
+    )
+    .await;
+    let owner = db::testing::seed_pool();
+    for (channel, identifier) in [
+        ("email", "a.held@example.com"),
+        ("email", "B_held@example.com"),
+    ] {
+        sqlx::query(
+            "INSERT INTO customer_channel_identifiers (id, tenant_id, customer_id, channel, identifier)
+             VALUES ($1, $2, $3, $4, lower($5))",
+        )
+        .bind(Uuid::now_v7())
+        .bind(tenant_id)
+        .bind(customer_id)
+        .bind(channel)
+        .bind(identifier)
+        .execute(&db::testing::seed_pool())
+        .await
+        .unwrap();
+    }
+    let identifier_ids = || async {
+        sqlx::query_scalar::<_, Uuid>(
+            "SELECT id FROM customer_channel_identifiers
+             WHERE customer_id = $1 AND deleted_at IS NULL ORDER BY id",
+        )
+        .bind(customer_id)
+        .fetch_all(&db::testing::seed_pool())
+        .await
+        .unwrap()
+    };
+    let ids_before = identifier_ids().await;
+
+    let mut work = db::UnitOfWork::begin_for_tenant(&pool, tenant_id)
+        .await
+        .expect("tenant transaction should begin");
+    customers::customer_privacy::set_legal_hold(
+        work.conn(),
+        tenant_id,
+        customer_id,
+        user_id,
+        true,
+        Some("preserve profile"),
+    )
+    .await
+    .expect("hold should be set");
+    work.commit().await.expect("hold should commit");
+
+    let no_op = send(
+        pool.clone(),
+        json_request(
+            &format!("/api/v1/tenant/customers/{customer_id}"),
+            Method::PATCH,
+            user_id,
+            tenant_id,
+            serde_json::json!({
+                "version": 2,
+                "display_name": "Preserved Customer",
+                "email": "preserved@example.com",
+                "phone": "+15553334444",
+                "identifiers": [
+                    {"channel": "email", "identifier": "b_held@example.com"},
+                    {"channel": "email", "identifier": "a.held@example.com"}
+                ]
+            }),
+        ),
+    )
+    .await;
+    let no_op_status = no_op.status();
+    let no_op_body = body_json(no_op).await;
+    assert_eq!(no_op_status, StatusCode::OK, "{no_op_body}");
+
+    assert_eq!(
+        identifier_ids().await,
+        ids_before,
+        "identifiers must not be rewritten"
+    );
+
+    let blocked = send(
+        pool.clone(),
+        json_request(
+            &format!("/api/v1/tenant/customers/{customer_id}"),
+            Method::PATCH,
+            user_id,
+            tenant_id,
+            serde_json::json!({"version": 2, "email": "changed@example.com"}),
+        ),
+    )
+    .await;
+    assert_eq!(blocked.status(), StatusCode::CONFLICT);
+    let body = body_json(blocked).await;
+    assert_eq!(body["error"]["code"], "legal_hold_active");
+    let unchanged: (String, Option<String>, Option<String>) = sqlx::query_as(
+        "SELECT display_name, email::text, phone FROM customers WHERE tenant_id = $1 AND id = $2",
+    )
+    .bind(tenant_id)
+    .bind(customer_id)
+    .fetch_one(&owner)
+    .await
+    .unwrap();
+    assert_eq!(
+        unchanged,
+        (
+            "Preserved Customer".to_owned(),
+            Some("preserved@example.com".to_owned()),
+            Some("+15553334444".to_owned())
+        )
+    );
+
+    work = db::UnitOfWork::begin_for_tenant(&pool, tenant_id)
+        .await
+        .expect("tenant transaction should begin");
+    customers::customer_privacy::set_legal_hold(
+        work.conn(),
+        tenant_id,
+        customer_id,
+        user_id,
+        false,
+        None,
+    )
+    .await
+    .expect("hold should clear");
+    work.commit().await.expect("hold clear should commit");
+    let allowed = send(
+        pool,
+        json_request(
+            &format!("/api/v1/tenant/customers/{customer_id}"),
+            Method::PATCH,
+            user_id,
+            tenant_id,
+            serde_json::json!({"version": 3, "email": "changed@example.com"}),
+        ),
+    )
+    .await;
+    assert_eq!(allowed.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+#[serial_test::serial(customers_db)]
 async fn concurrent_customer_patches_with_same_version_yield_one_success_and_one_conflict() {
     let Some(pool) = get_pool().await else { return };
     setup(&pool).await;

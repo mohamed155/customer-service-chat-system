@@ -130,6 +130,9 @@ impl Worker {
             return Ok(());
         }
         if request.kind == "export" {
+            // Exports own the request lock before the final customer-state check.
+            // Hold-row locks are erasure-only, so no export path can acquire a
+            // customer/conversation lock and then wait on its request row.
             self.export(work.conn(), &request, token).await?;
             work.commit().await?;
             return Ok(());
@@ -147,6 +150,34 @@ impl Worker {
             let Some(request) = lock_request(work.conn(), tenant, id, token).await? else {
                 return Ok(());
             };
+            // Erasure follows the shared request -> customer -> ordered conversations
+            // lock order. Submission locks an existing erasure request before its
+            // customer row for the same reason.
+            if legal_hold_active(work.conn(), tenant, request.customer_id).await? {
+                sqlx::query(
+                    "UPDATE privacy_requests SET status = 'held', failure_code = 'legal_hold_active',
+                        attempts = greatest(attempts - 1, 0),
+                        lease_token = NULL, lease_until = NULL, updated_at = now()
+                     WHERE tenant_id = $1 AND id = $2 AND lease_token = $3",
+                )
+                .bind(tenant)
+                .bind(id)
+                .bind(token)
+                .execute(work.conn())
+                .await?;
+                audit_log::record_in_tx(
+                    work.conn(),
+                    "customer.erase_held",
+                    None,
+                    Some(tenant),
+                    "customer",
+                    Some(&request.customer_id.to_string()),
+                    &serde_json::json!({"request_id": request.id}),
+                )
+                .await?;
+                work.commit().await?;
+                return Ok(());
+            }
             let started = sqlx::query(
                 "INSERT INTO privacy_request_steps (tenant_id, request_id, step_name, status, attempts)
                  VALUES ($1, $2, $3, 'running', 1)
@@ -348,6 +379,23 @@ impl Worker {
         }
         Ok(())
     }
+}
+
+/// Locks the customer, then every linked conversation in ascending ID order.
+async fn legal_hold_active(
+    conn: &mut PgConnection,
+    tenant: Uuid,
+    customer: Uuid,
+) -> sqlx::Result<bool> {
+    let Some(customer_hold) =
+        customers::customer_privacy::lock_legal_hold(conn, tenant, customer).await?
+    else {
+        return Ok(false);
+    };
+    if customer_hold.held_at.is_some() {
+        return Ok(true);
+    }
+    conversations::customer_privacy::lock_customer_holds(conn, tenant, customer).await
 }
 
 async fn lock_request(

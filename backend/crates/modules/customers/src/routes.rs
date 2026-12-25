@@ -779,7 +779,10 @@ pub async fn create_customer(
                   Omitting `version` is deprecated; it will be required no earlier than 2027-03-25. \
                   When supplied, `version` must match the latest version returned by GET or a prior \
                   write; stale versions return 409 with code `version_conflict` and current \
-                  CustomerDetail in `error.details[].current`. \
+                  CustomerDetail in `error.details[].current`. A customer under legal hold rejects \
+                  any change to display name, contact fields, metadata, or the existing identifier set \
+                  with 409 code `legal_hold_active`; a normalized no-op succeeds. Channels can still \
+                  attach a new identifier from inbound messages. \
                   Requires permission: customers.manage",
     params(("id" = Uuid, Path, description = "Customer identifier")),
     request_body = UpdateCustomerPayload,
@@ -789,7 +792,7 @@ pub async fn create_customer(
         (status = 401, description = "Authentication required.", body = ErrorEnvelope),
         (status = 403, description = "Insufficient permissions.", body = ErrorEnvelope),
         (status = 404, description = "Customer not found.", body = ErrorEnvelope),
-        (status = 409, description = "Channel identifier conflict, or stale version (`version_conflict`) with current CustomerDetail in `error.details[].current`.", body = ErrorEnvelope),
+        (status = 409, description = "Channel identifier conflict, stale version (`version_conflict`) with current CustomerDetail in `error.details[].current`, or a data change blocked by an active legal hold (`legal_hold_active`).", body = ErrorEnvelope),
         (status = 422, description = "Validation failed (per-field, e.g. invalid email/phone, unknown channel, or too many metadata keys).", body = ErrorEnvelope),
         (status = 500, description = "Internal server error.", body = ErrorEnvelope),
     ),
@@ -844,9 +847,10 @@ pub async fn update_customer(
             DateTimeUtc,
             DateTimeUtc,
             i64,
+            Option<DateTimeUtc>,
         ),
     >(
-        "SELECT id, display_name, email::text, phone, metadata, created_at, updated_at, version \
+        "SELECT id, display_name, email::text, phone, metadata, created_at, updated_at, version, legal_hold_at \
          FROM customers \
          WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL \
            AND erasure_pending_at IS NULL AND erased_at IS NULL \
@@ -866,6 +870,7 @@ pub async fn update_customer(
         _existing_created_at,
         _previous_updated_at,
         current_version,
+        legal_hold_at,
     ) = match existing {
         Ok(Some(row)) => row,
         Ok(None) => {
@@ -880,6 +885,91 @@ pub async fn update_customer(
                 .into_response();
         }
     };
+
+    // A legal hold preserves the existing customer record. Check the request's
+    // normalized values before version handling so a stale write cannot disguise
+    // a prohibited change as an ordinary version conflict. Repeating the current
+    // values is still a valid no-op.
+    if legal_hold_at.is_some() {
+        let name_changes = payload
+            .display_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .is_some_and(|name| name != existing_name);
+        let email_changes = match &payload.email {
+            TriState::Absent => false,
+            TriState::Clear => existing_email.is_some(),
+            TriState::Value(value) => Some(value.trim().to_lowercase()) != existing_email,
+        };
+        let phone_changes = match &payload.phone {
+            TriState::Absent => false,
+            TriState::Clear => existing_phone.is_some(),
+            TriState::Value(value) => Some(normalize_phone_digits(value.trim())) != existing_phone,
+        };
+        let metadata_changes = payload.metadata.as_ref().is_some_and(|metadata| {
+            let normalized: BTreeMap<String, String> = metadata
+                .iter()
+                .map(|(key, value)| (key.trim().to_owned(), value.clone()))
+                .collect();
+            serde_json::to_value(normalized).is_ok_and(|value| value != existing_metadata)
+        });
+        let identifiers_change = if let Some(identifiers) = &payload.identifiers {
+            let rows = match sqlx::query(
+                "SELECT channel, identifier FROM customer_channel_identifiers \
+                 WHERE customer_id = $1 AND tenant_id = $2 AND deleted_at IS NULL \
+                 ORDER BY channel, identifier",
+            )
+            .bind(customer_id)
+            .bind(ctx.tenant_id)
+            .fetch_all(tx.conn())
+            .await
+            {
+                Ok(rows) => rows,
+                Err(error) => {
+                    tracing::error!(%error, "failed to inspect held customer identifiers");
+                    return ApiError::internal_error("Failed to load customer")
+                        .with_request_id(&ctx.request_id)
+                        .into_response();
+                }
+            };
+            let mut current: Vec<(String, String)> = rows
+                .iter()
+                .map(|row| {
+                    let channel: String = row.get("channel");
+                    let identifier: String = row.get("identifier");
+                    (
+                        canonicalize_channel(&channel),
+                        normalize_identifier(&channel, &identifier),
+                    )
+                })
+                .collect();
+            let mut requested: Vec<(String, String)> = identifiers
+                .iter()
+                .map(|entry| {
+                    let channel = canonicalize_channel(&entry.channel);
+                    let identifier = normalize_identifier(&channel, &entry.identifier);
+                    (channel, identifier)
+                })
+                .collect();
+            current.sort();
+            requested.sort();
+            current != requested
+        } else {
+            false
+        };
+
+        if name_changes || email_changes || phone_changes || metadata_changes || identifiers_change
+        {
+            return ApiError::new_with_code(
+                StatusCode::CONFLICT,
+                "legal_hold_active",
+                "Customer data is preserved while a legal hold is active",
+            )
+            .with_request_id(&ctx.request_id)
+            .into_response();
+        }
+    }
 
     if let Some(expected_version) = payload.version {
         if expected_version != current_version {
@@ -1089,7 +1179,9 @@ pub async fn update_customer(
         let mut new_sorted = new_identifiers.clone();
         new_sorted.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
 
-        if current_normalized != new_sorted {
+        // A held customer reaches this point only with an unchanged set (guarded above), and
+        // the database ordering can differ from Rust's, so never rewrite their identifiers.
+        if legal_hold_at.is_none() && current_normalized != new_sorted {
             // Identifiers have changed — proceed with DELETE+INSERT cycle.
             changed_fields.push("identifiers".to_owned());
 

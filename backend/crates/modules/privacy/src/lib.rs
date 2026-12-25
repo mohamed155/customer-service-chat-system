@@ -36,6 +36,7 @@ impl Kind {
 pub enum RequestError {
     NotFound,
     Erasing,
+    Held,
     Database(sqlx::Error),
 }
 
@@ -60,19 +61,71 @@ pub async fn request(
     kind: Kind,
 ) -> Result<RequestStatus, RequestError> {
     let mut work = db::UnitOfWork::begin_for_tenant(pool, tenant).await?;
-    let erasing = customers::customer_privacy::lock_customer(work.conn(), tenant, customer)
-        .await?
-        .ok_or(RequestError::NotFound)?;
-    if matches!(kind, Kind::Erase) {
-        let existing: Option<(Uuid, String)> = sqlx::query_as(
+    // Existing erasure requests follow the worker's lock order: request, customer,
+    // then conversations. A worker may already hold the request while checking holds.
+    let existing_erasure: Option<(Uuid, String)> = if matches!(kind, Kind::Erase) {
+        sqlx::query_as(
             "SELECT id, status FROM privacy_requests
-             WHERE tenant_id = $1 AND customer_id = $2 AND kind = 'erase'",
+             WHERE tenant_id = $1 AND customer_id = $2 AND kind = 'erase'
+             FOR UPDATE",
         )
         .bind(tenant)
         .bind(customer)
         .fetch_optional(work.conn())
-        .await?;
-        if let Some((request_id, status)) = existing {
+        .await?
+    } else {
+        None
+    };
+    let erasing = customers::customer_privacy::lock_customer(work.conn(), tenant, customer)
+        .await?
+        .ok_or(RequestError::NotFound)?;
+    if matches!(kind, Kind::Erase) {
+        let customer_hold =
+            customers::customer_privacy::lock_legal_hold(work.conn(), tenant, customer)
+                .await?
+                .is_some_and(|hold| hold.held_at.is_some());
+        let conversation_hold =
+            conversations::customer_privacy::lock_customer_holds(work.conn(), tenant, customer)
+                .await?;
+        if customer_hold || conversation_hold {
+            return Err(RequestError::Held);
+        }
+        if let Some((request_id, status)) = existing_erasure {
+            if status == "held" {
+                sqlx::query(
+                    "UPDATE privacy_requests SET status = 'queued', failure_code = NULL,
+                        available_at = now(), lease_token = NULL, lease_until = NULL,
+                        attempts = 0, updated_at = now()
+                     WHERE tenant_id = $1 AND id = $2 AND status = 'held'",
+                )
+                .bind(tenant)
+                .bind(request_id)
+                .execute(work.conn())
+                .await?;
+                sqlx::query(
+                    "UPDATE privacy_request_steps SET attempts = 0, updated_at = now()
+                     WHERE tenant_id = $1 AND request_id = $2",
+                )
+                .bind(tenant)
+                .bind(request_id)
+                .execute(work.conn())
+                .await?;
+                audit_log::record_in_tx(
+                    work.conn(),
+                    "customer.erase_requeued",
+                    Some(actor),
+                    Some(tenant),
+                    "customer",
+                    Some(&customer.to_string()),
+                    &serde_json::json!({"request_id": request_id}),
+                )
+                .await?;
+                work.commit().await?;
+                return Ok(RequestStatus {
+                    request_id,
+                    status: "queued".into(),
+                });
+            }
             work.commit().await?;
             return Ok(RequestStatus { request_id, status });
         }
