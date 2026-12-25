@@ -3866,6 +3866,35 @@ async fn held_customer_patch_preserves_data_until_hold_is_cleared() {
     )
     .await;
     let owner = db::testing::seed_pool();
+    for (channel, identifier) in [
+        ("email", "a.held@example.com"),
+        ("email", "B_held@example.com"),
+    ] {
+        sqlx::query(
+            "INSERT INTO customer_channel_identifiers (id, tenant_id, customer_id, channel, identifier)
+             VALUES ($1, $2, $3, $4, lower($5))",
+        )
+        .bind(Uuid::now_v7())
+        .bind(tenant_id)
+        .bind(customer_id)
+        .bind(channel)
+        .bind(identifier)
+        .execute(&db::testing::seed_pool())
+        .await
+        .unwrap();
+    }
+    let identifier_ids = || async {
+        sqlx::query_scalar::<_, Uuid>(
+            "SELECT id FROM customer_channel_identifiers
+             WHERE customer_id = $1 AND deleted_at IS NULL ORDER BY id",
+        )
+        .bind(customer_id)
+        .fetch_all(&db::testing::seed_pool())
+        .await
+        .unwrap()
+    };
+    let ids_before = identifier_ids().await;
+
     let mut work = db::UnitOfWork::begin_for_tenant(&pool, tenant_id)
         .await
         .expect("tenant transaction should begin");
@@ -3892,7 +3921,11 @@ async fn held_customer_patch_preserves_data_until_hold_is_cleared() {
                 "version": 2,
                 "display_name": "Preserved Customer",
                 "email": "preserved@example.com",
-                "phone": "+15553334444"
+                "phone": "+15553334444",
+                "identifiers": [
+                    {"channel": "email", "identifier": "b_held@example.com"},
+                    {"channel": "email", "identifier": "a.held@example.com"}
+                ]
             }),
         ),
     )
@@ -3900,6 +3933,12 @@ async fn held_customer_patch_preserves_data_until_hold_is_cleared() {
     let no_op_status = no_op.status();
     let no_op_body = body_json(no_op).await;
     assert_eq!(no_op_status, StatusCode::OK, "{no_op_body}");
+
+    assert_eq!(
+        identifier_ids().await,
+        ids_before,
+        "identifiers must not be rewritten"
+    );
 
     let blocked = send(
         pool.clone(),

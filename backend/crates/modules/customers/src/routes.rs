@@ -781,8 +781,8 @@ pub async fn create_customer(
                   write; stale versions return 409 with code `version_conflict` and current \
                   CustomerDetail in `error.details[].current`. A customer under legal hold rejects \
                   any change to display name, contact fields, metadata, or the existing identifier set \
-                  with 409 code `legal_hold_active`; a normalized no-op succeeds, and additive channel \
-                  identifier attachment remains allowed. \
+                  with 409 code `legal_hold_active`; a normalized no-op succeeds. Channels can still \
+                  attach a new identifier from inbound messages. \
                   Requires permission: customers.manage",
     params(("id" = Uuid, Path, description = "Customer identifier")),
     request_body = UpdateCustomerPayload,
@@ -1179,7 +1179,9 @@ pub async fn update_customer(
         let mut new_sorted = new_identifiers.clone();
         new_sorted.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
 
-        if current_normalized != new_sorted {
+        // A held customer reaches this point only with an unchanged set (guarded above), and
+        // the database ordering can differ from Rust's, so never rewrite their identifiers.
+        if legal_hold_at.is_none() && current_normalized != new_sorted {
             // Identifiers have changed — proceed with DELETE+INSERT cycle.
             changed_fields.push("identifiers".to_owned());
 
