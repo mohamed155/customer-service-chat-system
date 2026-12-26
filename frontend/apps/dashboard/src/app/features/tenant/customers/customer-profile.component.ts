@@ -282,6 +282,7 @@ export class CustomerProfileComponent {
   protected readonly holdReason = signal('');
   private holdSubjectId: string | null = null;
   private holdGeneration = 0;
+  private holdRecordRevision = 0;
   private lastHoldCustomer: CustomerDetail | null = null;
 
   protected readonly showEditDialog = signal(false);
@@ -295,6 +296,7 @@ export class CustomerProfileComponent {
     const subjectId = this.holdSubjectId;
     if (!subjectId) return;
     const generation = this.holdGeneration;
+    const recordRevision = this.holdRecordRevision;
     this.holdBusy.set(event.held);
     this.holdErrorKey.set(null);
     this.holdStatusKey.set(null);
@@ -302,7 +304,12 @@ export class CustomerProfileComponent {
       next: ({ data }) => {
         if (generation !== this.holdGeneration || subjectId !== this.holdSubjectId) return;
         this.holdBusy.set(null);
-        this.holdCurrent.set({ held: data.held, since: data.held ? data.changedAt : null });
+        if (recordRevision !== this.holdRecordRevision) {
+          this.holdCurrent.set(null);
+          this.store.loadProfile(subjectId);
+        } else {
+          this.holdCurrent.set({ held: data.held, since: data.held ? data.changedAt : null });
+        }
         this.holdStatusKey.set(
           data.held
             ? marker('settings.retention.holds.enabled')
@@ -328,7 +335,10 @@ export class CustomerProfileComponent {
     effect(() => {
       const customer = this.store.customer();
       if (customer !== this.lastHoldCustomer) {
-        if (customer?.id === this.holdSubjectId) this.holdCurrent.set(null);
+        if (customer?.id === this.holdSubjectId) {
+          this.holdRecordRevision += 1;
+          this.holdCurrent.set(null);
+        }
         this.lastHoldCustomer = customer;
       }
     });

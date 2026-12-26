@@ -300,13 +300,17 @@ export class ConversationDetailComponent implements OnInit {
   private readonly destroyRef = inject(DestroyRef);
   private holdSubjectId: string | null = null;
   private holdGeneration = 0;
+  private holdRecordRevision = 0;
   private lastHoldConversation: ConversationDetailEscalation | null = null;
 
   constructor() {
     effect(() => {
       const conversation = this.store.conversation();
       if (conversation !== this.lastHoldConversation) {
-        if (conversation?.id === this.holdSubjectId) this.holdCurrent.set(null);
+        if (conversation?.id === this.holdSubjectId) {
+          this.holdRecordRevision += 1;
+          this.holdCurrent.set(null);
+        }
         this.lastHoldConversation = conversation;
       }
     });
@@ -385,6 +389,7 @@ export class ConversationDetailComponent implements OnInit {
     if (!this.canManageHold() || this.holdBusy() !== null) return;
     if (conversationId !== this.holdSubjectId) return;
     const generation = this.holdGeneration;
+    const recordRevision = this.holdRecordRevision;
     this.holdBusy.set(event.held);
     this.holdErrorKey.set(null);
     this.holdStatusKey.set(null);
@@ -392,7 +397,12 @@ export class ConversationDetailComponent implements OnInit {
       next: ({ data }) => {
         if (generation !== this.holdGeneration || conversationId !== this.holdSubjectId) return;
         this.holdBusy.set(null);
-        this.holdCurrent.set({ held: data.held, since: data.held ? data.changedAt : null });
+        if (recordRevision !== this.holdRecordRevision) {
+          this.holdCurrent.set(null);
+          this.store.openConversation(conversationId);
+        } else {
+          this.holdCurrent.set({ held: data.held, since: data.held ? data.changedAt : null });
+        }
         this.holdStatusKey.set(
           data.held
             ? marker('settings.retention.holds.enabled')

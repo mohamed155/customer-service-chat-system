@@ -295,6 +295,7 @@ describe('ConversationDetailComponent', () => {
       changeHold(event: { held: boolean; reason: string }, id: string): void;
       holdCurrent(): { held: boolean; since: string | null } | null;
       holdBusy(): boolean | null;
+      holdStatusKey(): string | null;
     };
 
     instance.changeHold({ held: true, reason: 'case review' }, 'c1');
@@ -308,8 +309,10 @@ describe('ConversationDetailComponent', () => {
     pendingWrite.next({
       data: { held: false, subjectId: 'c1', changedAt: '2026-07-15T00:00:00Z' },
     });
-    expect(instance.holdCurrent()).toEqual({ held: false, since: null });
+    expect(instance.holdCurrent()).toBeNull();
     expect(instance.holdBusy()).toBeNull();
+    expect(instance.holdStatusKey()).toBe('settings.retention.holds.disabled');
+    expect(storeMock.openConversation).toHaveBeenLastCalledWith('c1');
   });
 
   it('renders error state when error is set', async () => {

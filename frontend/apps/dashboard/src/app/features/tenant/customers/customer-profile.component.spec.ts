@@ -266,6 +266,7 @@ describe('CustomerProfileComponent', () => {
       changeHold(event: { held: boolean; reason: string }): void;
       holdCurrent(): { held: boolean; since: string | null } | null;
       holdBusy(): boolean | null;
+      holdStatusKey(): string | null;
     };
 
     instance.changeHold({ held: true, reason: 'case review' });
@@ -279,8 +280,10 @@ describe('CustomerProfileComponent', () => {
     pendingWrite.next({
       data: { held: false, subjectId: 'customer-1', changedAt: '2026-07-15T00:00:00Z' },
     });
-    expect(instance.holdCurrent()).toEqual({ held: false, since: null });
+    expect(instance.holdCurrent()).toBeNull();
     expect(instance.holdBusy()).toBeNull();
+    expect(instance.holdStatusKey()).toBe('settings.retention.holds.disabled');
+    expect(loadProfile).toHaveBeenLastCalledWith('customer-1');
   });
 
   it('renders the loading state while loading and no customer is loaded', async () => {
