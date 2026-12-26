@@ -110,6 +110,10 @@ pub struct ConversationDetail {
     pub widget_instance: Option<WidgetInstanceRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub feedback: Option<TenantFeedbackDto>,
+    /// Whether retention is currently suspended by a legal hold.
+    pub legal_hold: bool,
+    /// Time the current legal hold was set, omitted when no hold is active.
+    pub legal_hold_since: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

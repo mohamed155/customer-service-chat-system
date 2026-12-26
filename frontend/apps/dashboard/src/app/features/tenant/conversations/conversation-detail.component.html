@@ -63,6 +63,17 @@
       }
     </header>
 
+    <app-legal-hold-controls
+      subjectType="conversation"
+      [held]="holdCurrent()?.held ?? conv.legalHold"
+      [heldSince]="holdCurrent() ? holdCurrent()!.since : conv.legalHoldSince"
+      [canManage]="canManageHold()"
+      [busyState]="holdBusy()"
+      [statusKey]="holdStatusKey()"
+      [errorKey]="holdErrorKey()"
+      (holdChange)="changeHold($event, conv.id)"
+    />
+
     @if (conv.awaitingAiDecision) {
       <app-ai-handling-banner
         [visible]="true"

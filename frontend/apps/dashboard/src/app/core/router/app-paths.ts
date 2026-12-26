@@ -42,6 +42,7 @@ export const APP_PATHS = {
     billing: 'billing',
     settings: 'settings',
     settingsSla: 'sla',
+    settingsRetention: 'retention',
     settingsNotifications: 'settings/notifications',
     settingsTools: 'settings/tools',
     team: 'team',

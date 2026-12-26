@@ -36,6 +36,8 @@ describe('ConversationDetailStore', () => {
     ],
     lastActivityAt: '2026-07-13T10:00:00Z',
     createdAt: '2026-07-13T09:00:00Z',
+    legalHold: false,
+    legalHoldSince: null,
   };
 
   const mockMessages: Message[] = [

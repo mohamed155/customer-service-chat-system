@@ -23,6 +23,7 @@ export type PageTitleKey =
   | 'analytics'
   | 'settings'
   | 'slaSettings'
+  | 'retentionSettings'
   | 'notificationPreferences'
   | 'toolsSettings'
   | 'team'
@@ -117,6 +118,10 @@ export const PAGE_TITLES: Readonly<Record<PageTitleKey, PageTitleEntry>> = {
   slaSettings: {
     title: marker('pages.slaSettings.title'),
     subtitle: marker('pages.slaSettings.subtitle'),
+  },
+  retentionSettings: {
+    title: marker('pages.retentionSettings.title'),
+    subtitle: marker('pages.retentionSettings.subtitle'),
   },
   notificationPreferences: {
     title: marker('pages.notificationPreferences.title'),

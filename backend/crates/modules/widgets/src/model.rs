@@ -178,6 +178,26 @@ impl WidgetConversationResponse {
     }
 }
 
+#[cfg(test)]
+mod legal_hold_contract_tests {
+    use super::{WidgetConversationDto, WidgetConversationResponse};
+
+    #[test]
+    fn public_widget_conversation_does_not_expose_legal_hold_state() {
+        let response = WidgetConversationResponse::some(WidgetConversationDto {
+            id: uuid::Uuid::nil(),
+            handling: "human".into(),
+            team_online: false,
+            ended_note: false,
+            messages: Vec::new(),
+        });
+        let value = serde_json::to_value(response).expect("serialize widget response");
+        let json = value.to_string();
+        assert!(!json.contains("legal_hold"));
+        assert!(!json.contains("legalHold"));
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct WidgetMessageResponse {

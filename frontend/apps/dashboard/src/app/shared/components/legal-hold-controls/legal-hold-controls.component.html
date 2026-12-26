@@ -1,0 +1,68 @@
+<section
+  class="controls"
+  [attr.aria-label]="
+    (subjectType() === 'customer'
+      ? 'settings.retention.holds.customerTitle'
+      : 'settings.retention.holds.conversationTitle'
+    ) | transloco
+  "
+>
+  <h3>
+    {{
+      (subjectType() === 'customer'
+        ? 'settings.retention.holds.customerTitle'
+        : 'settings.retention.holds.conversationTitle'
+      ) | transloco
+    }}
+  </h3>
+  @if (held()) {
+    <p role="status">
+      {{
+        'settings.retention.holds.activeSince'
+          | transloco: { date: (heldSince() | localeDate: 'utcDateTime') }
+      }}
+    </p>
+  } @else {
+    <p>{{ 'settings.retention.holds.notActive' | transloco }}</p>
+  }
+  @if (!canManage()) {
+    <p>{{ 'settings.retention.holds.readOnly' | transloco }}</p>
+  } @else {
+    <label for="legal-hold-reason">{{ 'settings.retention.holds.reason' | transloco }}</label>
+    <input
+      id="legal-hold-reason"
+      type="text"
+      maxlength="500"
+      [value]="reason()"
+      (input)="reason.set($any($event.target).value)"
+      [disabled]="busyState() !== null"
+    />
+    <div class="actions">
+      @if (!held()) {
+        <app-button [disabled]="busyState() !== null" (pressed)="apply(true)">
+          {{
+            (busyState() === true
+              ? 'settings.retention.holds.saving'
+              : 'settings.retention.holds.enable'
+            ) | transloco
+          }}
+        </app-button>
+      } @else {
+        <app-button variant="secondary" [disabled]="busyState() !== null" (pressed)="apply(false)">
+          {{
+            (busyState() === false
+              ? 'settings.retention.holds.saving'
+              : 'settings.retention.holds.disable'
+            ) | transloco
+          }}
+        </app-button>
+      }
+    </div>
+    @if (statusKey(); as key) {
+      <p role="status">{{ key | transloco }}</p>
+    }
+    @if (errorKey(); as key) {
+      <app-inline-alert tone="error">{{ key | transloco }}</app-inline-alert>
+    }
+  }
+</section>

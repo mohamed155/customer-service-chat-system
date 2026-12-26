@@ -25,6 +25,8 @@ const buildCustomer = (overrides: Partial<CustomerDetail> = {}): CustomerDetail 
     { id: 'id-2', channel: 'whatsapp', identifier: '+201001234567' },
   ],
   metadata: { plan: 'enterprise', region: 'EMEA' },
+  legalHold: false,
+  legalHoldSince: null,
   createdAt: '2026-07-13T10:00:00Z',
   updatedAt: '2026-07-13T11:00:00Z',
   ...overrides,

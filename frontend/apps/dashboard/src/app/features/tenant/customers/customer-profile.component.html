@@ -62,6 +62,19 @@
       </app-dashboard-card>
 
       <app-dashboard-card>
+        <app-legal-hold-controls
+          subjectType="customer"
+          [held]="holdCurrent()?.held ?? customer()!.legalHold"
+          [heldSince]="holdCurrent() ? holdCurrent()!.since : customer()!.legalHoldSince"
+          [canManage]="canManageHold()"
+          [busyState]="holdBusy()"
+          [statusKey]="holdStatusKey()"
+          [errorKey]="holdErrorKey()"
+          (holdChange)="changeHold($event)"
+        />
+      </app-dashboard-card>
+
+      <app-dashboard-card>
         <app-section-header card-header [title]="'customers.profile.identifiers' | transloco" />
         @if (identifiers().length === 0) {
           <app-empty-state

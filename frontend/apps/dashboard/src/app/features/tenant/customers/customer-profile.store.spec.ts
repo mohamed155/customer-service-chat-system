@@ -27,6 +27,8 @@ const customer = (id: string, overrides: Partial<CustomerDetail> = {}): Customer
   channels: ['email'],
   identifiers: [],
   metadata: {},
+  legalHold: false,
+  legalHoldSince: null,
   createdAt: '2026-07-13T10:00:00Z',
   updatedAt: '2026-07-13T10:00:00Z',
   ...overrides,

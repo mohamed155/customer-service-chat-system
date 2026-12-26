@@ -3267,6 +3267,13 @@ export interface components {
       /** Format: date-time */
       last_activity_at: string;
       last_message?: components['schemas']['LastMessagePreview'] | null;
+      /** @description Whether retention is currently suspended by a legal hold. */
+      legal_hold: boolean;
+      /**
+       * Format: date-time
+       * @description Time the current legal hold was set, omitted when no hold is active.
+       */
+      legal_hold_since?: string | null;
       participants: components['schemas']['Participant'][];
       status: components['schemas']['ConversationStatus'];
       /** Format: int64 */
@@ -3468,6 +3475,13 @@ export interface components {
       /** Format: uuid */
       id: string;
       identifiers: components['schemas']['ChannelIdentifier'][];
+      /** @description Whether retention is currently suspended by a legal hold. */
+      legal_hold: boolean;
+      /**
+       * Format: date-time
+       * @description Time the current legal hold was set, omitted when no hold is active.
+       */
+      legal_hold_since?: string | null;
       metadata: {
         [key: string]: string;
       };

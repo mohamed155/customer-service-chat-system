@@ -1,4 +1,11 @@
-import { ChangeDetectionStrategy, Component, inject, OnInit, computed } from '@angular/core';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  inject,
+  OnInit,
+  computed,
+  signal,
+} from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
 import { ActivatedRoute, Router } from '@angular/router';
 import { map } from 'rxjs';
@@ -30,6 +37,8 @@ import { LocaleDatePipe } from '../../../core/i18n/format';
 import { LocaleService } from '../../../core/i18n/locale.service';
 import { marker } from '../../../core/i18n/marker';
 import { TranslocoPipe, provideTranslocoScope } from '@jsverse/transloco';
+import { LegalHoldControlsComponent } from '../../../shared/components/legal-hold-controls/legal-hold-controls.component';
+import { RetentionApiService } from '../../../core/api/retention-api.service';
 
 /** The wording of the errors this page can get beyond the shared ones (WhatsApp send failures). */
 const ERROR_KEYS: ErrorKeyOverrides = {
@@ -62,6 +71,7 @@ const CONFLICT_KEYS = {
     ConversationSummaryComponent,
     EscalationRoutingBannerComponent,
     LoadingStateComponent,
+    LegalHoldControlsComponent,
     SatisfactionBadgeComponent,
     SelectFilterComponent,
     StatusBadgeComponent,
@@ -243,6 +253,7 @@ export class ConversationDetailComponent implements OnInit {
   private readonly router = inject(Router);
   private readonly permissions = inject(PermissionsService);
   private readonly api = inject(ConversationsApiService);
+  private readonly retentionApi = inject(RetentionApiService);
 
   private readonly locale = inject(LocaleService);
 
@@ -274,6 +285,12 @@ export class ConversationDetailComponent implements OnInit {
 
   protected readonly hasManagePerm = () =>
     this.permissions.has('conversations.manage' as Permission);
+  protected readonly canManageHold = () =>
+    this.hasManagePerm() && this.permissions.has('settings.manage');
+  protected readonly holdBusy = signal<boolean | null>(null);
+  protected readonly holdStatusKey = signal<string | null>(null);
+  protected readonly holdErrorKey = signal<string | null>(null);
+  protected readonly holdCurrent = signal<{ held: boolean; since: string | null } | null>(null);
 
   constructor() {
     // The conversation belongs to the workspace that was active; the new one has no such id.
@@ -328,5 +345,34 @@ export class ConversationDetailComponent implements OnInit {
   /** Catalog key of the text for an error of this page. */
   protected errorKey(error: ApiError): string {
     return errorMessageKey(error, ERROR_KEYS);
+  }
+
+  protected changeHold(event: { held: boolean; reason: string }, conversationId: string): void {
+    if (!this.canManageHold() || this.holdBusy() !== null) return;
+    this.holdBusy.set(event.held);
+    this.holdErrorKey.set(null);
+    this.holdStatusKey.set(null);
+    this.retentionApi.setHold('conversations', conversationId, event.held, event.reason).subscribe({
+      next: ({ data }) => {
+        this.holdBusy.set(null);
+        this.holdCurrent.set({ held: data.held, since: data.held ? data.changedAt : null });
+        this.holdStatusKey.set(
+          data.held
+            ? marker('settings.retention.holds.enabled')
+            : marker('settings.retention.holds.disabled'),
+        );
+      },
+      error: (error: ApiError) => {
+        this.holdBusy.set(null);
+        this.holdErrorKey.set(
+          errorMessageKey(error, {
+            legal_hold_active: marker('settings.retention.errors.legalHoldActive'),
+            attachment_deletion_in_progress: marker(
+              'settings.retention.errors.attachmentDeletionInProgress',
+            ),
+          }),
+        );
+      },
+    });
   }
 }
