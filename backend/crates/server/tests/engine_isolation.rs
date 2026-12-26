@@ -114,7 +114,7 @@ async fn setup(_pool: &sqlx::PgPool) {
          knowledge_chunks, knowledge_item_tags, knowledge_items, knowledge_categories, \
          agent_configurations, agent_avatar_uploads, \
          escalations, agent_availability, agent_skills, skills, \
-         outbox_events, audit_logs, tenant_invitations, tenant_memberships, tenants, users \
+         outbox_events, audit_chain_links, audit_chain_heads, audit_logs, tenant_invitations, tenant_memberships, tenants, users \
          RESTART IDENTITY CASCADE",
     )
     .execute(&db::testing::owner_pool())

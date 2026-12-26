@@ -6,9 +6,10 @@
 //! insert with no tenant at all. Rows are created as the bypass role (`db::testing::seed_pool`),
 //! which is test setup only; the checks run on the runtime pool.
 //!
-//! **Adding a table to Row-Level Security means adding it here.** The last test compares the list
-//! below with the tables whose policy is forced and fails if they differ in either direction, so a
-//! new group (MOH-48, MOH-49, ...) cannot be merged without being covered.
+//! **Adding a tenant table to Row-Level Security means adding it here.** The last test compares the
+//! list below with tenant tables whose policy is forced. The audit-chain metadata tables are
+//! deliberately forced-RLS tables without `tenant_id` or tenant policies; runtime has no grants
+//! on them, and their access contract is tested in `server/tests/audit_chain.rs`.
 //!
 //! Needs the role split (`MIGRATION_DATABASE_URL`); skips without it unless `REQUIRE_DB_TESTS=1`.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // test code: a failed unwrap is the failed test
@@ -1020,11 +1021,12 @@ async fn the_harness_covers_exactly_the_tables_with_forced_row_level_security() 
     let runtime = runtime_pool().await;
     let mut covered: Vec<String> = entries().iter().map(|e| e.table.to_string()).collect();
     covered.sort();
-    let forced = forced_rls_tables(&runtime).await;
+    let mut forced = forced_rls_tables(&runtime).await;
+    forced.retain(|table| !matches!(table.as_str(), "audit_chain_heads" | "audit_chain_links"));
     assert_eq!(
         covered, forced,
-        "tables with forced Row-Level Security and the harness entries must match: add the new \
-         table to `entries()` in backend/crates/shared/db/tests/tenant_isolation.rs"
+        "tenant tables with forced Row-Level Security and the harness entries must match: add the \
+         new tenant table to `entries()` in backend/crates/shared/db/tests/tenant_isolation.rs"
     );
 }
 

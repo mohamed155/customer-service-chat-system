@@ -117,7 +117,8 @@ async fn reset(_pool: &sqlx::PgPool) {
     db::testing::migrate().await;
     sqlx::query(
         "TRUNCATE TABLE ai_credentials, ai_configurations, tenant_tools, tool_requests, \
-         integration_secrets, integration_connections, tenant_memberships, tenants, users, \
+         integration_secrets, integration_connections, audit_chain_links, audit_chain_heads, \
+         audit_logs, tenant_memberships, tenants, users, \
          secret_keks RESTART IDENTITY CASCADE",
     )
     .execute(&db::testing::owner_pool())

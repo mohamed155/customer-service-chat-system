@@ -114,7 +114,7 @@ async fn setup(_pool: &sqlx::PgPool) {
         "TRUNCATE TABLE ai_usage_records, ai_credentials, ai_configurations, \
          agent_configurations, agent_prompts, agent_prompt_versions, agent_avatar_uploads, \
          messages, customer_channel_identifiers, customers, conversations, \
-         outbox_events, audit_logs, tenant_invitations, tenant_memberships, tenants, users \
+         outbox_events, audit_chain_links, audit_chain_heads, audit_logs, tenant_invitations, tenant_memberships, tenants, users \
          RESTART IDENTITY CASCADE",
     )
     .execute(&db::testing::owner_pool())

@@ -184,6 +184,9 @@ async fn run_migrations_succeeds() {
         (140, "ai generations retention index"),
         (141, "ai usage retention index"),
         (142, "ai usage customer privacy fence"),
+        (143, "audit chain tables"),
+        (144, "audit chain append"),
+        (145, "audit chain backfill"),
     ];
     assert_eq!(
         rows.len(),

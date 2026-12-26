@@ -20,6 +20,8 @@ pub const TABLES: &[(&str, Disposition)] = &[
     ("ai_model_prices", Disposition::Retain),
     ("ai_usage_records", Disposition::Anonymize),
     ("audit_logs", Disposition::Retain),
+    ("audit_chain_heads", Disposition::Retain),
+    ("audit_chain_links", Disposition::Retain),
     ("auth_sessions", Disposition::Retain),
     ("billing_checkouts", Disposition::Retain),
     ("billing_emails", Disposition::Retain),
