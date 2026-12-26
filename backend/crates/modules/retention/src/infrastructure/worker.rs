@@ -216,7 +216,13 @@ async fn process_ai_or_customer_claimed(
             .await?;
             skipped += i32::try_from(customer_page.len().saturating_sub(eligible.len()))
                 .unwrap_or(i32::MAX);
-            customers.extend(eligible);
+            let remaining_capacity = CUSTOMER_BATCH_SIZE - customers.len();
+            if eligible.len() > remaining_capacity {
+                customers.extend(eligible.iter().take(remaining_capacity).copied());
+                scan_cursor = eligible.get(remaining_capacity - 1).copied();
+            } else {
+                customers.extend(eligible);
+            }
         }
         if scanned == 0 {
             sqlx::query("DELETE FROM retention_batch_outcomes WHERE tenant_id=$1 AND id=$2")

@@ -535,9 +535,9 @@ async fn inactive_customer_scan_fills_batch_past_ineligible_old_customers() {
     let Some(pool) = pool().await else { return };
     let (tenant_id, _, _) = tenant(&pool, "retention-inactive-customer-fill").await;
     let owner = db::testing::seed_pool();
-    let mut eligible_customer = Uuid::nil();
-    for sequence in 1..=101_u128 {
-        let customer = Uuid::from_u128((7_u128 << 76) | (8_u128 << 62) | sequence);
+    let mut customers: Vec<_> = (0..200).map(|_| Uuid::now_v7()).collect();
+    customers.sort_unstable();
+    for (index, customer) in customers.iter().copied().enumerate() {
         sqlx::query(
             "INSERT INTO customers (id,tenant_id,display_name,created_at)
              VALUES ($1,$2,'old retention candidate',now()-interval '90 days')",
@@ -547,7 +547,7 @@ async fn inactive_customer_scan_fills_batch_past_ineligible_old_customers() {
         .execute(&owner)
         .await
         .unwrap();
-        if sequence <= 100 {
+        if index == 0 {
             sqlx::query(
                 "INSERT INTO conversations (tenant_id,customer_id,channel,status)
                  VALUES ($1,$2,'web_chat','open')",
@@ -557,8 +557,6 @@ async fn inactive_customer_scan_fills_batch_past_ineligible_old_customers() {
             .execute(&owner)
             .await
             .unwrap();
-        } else {
-            eligible_customer = customer;
         }
     }
     sqlx::query(
@@ -570,35 +568,47 @@ async fn inactive_customer_scan_fills_batch_past_ineligible_old_customers() {
     .await
     .unwrap();
 
-    assert!(
-        retention::infrastructure::worker::process_one_for_tenant_with_storage(
-            &pool,
-            Some(tenant_id),
-            &server::retention_ports::NotificationPort,
-            &storage::InMemoryStorage::default(),
-        )
-        .await
-        .unwrap()
-    );
+    for _ in 0..2 {
+        assert!(
+            retention::infrastructure::worker::process_one_for_tenant_with_storage(
+                &pool,
+                Some(tenant_id),
+                &server::retention_ports::NotificationPort,
+                &storage::InMemoryStorage::default(),
+            )
+            .await
+            .unwrap()
+        );
+    }
+
+    let anonymized: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM customers WHERE tenant_id=$1 AND retention_anonymized_at IS NOT NULL",
+    )
+    .bind(tenant_id)
+    .fetch_one(&owner)
+    .await
+    .unwrap();
+    assert_eq!(anonymized, 199);
     let (marker, name): (Option<chrono::DateTime<Utc>>, String) = sqlx::query_as(
         "SELECT retention_anonymized_at,display_name FROM customers WHERE tenant_id=$1 AND id=$2",
     )
     .bind(tenant_id)
-    .bind(eligible_customer)
+    .bind(customers[1])
     .fetch_one(&owner)
     .await
     .unwrap();
     assert!(marker.is_some());
     assert_eq!(name, "[retained customer]");
-    let (scanned, anonymized, skipped): (i32, i32, i32) = sqlx::query_as(
+
+    let outcomes: Vec<(i32, i32, i32)> = sqlx::query_as(
         "SELECT scanned,anonymized,skipped FROM retention_batch_outcomes
-         WHERE tenant_id=$1 AND category='inactive_customers' ORDER BY completed_at DESC LIMIT 1",
+         WHERE tenant_id=$1 AND category='inactive_customers' ORDER BY completed_at",
     )
     .bind(tenant_id)
-    .fetch_one(&owner)
+    .fetch_all(&owner)
     .await
     .unwrap();
-    assert_eq!((scanned, anonymized, skipped), (101, 1, 100));
+    assert_eq!(outcomes, vec![(200, 100, 1), (99, 99, 0)]);
 }
 
 #[tokio::test]
