@@ -246,6 +246,43 @@ describe('CustomerProfileComponent', () => {
     expect(instance.holdCurrent()).toBeNull();
   });
 
+  it('keeps an in-flight legal-hold write current when fresh customer data replaces the record', async () => {
+    await setup();
+    customer.set(buildCustomer());
+    const pendingWrite = new Subject<{
+      data: { held: boolean; subjectId: string; changedAt: string };
+    }>();
+    mockRetentionApi.setHold
+      .mockReturnValueOnce(
+        of({
+          data: { held: true, subjectId: 'customer-1', changedAt: '2026-07-14T00:00:00Z' },
+        }),
+      )
+      .mockReturnValueOnce(pendingWrite);
+    await TestBed.compileComponents();
+    const fixture = TestBed.createComponent(CustomerProfileComponent);
+    fixture.detectChanges();
+    const instance = fixture.componentInstance as unknown as {
+      changeHold(event: { held: boolean; reason: string }): void;
+      holdCurrent(): { held: boolean; since: string | null } | null;
+      holdBusy(): boolean | null;
+    };
+
+    instance.changeHold({ held: true, reason: 'case review' });
+    expect(instance.holdCurrent()?.held).toBe(true);
+    instance.changeHold({ held: false, reason: 'case resolved' });
+    customer.set(buildCustomer({ legalHold: true, legalHoldSince: null, version: 2 }));
+    fixture.detectChanges();
+
+    expect(instance.holdCurrent()).toBeNull();
+    expect(instance.holdBusy()).toBe(false);
+    pendingWrite.next({
+      data: { held: false, subjectId: 'customer-1', changedAt: '2026-07-15T00:00:00Z' },
+    });
+    expect(instance.holdCurrent()).toEqual({ held: false, since: null });
+    expect(instance.holdBusy()).toBeNull();
+  });
+
   it('renders the loading state while loading and no customer is loaded', async () => {
     await setup();
     loading.set(true);

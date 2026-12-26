@@ -273,6 +273,45 @@ describe('ConversationDetailComponent', () => {
     expect(instance.holdCurrent()).toBeNull();
   });
 
+  it('keeps an in-flight legal-hold write current when fresh conversation data replaces the record', async () => {
+    const conversation = signal<ConversationDetailEscalation | null>({
+      ...mockConversation,
+      escalation: null,
+    });
+    storeMock.conversation = (() => conversation()) as typeof storeMock.conversation;
+    const pendingWrite = new Subject<{
+      data: { held: boolean; subjectId: string; changedAt: string };
+    }>();
+    holdApi.setHold
+      .mockReturnValueOnce(
+        of({ data: { held: true, subjectId: 'c1', changedAt: '2026-07-14T00:00:00Z' } }),
+      )
+      .mockReturnValueOnce(pendingWrite);
+    await TestBed.compileComponents();
+    const fixture = TestBed.createComponent(ConversationDetailComponent);
+    fixture.detectChanges();
+    routeParams.next(convertToParamMap({ id: 'c1' }));
+    const instance = fixture.componentInstance as unknown as {
+      changeHold(event: { held: boolean; reason: string }, id: string): void;
+      holdCurrent(): { held: boolean; since: string | null } | null;
+      holdBusy(): boolean | null;
+    };
+
+    instance.changeHold({ held: true, reason: 'case review' }, 'c1');
+    expect(instance.holdCurrent()?.held).toBe(true);
+    instance.changeHold({ held: false, reason: 'case resolved' }, 'c1');
+    conversation.set({ ...mockConversation, version: 2, escalation: null });
+    fixture.detectChanges();
+
+    expect(instance.holdCurrent()).toBeNull();
+    expect(instance.holdBusy()).toBe(false);
+    pendingWrite.next({
+      data: { held: false, subjectId: 'c1', changedAt: '2026-07-15T00:00:00Z' },
+    });
+    expect(instance.holdCurrent()).toEqual({ held: false, since: null });
+    expect(instance.holdBusy()).toBeNull();
+  });
+
   it('renders error state when error is set', async () => {
     storeMock.error.mockReturnValue({ code: 'internal_error', message: 'DB down', status: 503 });
     await TestBed.compileComponents();

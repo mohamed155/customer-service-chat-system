@@ -328,7 +328,7 @@ export class CustomerProfileComponent {
     effect(() => {
       const customer = this.store.customer();
       if (customer !== this.lastHoldCustomer) {
-        if (this.holdCurrent() && customer?.id === this.holdSubjectId) this.resetHoldState();
+        if (customer?.id === this.holdSubjectId) this.holdCurrent.set(null);
         this.lastHoldCustomer = customer;
       }
     });

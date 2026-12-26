@@ -159,17 +159,26 @@ pub async fn replace_policy(
         .execute(work.conn())
         .await?;
         activate_pending_on_conn(work.conn(), tenant_id, Some(actor), category).await?;
-        let current: (bool, Option<i32>) = sqlx::query_as(
-            "SELECT enabled, period_days FROM tenant_retention_policies
+        let (enabled, period_days, pending_enabled, pending_period_days): (
+            bool,
+            Option<i32>,
+            Option<bool>,
+            Option<i32>,
+        ) = sqlx::query_as(
+            "SELECT enabled, period_days, pending_enabled, pending_period_days
+         FROM tenant_retention_policies
          WHERE tenant_id = $1 AND category = $2 FOR UPDATE",
         )
         .bind(tenant_id)
         .bind(category.as_str())
         .fetch_one(work.conn())
         .await?;
+        if pending_enabled == Some(next.enabled) && pending_period_days == next.period_days {
+            continue;
+        }
         let current = Policy {
-            enabled: current.0,
-            period_days: current.1,
+            enabled,
+            period_days,
         };
         let id = Uuid::now_v7();
         let change = classify_change(current, next);

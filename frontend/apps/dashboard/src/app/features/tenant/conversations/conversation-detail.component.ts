@@ -306,7 +306,7 @@ export class ConversationDetailComponent implements OnInit {
     effect(() => {
       const conversation = this.store.conversation();
       if (conversation !== this.lastHoldConversation) {
-        if (this.holdCurrent() && conversation?.id === this.holdSubjectId) this.resetHoldState();
+        if (conversation?.id === this.holdSubjectId) this.holdCurrent.set(null);
         this.lastHoldConversation = conversation;
       }
     });

@@ -754,6 +754,68 @@ async fn policy_defaults_delays_tightening_and_rejects_unavailable_categories() 
 }
 
 #[tokio::test]
+async fn saving_an_unchanged_pending_policy_preserves_its_deadline_and_audit() {
+    let Some(pool) = pool().await else { return };
+    let (tenant_id, actor, _) = tenant(&pool, "retention-pending-policy-preserved").await;
+    let owner = db::testing::seed_pool();
+    let replace =
+        |attachments_enabled: bool| retention::application::policy::ReplacePolicyRequest {
+            policies: vec![
+                retention::application::policy::PolicyInput {
+                    category: "conversations_messages".into(),
+                    enabled: true,
+                    period_days: Some(30),
+                },
+                retention::application::policy::PolicyInput {
+                    category: "attachments".into(),
+                    enabled: attachments_enabled,
+                    period_days: attachments_enabled.then_some(365),
+                },
+                retention::application::policy::PolicyInput {
+                    category: "ai_logs".into(),
+                    enabled: false,
+                    period_days: None,
+                },
+                retention::application::policy::PolicyInput {
+                    category: "inactive_customers".into(),
+                    enabled: false,
+                    period_days: None,
+                },
+            ],
+        };
+
+    let first =
+        retention::application::policy::replace_policy(&pool, tenant_id, actor, replace(false))
+            .await
+            .unwrap();
+    let original = &first.policies[0];
+    let original_change = original.pending_change.unwrap();
+    let original_effective_at = original.effective_at.unwrap();
+
+    let second =
+        retention::application::policy::replace_policy(&pool, tenant_id, actor, replace(true))
+            .await
+            .unwrap();
+    let retained = &second.policies[0];
+    assert_eq!(retained.pending_change, Some(original_change));
+    assert_eq!(retained.effective_at, Some(original_effective_at));
+    assert_eq!(retained.pending_enabled, Some(true));
+    assert_eq!(retained.pending_period_days, Some(30));
+
+    let matching_audits: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit_logs WHERE tenant_id = $1
+         AND action = 'tenant.retention_change_scheduled'
+         AND details->>'change_id' = $2",
+    )
+    .bind(tenant_id)
+    .bind(original_change.to_string())
+    .fetch_one(&owner)
+    .await
+    .unwrap();
+    assert_eq!(matching_audits, 1, "the pending change is audited once");
+}
+
+#[tokio::test]
 async fn ai_log_retention_uses_strict_age_and_preserves_usage_aggregates() {
     let Some(pool) = pool().await else { return };
     let (tenant_id, _, membership) = tenant(&pool, "retention-ai-logs").await;
