@@ -5,6 +5,7 @@ import {
   inject,
   OnInit,
   computed,
+  effect,
   signal,
 } from '@angular/core';
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
@@ -12,7 +13,10 @@ import { ActivatedRoute, Router } from '@angular/router';
 import { distinctUntilChanged, filter, map } from 'rxjs';
 import { Permission } from '../../../core/authz/permissions';
 import { PermissionsService } from '../../../core/authz/permissions.service';
-import { ConversationStatus } from '../../../core/api/tenant-api.models';
+import {
+  ConversationDetailEscalation,
+  ConversationStatus,
+} from '../../../core/api/tenant-api.models';
 import { AvatarComponent } from '../../../shared/components/avatar/avatar.component';
 import { ChannelBadgeComponent } from '../../../shared/components/channel-badge/channel-badge.component';
 import { EmptyStateComponent } from '../../../shared/components/empty-state/empty-state.component';
@@ -296,8 +300,17 @@ export class ConversationDetailComponent implements OnInit {
   private readonly destroyRef = inject(DestroyRef);
   private holdSubjectId: string | null = null;
   private holdGeneration = 0;
+  private lastHoldConversation: ConversationDetailEscalation | null = null;
 
   constructor() {
+    effect(() => {
+      const conversation = this.store.conversation();
+      if (conversation !== this.lastHoldConversation) {
+        if (this.holdCurrent() && conversation?.id === this.holdSubjectId) this.resetHoldState();
+        this.lastHoldConversation = conversation;
+      }
+    });
+
     // The conversation belongs to the workspace that was active; the new one has no such id.
     onTenantChange(() => {
       this.resetHoldState();

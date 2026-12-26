@@ -235,9 +235,35 @@ export class RetentionSettingsComponent {
     );
   }
   protected cancel(changeId: string): void {
+    const cancelledCategory = this.policy()?.policies.find(
+      (item) => item.pendingChange === changeId,
+    )?.category;
+    const drafts = this.values();
+    this.saveError.set(null);
     this.requests.add(
       this.api.cancelPending(changeId).subscribe({
-        next: () => this.load(),
+        next: () => {
+          this.saveError.set(null);
+          this.loadState.set('loading');
+          this.loadError.set(null);
+          this.requests.add(
+            this.api.getPolicy().subscribe({
+              next: ({ data }) => {
+                this.policy.set(data);
+                this.values.set(
+                  this.valuesFromPolicy(data, (category) =>
+                    category === cancelledCategory ? undefined : drafts[category],
+                  ),
+                );
+                this.loadState.set('ready');
+              },
+              error: (error: ApiError) => {
+                this.loadError.set(error);
+                this.loadState.set('error');
+              },
+            }),
+          );
+        },
         error: (error: ApiError) => this.saveError.set(error),
       }),
     );
@@ -324,16 +350,24 @@ export class RetentionSettingsComponent {
   }
   private apply(data: RetentionPolicy): void {
     this.policy.set(data);
-    this.values.update((current) => {
-      const next = { ...current };
-      for (const item of data.policies)
-        if (item.category in CATEGORY_KEYS)
-          next[item.category as Category] = {
-            enabled: item.enabled,
-            days: item.periodDays ?? current[item.category as Category].days,
-          };
-      return next;
-    });
+    this.values.set(this.valuesFromPolicy(data, () => undefined));
+  }
+  private valuesFromPolicy(
+    data: RetentionPolicy,
+    preserve: (category: Category) => { enabled: boolean; days: number } | undefined,
+  ): Record<Category, { enabled: boolean; days: number }> {
+    const current = this.values();
+    const next = { ...current };
+    for (const item of data.policies) {
+      if (!(item.category in CATEGORY_KEYS)) continue;
+      const category = item.category as Category;
+      const draft = preserve(category);
+      next[category] = draft ?? {
+        enabled: item.pendingEnabled ?? item.enabled,
+        days: item.pendingPeriodDays ?? item.periodDays ?? current[category].days,
+      };
+    }
+    return next;
   }
   private loadRuns(): void {
     if (!this.canManage()) return;

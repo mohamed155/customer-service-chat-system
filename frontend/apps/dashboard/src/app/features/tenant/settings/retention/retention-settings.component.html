@@ -32,11 +32,46 @@
               <strong>{{ categories[category] | transloco }}</strong>
               @if (policy()?.policies; as policies) {
                 @for (item of policies; track item.category) {
-                  @if (item.category === category && item.pendingChange && item.effectiveAt) {
-                    <small>{{
-                      'settings.retention.pending'
-                        | transloco: { date: item.effectiveAt | localeDate: 'utcDateTime' }
-                    }}</small>
+                  @if (item.category === category && item.pendingChange) {
+                    <small>
+                      {{ 'settings.retention.effectiveValue' | transloco }}
+                      {{
+                        (item.enabled ? 'settings.retention.enabled' : 'settings.retention.off')
+                          | transloco
+                      }}
+                      @if (
+                        item.enabled && item.periodDays !== null && item.periodDays !== undefined
+                      ) {
+                        ({{
+                          'settings.retention.daysValue' | transloco: { days: item.periodDays }
+                        }})
+                      }
+                    </small>
+                    <small>
+                      {{ 'settings.retention.pendingValue' | transloco }}
+                      {{
+                        ((item.pendingEnabled ?? item.enabled)
+                          ? 'settings.retention.enabled'
+                          : 'settings.retention.off'
+                        ) | transloco
+                      }}
+                      @if (
+                        (item.pendingEnabled ?? item.enabled) &&
+                        item.pendingPeriodDays !== null &&
+                        item.pendingPeriodDays !== undefined
+                      ) {
+                        ({{
+                          'settings.retention.daysValue'
+                            | transloco: { days: item.pendingPeriodDays }
+                        }})
+                      }
+                    </small>
+                    @if (item.effectiveAt) {
+                      <small>{{
+                        'settings.retention.pending'
+                          | transloco: { date: item.effectiveAt | localeDate: 'utcDateTime' }
+                      }}</small>
+                    }
                     <app-button
                       variant="secondary"
                       [disabled]="!canManage()"
@@ -110,7 +145,7 @@
           <select
             id="retention-hold-type"
             [value]="holdType()"
-            [disabled]="!canManage()"
+            [disabled]="!canManage() || holdBusy()"
             (change)="changeHoldType($any($event.target).value)"
           >
             <option value="customers">{{ 'settings.retention.holds.customer' | transloco }}</option>
@@ -181,6 +216,9 @@
           <p role="status">{{ 'settings.retention.runs.loading' | transloco }}</p>
         } @else if (runsState() === 'error' && runs().length === 0) {
           <app-inline-alert tone="error">{{ errorKey(runsError()!) | transloco }}</app-inline-alert>
+          @if (runsError()?.requestId; as id) {
+            <app-error-reference [requestId]="id" />
+          }
           <app-button (pressed)="retryRuns()">{{
             'settings.retention.retry' | transloco
           }}</app-button>
@@ -191,6 +229,9 @@
             <app-inline-alert tone="error">{{
               errorKey(runsError()!) | transloco
             }}</app-inline-alert>
+            @if (runsError()?.requestId; as id) {
+              <app-error-reference [requestId]="id" />
+            }
             <app-button variant="secondary" (pressed)="retryRuns()">{{
               'settings.retention.retry' | transloco
             }}</app-button>

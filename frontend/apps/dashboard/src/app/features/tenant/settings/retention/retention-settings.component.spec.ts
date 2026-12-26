@@ -149,6 +149,136 @@ describe('RetentionSettingsComponent', () => {
     ]);
   });
 
+  it('saves untouched pending values, including pending disable, instead of effective values', async () => {
+    const pendingPolicy = {
+      ...policy,
+      policies: [
+        {
+          category: 'conversations_messages',
+          enabled: true,
+          periodDays: 120,
+          pendingEnabled: false,
+          pendingPeriodDays: null,
+          effectiveAt: '2027-01-01T00:00:00Z',
+          pendingChange: 'pending-disable',
+        },
+        {
+          category: 'ai_logs',
+          enabled: false,
+          periodDays: null,
+          pendingEnabled: true,
+          pendingPeriodDays: 180,
+          effectiveAt: '2027-01-01T00:00:00Z',
+          pendingChange: 'pending-enable',
+        },
+      ],
+    };
+    api.getPolicy.mockReturnValue(of({ data: pendingPolicy }));
+    const fixture = mount();
+    await fixture.whenStable();
+    const instance = fixture.componentInstance as unknown as {
+      update(category: 'conversations_messages', field: 'days', value: number): void;
+      save(): void;
+    };
+    instance.update('conversations_messages', 'days', 365);
+    instance.save();
+
+    expect(api.replacePolicy).toHaveBeenCalledWith([
+      { category: 'conversations_messages', enabled: false, periodDays: null },
+      { category: 'ai_logs', enabled: true, periodDays: 180 },
+    ]);
+    expect((fixture.nativeElement as HTMLElement).textContent).toContain('Effective:');
+    expect((fixture.nativeElement as HTMLElement).textContent).toContain('Pending:');
+  });
+
+  it('preserves other category drafts when cancelling a pending change and clears the cancel error', async () => {
+    const pendingPolicy = {
+      ...policy,
+      policies: [
+        {
+          category: 'conversations_messages',
+          enabled: false,
+          periodDays: null,
+          pendingChange: null,
+          effectiveAt: null,
+        },
+        {
+          category: 'ai_logs',
+          enabled: true,
+          periodDays: 90,
+          pendingEnabled: false,
+          pendingPeriodDays: null,
+          effectiveAt: '2027-01-01T00:00:00Z',
+          pendingChange: 'pending-disable',
+        },
+      ],
+    };
+    api.getPolicy.mockReturnValueOnce(of({ data: pendingPolicy })).mockReturnValueOnce(
+      of({
+        data: {
+          ...pendingPolicy,
+          policies: [
+            pendingPolicy.policies[0],
+            {
+              category: 'ai_logs',
+              enabled: true,
+              periodDays: 90,
+              pendingChange: null,
+              effectiveAt: null,
+            },
+          ],
+        },
+      }),
+    );
+    const cancelRequest = new Subject<{ data: null }>();
+    api.cancelPending.mockReturnValue(cancelRequest);
+    const fixture = mount();
+    await fixture.whenStable();
+    const instance = fixture.componentInstance as unknown as {
+      update(category: 'conversations_messages', field: 'days', value: number): void;
+      cancel(changeId: string): void;
+      values(): Record<string, { enabled: boolean; days: number }>;
+      dirty(): boolean;
+      saveError: { set(value: unknown): void; (): unknown };
+    };
+    instance.update('conversations_messages', 'days', 240);
+    instance.saveError.set({ code: 'conflict', status: 409, message: 'conflict' });
+    instance.cancel('pending-disable');
+
+    expect(instance.saveError()).toBeNull();
+    cancelRequest.next({ data: null });
+
+    expect(instance.values()['conversations_messages'].days).toBe(240);
+    expect(instance.values()['ai_logs']).toEqual({ enabled: true, days: 90 });
+    expect(instance.dirty()).toBe(true);
+    expect(instance.saveError()).toBeNull();
+  });
+
+  it('disables all hold subject controls while the hold request is pending', async () => {
+    const request = new Subject<{ data: { held: boolean; changedAt: string } }>();
+    api.setHold.mockReturnValue(request);
+    const fixture = mount();
+    await fixture.whenStable();
+    const element = fixture.nativeElement as HTMLElement;
+    const id = element.querySelector<HTMLInputElement>('#retention-hold-id')!;
+    const type = element.querySelector<HTMLSelectElement>('#retention-hold-type')!;
+    const state = element.querySelector<HTMLSelectElement>('#retention-hold-state')!;
+    id.value = 'subject-1';
+    id.dispatchEvent(new Event('input'));
+    state.value = 'held';
+    state.dispatchEvent(new Event('change'));
+    fixture.detectChanges();
+    Array.from(element.querySelectorAll('button'))
+      .find((button) => button.textContent?.includes('Apply hold change'))
+      ?.click();
+    fixture.detectChanges();
+
+    expect(id.disabled).toBe(true);
+    expect(type.disabled).toBe(true);
+    expect(state.disabled).toBe(true);
+    request.next({ data: { held: true, changedAt: '2026-01-01T00:00:00Z' } });
+  });
+
   it('keeps controls read only without settings.manage', async () => {
     const fixture = mount(false);
     await fixture.whenStable();
@@ -344,5 +474,43 @@ describe('RetentionSettingsComponent', () => {
     expect(element.textContent).toContain(
       'Scanned 1; deleted 0; anonymized 1; skipped 0; failed 0',
     );
+  });
+
+  it('shows request references for initial and next-page run-history failures', async () => {
+    const run = {
+      id: 'run-1',
+      category: 'ai_logs',
+      cutoff: '2026-01-01T00:00:00Z',
+      startedAt: '2026-01-02T00:00:00Z',
+      completedAt: null,
+      status: 'completed',
+      scanned: 1,
+      deleted: 0,
+      anonymized: 1,
+      skipped: 0,
+      failed: 0,
+    };
+    api.runs
+      .mockReturnValueOnce(
+        throwError(() => ({ status: 503, code: 'service_unavailable', requestId: 'req-initial' })),
+      )
+      .mockReturnValueOnce(of({ data: { items: [run], nextCursor: 'cursor' } }))
+      .mockReturnValueOnce(
+        throwError(() => ({ status: 503, code: 'service_unavailable', requestId: 'req-next' })),
+      );
+    const fixture = mount();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    const element = fixture.nativeElement as HTMLElement;
+    expect(element.querySelector('[data-testid="reference"]')?.textContent).toContain('qinitial');
+    Array.from(element.querySelectorAll('button'))
+      .find((button) => button.textContent?.includes('Try again'))
+      ?.click();
+    fixture.detectChanges();
+    Array.from(element.querySelectorAll('button'))
+      .find((button) => button.textContent?.includes('Load more runs'))
+      ?.click();
+    fixture.detectChanges();
+    expect(element.querySelectorAll('[data-testid="reference"]')).toHaveLength(1);
   });
 });

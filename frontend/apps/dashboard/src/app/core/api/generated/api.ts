@@ -4307,6 +4307,9 @@ export interface components {
       enabled: boolean;
       /** Format: uuid */
       pendingChange?: string | null;
+      pendingEnabled?: boolean | null;
+      /** Format: int32 */
+      pendingPeriodDays?: number | null;
       /** Format: int32 */
       periodDays?: number | null;
     };

@@ -659,6 +659,8 @@ async fn policy_defaults_delays_tightening_and_rejects_unavailable_categories() 
     assert!(effective >= Utc::now() + chrono::Duration::hours(23));
     assert!(scheduled.policies[0].pending_change.is_some());
     assert!(!scheduled.policies[0].enabled);
+    assert_eq!(scheduled.policies[0].pending_enabled, Some(true));
+    assert_eq!(scheduled.policies[0].pending_period_days, Some(30));
 
     let change_id = scheduled.policies[0].pending_change.unwrap();
     retention::application::policy::cancel_pending(&pool, tenant_id, actor, change_id)

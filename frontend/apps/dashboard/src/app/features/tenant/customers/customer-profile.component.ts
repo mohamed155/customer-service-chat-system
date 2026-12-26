@@ -282,6 +282,7 @@ export class CustomerProfileComponent {
   protected readonly holdReason = signal('');
   private holdSubjectId: string | null = null;
   private holdGeneration = 0;
+  private lastHoldCustomer: CustomerDetail | null = null;
 
   protected readonly showEditDialog = signal(false);
   protected readonly dialogSubmitting = signal(false);
@@ -324,6 +325,14 @@ export class CustomerProfileComponent {
   }
 
   constructor() {
+    effect(() => {
+      const customer = this.store.customer();
+      if (customer !== this.lastHoldCustomer) {
+        if (this.holdCurrent() && customer?.id === this.holdSubjectId) this.resetHoldState();
+        this.lastHoldCustomer = customer;
+      }
+    });
+
     onTenantChange(({ to }) => {
       this.resetHoldState();
       this.closeEditDialog();

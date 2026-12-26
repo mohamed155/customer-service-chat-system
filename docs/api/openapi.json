@@ -5073,6 +5073,19 @@
               "null"
             ]
           },
+          "pendingEnabled": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "pendingPeriodDays": {
+            "format": "int32",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "periodDays": {
             "format": "int32",
             "type": [

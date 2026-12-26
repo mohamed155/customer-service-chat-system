@@ -6,7 +6,14 @@ use uuid::Uuid;
 
 use crate::domain::{classify_change, Category, ChangeClass, Policy};
 
-type PolicyDbRow = (bool, Option<i32>, Option<Uuid>, Option<DateTime<Utc>>);
+type PolicyDbRow = (
+    bool,
+    Option<i32>,
+    Option<bool>,
+    Option<i32>,
+    Option<Uuid>,
+    Option<DateTime<Utc>>,
+);
 const CATEGORIES: [Category; 4] = [
     Category::ConversationsMessages,
     Category::Attachments,
@@ -28,6 +35,8 @@ pub struct PolicyView {
     pub category: Category,
     pub enabled: bool,
     pub period_days: Option<i32>,
+    pub pending_enabled: Option<bool>,
+    pub pending_period_days: Option<i32>,
     pub effective_at: Option<DateTime<Utc>>,
     pub pending_change: Option<Uuid>,
 }
@@ -75,19 +84,28 @@ pub async fn get_policy(pool: &PgPool, tenant_id: Uuid) -> sqlx::Result<PolicyRe
     for category in CATEGORIES {
         activate_pending_on_conn(work.conn(), tenant_id, None, category).await?;
         let row: Option<PolicyDbRow> = sqlx::query_as(
-            "SELECT enabled, period_days, pending_change_id, pending_effective_at
+            "SELECT enabled, period_days, pending_enabled, pending_period_days,
+                    pending_change_id, pending_effective_at
              FROM tenant_retention_policies WHERE tenant_id = $1 AND category = $2",
         )
         .bind(tenant_id)
         .bind(category.as_str())
         .fetch_optional(work.conn())
         .await?;
-        let (enabled, period_days, pending_change, effective_at) =
-            row.unwrap_or((false, None, None, None));
+        let (
+            enabled,
+            period_days,
+            pending_enabled,
+            pending_period_days,
+            pending_change,
+            effective_at,
+        ) = row.unwrap_or((false, None, None, None, None, None));
         policies.push(PolicyView {
             category,
             enabled,
             period_days,
+            pending_enabled,
+            pending_period_days,
             effective_at,
             pending_change,
         });
@@ -380,15 +398,28 @@ async fn get_policy_on_conn(
     let mut policies = Vec::with_capacity(CATEGORIES.len());
     for category in CATEGORIES {
         let row: Option<PolicyDbRow> = sqlx::query_as(
-        "SELECT enabled, period_days, pending_change_id, pending_effective_at FROM tenant_retention_policies
-         WHERE tenant_id=$1 AND category=$2")
-        .bind(tenant).bind(category.as_str()).fetch_optional(&mut *conn).await?;
-        let (enabled, period_days, pending_change, effective_at) =
-            row.unwrap_or((false, None, None, None));
+            "SELECT enabled, period_days, pending_enabled, pending_period_days,
+                pending_change_id, pending_effective_at FROM tenant_retention_policies
+         WHERE tenant_id=$1 AND category=$2",
+        )
+        .bind(tenant)
+        .bind(category.as_str())
+        .fetch_optional(&mut *conn)
+        .await?;
+        let (
+            enabled,
+            period_days,
+            pending_enabled,
+            pending_period_days,
+            pending_change,
+            effective_at,
+        ) = row.unwrap_or((false, None, None, None, None, None));
         policies.push(PolicyView {
             category,
             enabled,
             period_days,
+            pending_enabled,
+            pending_period_days,
             effective_at,
             pending_change,
         });

@@ -224,6 +224,28 @@ describe('CustomerProfileComponent', () => {
     expect(instance.holdReason()).toBe('');
   });
 
+  it('drops the local legal-hold override when fresher customer data arrives', async () => {
+    await setup();
+    customer.set(buildCustomer());
+    mockRetentionApi.setHold.mockReturnValue(
+      of({ data: { held: true, subjectId: 'customer-1', changedAt: '2026-07-14T00:00:00Z' } }),
+    );
+    await TestBed.compileComponents();
+    const fixture = TestBed.createComponent(CustomerProfileComponent);
+    fixture.detectChanges();
+    const instance = fixture.componentInstance as unknown as {
+      changeHold(event: { held: boolean; reason: string }): void;
+      holdCurrent(): { held: boolean; since: string | null } | null;
+    };
+    instance.changeHold({ held: true, reason: 'case review' });
+    expect(instance.holdCurrent()?.held).toBe(true);
+
+    customer.set(buildCustomer({ legalHold: false, legalHoldSince: null, version: 2 }));
+    fixture.detectChanges();
+
+    expect(instance.holdCurrent()).toBeNull();
+  });
+
   it('renders the loading state while loading and no customer is loaded', async () => {
     await setup();
     loading.set(true);

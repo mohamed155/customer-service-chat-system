@@ -1,5 +1,5 @@
 import { provideTranslocoScope } from '@jsverse/transloco';
-import { provideZonelessChangeDetection } from '@angular/core';
+import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { ActivatedRoute, convertToParamMap, ParamMap, provideRouter } from '@angular/router';
 import { of, Subject } from 'rxjs';
@@ -239,6 +239,38 @@ describe('ConversationDetailComponent', () => {
     expect(instance.holdReason()).toBe('');
     expect(instance.holdStatusKey()).toBeNull();
     expect(instance.holdErrorKey()).toBeNull();
+  });
+
+  it('drops the local legal-hold override when fresher conversation data arrives', async () => {
+    const conversation = signal<ConversationDetailEscalation | null>({
+      ...mockConversation,
+      escalation: null,
+    });
+    storeMock.conversation = (() => conversation()) as typeof storeMock.conversation;
+    holdApi.setHold.mockReturnValue(
+      of({ data: { held: true, subjectId: 'c1', changedAt: '2026-07-14T00:00:00Z' } }),
+    );
+    await TestBed.compileComponents();
+    const fixture = TestBed.createComponent(ConversationDetailComponent);
+    fixture.detectChanges();
+    routeParams.next(convertToParamMap({ id: 'c1' }));
+    const instance = fixture.componentInstance as unknown as {
+      changeHold(event: { held: boolean; reason: string }, id: string): void;
+      holdCurrent(): { held: boolean; since: string | null } | null;
+    };
+    instance.changeHold({ held: true, reason: 'case review' }, 'c1');
+    expect(instance.holdCurrent()?.held).toBe(true);
+
+    conversation.set({
+      ...mockConversation,
+      escalation: null,
+      legalHold: false,
+      legalHoldSince: null,
+      version: 2,
+    });
+    fixture.detectChanges();
+
+    expect(instance.holdCurrent()).toBeNull();
   });
 
   it('renders error state when error is set', async () => {
