@@ -116,6 +116,7 @@ pub async fn assemble_context(
         let embed_ctx = AiCallContext {
             tenant_id,
             request_id: None,
+            conversation_id: Some(conversation_id),
         };
         let query_len = query_string.len();
 
@@ -592,6 +593,7 @@ pub async fn run_generation(
     let ctx = AiCallContext {
         tenant_id,
         request_id: None,
+        conversation_id: Some(conversation_id),
     };
 
     // 3. Create broadcast context for SSE events
@@ -1609,6 +1611,7 @@ pub async fn run_followup_generation(
         AiCallContext {
             tenant_id,
             request_id: None,
+            conversation_id: Some(conversation_id),
         },
         AiInput {
             system: assembled.input.system,

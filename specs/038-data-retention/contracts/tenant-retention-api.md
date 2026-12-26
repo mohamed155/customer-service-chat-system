@@ -8,7 +8,7 @@ All routes are under `/api/v1`, use validated tenant context, and return RFC 945
 
 Permission: `settings.manage`.
 
-Returns only currently available categories (`conversations_messages` and `attachments` in this slice). Each category is `{enabled, periodDays, effectiveAt, pendingChange}`. OFF is `{enabled:false, periodDays:null}`. New tenants default OFF.
+Returns the shipped categories (`conversations_messages`, `attachments`, `ai_logs`, and `inactive_customers`). Each category is `{enabled, periodDays, effectiveAt, pendingChange}`. OFF is `{enabled:false, periodDays:null}`. New tenants default OFF.
 
 ### `PUT /api/v1/tenant/retention`
 

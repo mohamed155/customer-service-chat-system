@@ -5,6 +5,7 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+chrono.workspace = true
 audit-log = { path = "../../shared/audit-log" }
 authz = { path = "../authz" }
 axum.workspace = true

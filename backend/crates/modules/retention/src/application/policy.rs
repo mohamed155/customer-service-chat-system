@@ -7,7 +7,12 @@ use uuid::Uuid;
 use crate::domain::{classify_change, Category, ChangeClass, Policy};
 
 type PolicyDbRow = (bool, Option<i32>, Option<Uuid>, Option<DateTime<Utc>>);
-const CATEGORIES: [Category; 2] = [Category::ConversationsMessages, Category::Attachments];
+const CATEGORIES: [Category; 4] = [
+    Category::ConversationsMessages,
+    Category::Attachments,
+    Category::AiLogs,
+    Category::InactiveCustomers,
+];
 
 #[derive(Clone, Debug, Deserialize, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

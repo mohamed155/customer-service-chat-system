@@ -123,6 +123,7 @@ pub async fn handle_summary(
     let call_ctx = AiCallContext {
         tenant_id,
         request_id: None,
+        conversation_id: Some(conversation_id),
     };
 
     let result = ai.complete(call_ctx, input).await;

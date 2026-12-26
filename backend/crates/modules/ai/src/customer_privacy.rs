@@ -10,7 +10,7 @@ pub async fn export_customer(
     db::json_export::write_rows(conn, export, "ai_usage_records.json", sqlx::query_scalar(
         "SELECT to_jsonb(r) - ARRAY['cost_micros', 'cost_currency', 'price_id', 'cost_status']
          FROM ai_usage_records r
-         WHERE tenant_id = $1 AND id IN (SELECT usage_record_id FROM ai_generations WHERE tenant_id = $1 AND conversation_id = ANY($2)) ORDER BY id",
+         WHERE tenant_id = $1 AND (conversation_id = ANY($2) OR id IN (SELECT usage_record_id FROM ai_generations WHERE tenant_id = $1 AND conversation_id = ANY($2))) ORDER BY id",
     )
     .bind(tenant_id)
     .bind(conversations)).await?;
@@ -36,7 +36,7 @@ pub async fn erase_customer(
 ) -> sqlx::Result<()> {
     sqlx::query(
         "UPDATE ai_usage_records SET request_content = NULL, response_content = NULL, request_id = NULL
-         WHERE tenant_id = $1 AND id IN (SELECT usage_record_id FROM ai_generations WHERE tenant_id = $1 AND conversation_id = ANY($2))",
+         WHERE tenant_id = $1 AND (conversation_id = ANY($2) OR id IN (SELECT usage_record_id FROM ai_generations WHERE tenant_id = $1 AND conversation_id = ANY($2)))",
     )
     .bind(tenant_id)
     .bind(conversations)

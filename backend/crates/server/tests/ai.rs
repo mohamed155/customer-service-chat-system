@@ -320,6 +320,7 @@ async fn basic_tenant_served_by_openai() {
             ai::AiCallContext {
                 tenant_id,
                 request_id: None,
+                conversation_id: None,
             },
             ai_input(),
         )
@@ -384,6 +385,7 @@ async fn two_tenants_served_by_different_vendors() {
             ai::AiCallContext {
                 tenant_id: tenant_a,
                 request_id: None,
+                conversation_id: None,
             },
             input.clone(),
         )
@@ -398,6 +400,7 @@ async fn two_tenants_served_by_different_vendors() {
             ai::AiCallContext {
                 tenant_id: tenant_b,
                 request_id: None,
+                conversation_id: None,
             },
             input,
         )
@@ -444,6 +447,7 @@ async fn precedence_tenant_config_with_tenant_key() {
             ai::AiCallContext {
                 tenant_id,
                 request_id: None,
+                conversation_id: None,
             },
             ai_input(),
         )
@@ -489,6 +493,7 @@ async fn precedence_tenant_config_platform_key() {
             ai::AiCallContext {
                 tenant_id,
                 request_id: None,
+                conversation_id: None,
             },
             ai_input(),
         )
@@ -527,6 +532,7 @@ async fn precedence_platform_config_platform_key() {
             ai::AiCallContext {
                 tenant_id,
                 request_id: None,
+                conversation_id: None,
             },
             ai_input(),
         )
@@ -554,6 +560,7 @@ async fn precedence_no_config_returns_not_configured() {
             ai::AiCallContext {
                 tenant_id,
                 request_id: None,
+                conversation_id: None,
             },
             ai_input(),
         )
@@ -591,6 +598,7 @@ async fn config_present_no_credentials_returns_not_configured() {
             ai::AiCallContext {
                 tenant_id,
                 request_id: None,
+                conversation_id: None,
             },
             ai_input(),
         )
@@ -640,6 +648,7 @@ async fn failover_primary_down_uses_fallback() {
             ai::AiCallContext {
                 tenant_id,
                 request_id: None,
+                conversation_id: None,
             },
             ai_input(),
         )
@@ -690,6 +699,7 @@ async fn all_providers_down_returns_last_error() {
             ai::AiCallContext {
                 tenant_id,
                 request_id: None,
+                conversation_id: None,
             },
             ai_input(),
         )
@@ -747,6 +757,7 @@ async fn authentication_error_aborts_without_fallback() {
             ai::AiCallContext {
                 tenant_id,
                 request_id: None,
+                conversation_id: None,
             },
             ai_input(),
         )
@@ -1097,6 +1108,7 @@ async fn config_only_switch_changes_provider() {
             ai::AiCallContext {
                 tenant_id,
                 request_id: None,
+                conversation_id: None,
             },
             ai_input(),
         )
@@ -1120,6 +1132,7 @@ async fn config_only_switch_changes_provider() {
             ai::AiCallContext {
                 tenant_id,
                 request_id: None,
+                conversation_id: None,
             },
             ai_input(),
         )
@@ -1405,6 +1418,7 @@ async fn byok_precedence() {
             ai::AiCallContext {
                 tenant_id,
                 request_id: None,
+                conversation_id: None,
             },
             ai_input(),
         )
@@ -1427,6 +1441,7 @@ async fn byok_precedence() {
             ai::AiCallContext {
                 tenant_id,
                 request_id: None,
+                conversation_id: None,
             },
             ai_input(),
         )
@@ -1527,6 +1542,7 @@ async fn rotation_uses_new_key() {
             ai::AiCallContext {
                 tenant_id,
                 request_id: None,
+                conversation_id: None,
             },
             ai_input(),
         )
@@ -1570,6 +1586,7 @@ async fn delete_last_key_returns_not_configured() {
             ai::AiCallContext {
                 tenant_id,
                 request_id: None,
+                conversation_id: None,
             },
             ai_input(),
         )
@@ -1592,6 +1609,7 @@ async fn delete_last_key_returns_not_configured() {
             ai::AiCallContext {
                 tenant_id,
                 request_id: None,
+                conversation_id: None,
             },
             ai_input(),
         )
@@ -1776,6 +1794,7 @@ async fn usage_recording_success() {
             ai::AiCallContext {
                 tenant_id,
                 request_id: Some(request_id.into()),
+                conversation_id: None,
             },
             ai_input(),
         )
@@ -1849,6 +1868,7 @@ async fn usage_recording_failure() {
             ai::AiCallContext {
                 tenant_id,
                 request_id: None,
+                conversation_id: None,
             },
             ai_input(),
         )
@@ -1920,6 +1940,7 @@ async fn usage_scope_follows_platform_key_used_after_tenant_key_failover() {
             ai::AiCallContext {
                 tenant_id,
                 request_id: Some("scope-failover".into()),
+                conversation_id: None,
             },
             ai_input(),
         )
@@ -1959,6 +1980,7 @@ async fn usage_recording_no_config() {
             ai::AiCallContext {
                 tenant_id,
                 request_id: None,
+                conversation_id: None,
             },
             ai_input(),
         )
@@ -2016,6 +2038,7 @@ async fn usage_failover_attribution() {
             ai::AiCallContext {
                 tenant_id,
                 request_id: Some("failover-attribution".into()),
+                conversation_id: None,
             },
             ai_input(),
         )
@@ -2078,6 +2101,7 @@ async fn usage_vendor_omits_tokens() {
             ai::AiCallContext {
                 tenant_id,
                 request_id: Some("no-tokens".into()),
+                conversation_id: None,
             },
             ai_input(),
         )
@@ -2369,6 +2393,7 @@ async fn usage_capture_off_by_default() {
             ai::AiCallContext {
                 tenant_id,
                 request_id: Some("cap-off".into()),
+                conversation_id: None,
             },
             ai_input(),
         )
@@ -2476,6 +2501,7 @@ async fn usage_capture_opt_in() {
             ai::AiCallContext {
                 tenant_id,
                 request_id: Some("cap-on".into()),
+                conversation_id: None,
             },
             ai_input(),
         )
@@ -2574,6 +2600,7 @@ async fn usage_capture_does_not_retroactively_fill() {
             ai::AiCallContext {
                 tenant_id,
                 request_id: Some("pre-toggle".into()),
+                conversation_id: None,
             },
             ai_input(),
         )
@@ -2601,6 +2628,7 @@ async fn usage_capture_does_not_retroactively_fill() {
             ai::AiCallContext {
                 tenant_id,
                 request_id: Some("post-toggle".into()),
+                conversation_id: None,
             },
             ai_input(),
         )
@@ -2709,6 +2737,7 @@ async fn streaming_cut_off_after_a_delta_reports_an_error_not_a_finished_answer(
             ai::AiCallContext {
                 tenant_id,
                 request_id: Some("sse-truncated".into()),
+                conversation_id: None,
             },
             ai_input(),
         )
@@ -2791,6 +2820,7 @@ async fn streaming_cut_off_after_tool_call_records_the_attempt_credential_scope(
             ai::AiCallContext {
                 tenant_id,
                 request_id: Some("sse-tool-cutoff".into()),
+                conversation_id: None,
             },
             ai_input(),
         )
@@ -2891,6 +2921,7 @@ async fn streaming_tool_call_cut_off_then_retry_start_failure_records_one_termin
             ai::AiCallContext {
                 tenant_id,
                 request_id: Some(request_id.into()),
+                conversation_id: None,
             },
             ai_input(),
         )
@@ -2967,6 +2998,7 @@ async fn streaming_deltas_arrive_before_done() {
             ai::AiCallContext {
                 tenant_id,
                 request_id: Some("sse-deltas".into()),
+                conversation_id: None,
             },
             ai_input(),
         )
@@ -3026,6 +3058,7 @@ async fn streaming_success_writes_usage_row() {
             ai::AiCallContext {
                 tenant_id,
                 request_id: Some("sse-usage".into()),
+                conversation_id: None,
             },
             ai_input(),
         )
@@ -3096,6 +3129,7 @@ async fn streaming_interrupted_mid_frame() {
             ai::AiCallContext {
                 tenant_id,
                 request_id: Some("sse-int".into()),
+                conversation_id: None,
             },
             ai_input(),
         )
@@ -3173,6 +3207,7 @@ async fn streaming_capture_off() {
             ai::AiCallContext {
                 tenant_id,
                 request_id: Some("sse-capoff".into()),
+                conversation_id: None,
             },
             ai_input(),
         )
@@ -3248,6 +3283,7 @@ async fn live_vendor() {
             ai::AiCallContext {
                 tenant_id,
                 request_id: Some("live-vendor-test".into()),
+                conversation_id: None,
             },
             ai::AiInput {
                 system: None,

@@ -44,13 +44,13 @@
 
 **Independent verification**: Only rows strictly older than exact cutoffs are processed, current effective policy is re-read, processed rows are not selected again, and aggregate values remain unchanged.
 
-- [ ] T019 Add AI generation/usage processed markers and owner operation that clears captured content/correlation while preserving numeric usage, status/model/provider/timestamps and generation-to-usage links.
-- [ ] T020 Define AI cutoff per row as its own `created_at < cutoff`; protect attributed rows under customer or conversation hold and when the linked conversation is `open`/`pending`; allow unattributed rows by age.
-- [ ] T021 Add `customers.retention_anonymized_at`; compute customer inactivity from latest customer-authored message `created_at`, falling back to customer `created_at`; exclude held customers, any customer with an `open`/`pending` conversation, and customers with any held conversation before batch limit.
-- [ ] T022 Reuse the existing customer erasure scrubbers for identifiers and sessions (not AI content, which follows only the `ai_logs` policy; a profile update or identifier attach re-arms an anonymized customer), while using hold-aware owner APIs and the established customer-before-conversation lock order.
-- [ ] T023 Add real PostgreSQL tests for AI processed markers and every preserved aggregate field; customer cutoff boundary/no-message fallback; all hold/open protections; wrong-tenant access; repeated batches; and erasure-vs-retention serialization.
-- [ ] T024 Add invariance tests for AI and inactive-customer processing against AI usage, billing, platform and SLA aggregate readers listed in `data-model.md`.
-- [ ] T025 Expose `ai_logs` and `inactive_customers` in policy/API only after their deleters and tests pass; run targeted tests, boundaries, format, clippy and migration/RLS checks.
+- [x] T019 Add AI generation/usage processed markers and owner operation that clears captured content/correlation while preserving numeric usage, status/model/provider/timestamps and generation-to-usage links.
+- [x] T020 Define AI cutoff per row as its own `created_at < cutoff`; protect attributed rows under customer or conversation hold and when the linked conversation is `open`/`pending`; allow unattributed rows by age.
+- [x] T021 Add `customers.retention_anonymized_at`; compute customer inactivity from latest customer-authored message `created_at`, falling back to customer `created_at`; exclude held customers, any customer with an `open`/`pending` conversation, and customers with any held conversation before batch limit.
+- [x] T022 Reuse the existing customer erasure scrubbers for identifiers and sessions (not AI content, which follows only the `ai_logs` policy; a profile update or identifier attach re-arms an anonymized customer), while using hold-aware owner APIs and the established customer-before-conversation lock order.
+- [x] T023 Add real PostgreSQL tests for AI processed markers and every preserved aggregate field; customer cutoff boundary/no-message fallback; all hold/open protections; wrong-tenant access; repeated batches; and erasure-vs-retention serialization.
+- [x] T024 Add invariance tests for AI and inactive-customer processing against AI usage, billing, platform and SLA aggregate readers listed in `data-model.md`.
+- [x] T025 Expose `ai_logs` and `inactive_customers` in policy/API only after their deleters and tests pass; run targeted tests, boundaries, format, clippy and migration/RLS checks.
 
 ## PR 4 — Dashboard
 

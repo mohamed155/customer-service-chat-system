@@ -455,6 +455,7 @@ impl knowledge::indexer::Embedder for AiEmbedder {
         let ctx = ai::AiCallContext {
             tenant_id,
             request_id: Some(request_id),
+            conversation_id: None,
         };
         match self.0.embed_platform(ctx, texts).await {
             Ok(embeddings) => Ok(embeddings),

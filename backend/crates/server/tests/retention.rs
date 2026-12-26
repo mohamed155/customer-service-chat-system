@@ -22,6 +22,31 @@ type AttachmentRetryState = (
     Option<Uuid>,
     Option<chrono::DateTime<Utc>>,
 );
+type AiUsageRetentionRow = (
+    Option<String>,
+    Option<serde_json::Value>,
+    Option<String>,
+    i32,
+    Option<chrono::DateTime<Utc>>,
+);
+type PreservedAiUsageFields = (
+    String,
+    String,
+    Option<i32>,
+    Option<i32>,
+    String,
+    bool,
+    i32,
+    chrono::DateTime<Utc>,
+);
+type PreservedAiGenerationFields = (
+    Option<Uuid>,
+    Option<String>,
+    Option<String>,
+    String,
+    i32,
+    chrono::DateTime<Utc>,
+);
 
 async fn pool() -> Option<PgPool> {
     let required = std::env::var("REQUIRE_DB_TESTS").as_deref() == Ok("1");
@@ -288,13 +313,114 @@ async fn closed_at_backfill_as_app_owner_bypasses_rls_without_firing_user_trigge
 }
 
 #[tokio::test]
+async fn ai_usage_conversation_backfill_as_app_owner_reaches_forced_rls_rows() {
+    let Some(pool) = pool().await else { return };
+    let (tenant_id, _, _) = tenant(&pool, "ai-usage-attribution-backfill").await;
+    let customer = seed_customer(tenant_id, "attribution backfill customer").await;
+    let conversation = seed_conversation(tenant_id, customer, "open", false).await;
+    let trigger = seed_message(tenant_id, conversation, "open", "historic provider call").await;
+    let seed = db::testing::seed_pool();
+    let usage_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO ai_usage_records
+            (tenant_id,provider,model,input_tokens,output_tokens,status,streamed,latency_ms,
+             request_content,response_content)
+         VALUES ($1,'openai','gpt-test',4,7,'success',false,13,
+                 '{\"prompt\":\"historic\"}'::jsonb,'historic response') RETURNING id",
+    )
+    .bind(tenant_id)
+    .fetch_one(&seed)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO ai_generations
+            (tenant_id,conversation_id,trigger_message_id,usage_record_id,outcome,latency_ms)
+         VALUES ($1,$2,$3,$4,'success',13)",
+    )
+    .bind(tenant_id)
+    .bind(conversation)
+    .bind(trigger)
+    .bind(usage_id)
+    .execute(&seed)
+    .await
+    .unwrap();
+
+    let mut tx = db::testing::owner_tx().await;
+    let update = "UPDATE ai_usage_records u SET conversation_id = linked.conversation_id
+        FROM (SELECT usage_record_id,
+                     (array_agg(conversation_id ORDER BY conversation_id))[1] AS conversation_id
+                FROM ai_generations
+               WHERE usage_record_id IS NOT NULL AND conversation_id IS NOT NULL
+               GROUP BY usage_record_id
+              HAVING count(DISTINCT conversation_id) = 1) linked
+       WHERE u.id = linked.usage_record_id";
+    let forced_noop = sqlx::query(update).execute(&mut *tx).await.unwrap();
+    assert_eq!(
+        forced_noop.rows_affected(),
+        0,
+        "forced RLS must reproduce the migration bug"
+    );
+
+    let user_update_triggers: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM pg_trigger
+          WHERE tgrelid IN ('ai_usage_records'::regclass, 'ai_generations'::regclass)
+            AND NOT tgisinternal AND (tgtype & 16) = 16",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    assert_eq!(
+        user_update_triggers, 0,
+        "backfill tables must not have user UPDATE triggers"
+    );
+    sqlx::query("ALTER TABLE ai_usage_records NO FORCE ROW LEVEL SECURITY")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query("ALTER TABLE ai_generations NO FORCE ROW LEVEL SECURITY")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let backfilled = sqlx::query(update).execute(&mut *tx).await.unwrap();
+    assert!(
+        backfilled.rows_affected() >= 1,
+        "app_owner backfill must reach historic usage"
+    );
+    sqlx::query("ALTER TABLE ai_generations FORCE ROW LEVEL SECURITY")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query("ALTER TABLE ai_usage_records FORCE ROW LEVEL SECURITY")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let force_state: (bool, bool) = sqlx::query_as(
+        "SELECT (SELECT relforcerowsecurity FROM pg_class WHERE oid='ai_usage_records'::regclass),
+                (SELECT relforcerowsecurity FROM pg_class WHERE oid='ai_generations'::regclass)",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    assert_eq!(force_state, (true, true));
+    db::testing::become_platform(&mut tx).await;
+    let attributed: Option<Uuid> = sqlx::query_scalar(
+        "SELECT conversation_id FROM ai_usage_records WHERE tenant_id=$1 AND id=$2",
+    )
+    .bind(tenant_id)
+    .bind(usage_id)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    assert_eq!(attributed, Some(conversation));
+}
+
+#[tokio::test]
 async fn policy_defaults_delays_tightening_and_rejects_unavailable_categories() {
     let Some(pool) = pool().await else { return };
     let (tenant_id, actor, _) = tenant(&pool, "retention-policy").await;
     let initial = retention::application::policy::get_policy(&pool, tenant_id)
         .await
         .unwrap();
-    assert_eq!(initial.available_categories.len(), 2);
+    assert_eq!(initial.available_categories.len(), 4);
     assert!(!initial.policies[0].enabled);
     assert!(initial.policies[0].period_days.is_none());
     assert!(!initial.policies[1].enabled);
@@ -313,6 +439,16 @@ async fn policy_defaults_delays_tightening_and_rejects_unavailable_categories() 
                 },
                 retention::application::policy::PolicyInput {
                     category: "attachments".into(),
+                    enabled: false,
+                    period_days: None,
+                },
+                retention::application::policy::PolicyInput {
+                    category: "ai_logs".into(),
+                    enabled: false,
+                    period_days: None,
+                },
+                retention::application::policy::PolicyInput {
+                    category: "inactive_customers".into(),
                     enabled: false,
                     period_days: None,
                 },
@@ -346,6 +482,21 @@ async fn policy_defaults_delays_tightening_and_rejects_unavailable_categories() 
                     enabled: false,
                     period_days: None,
                 },
+                retention::application::policy::PolicyInput {
+                    category: "attachments".into(),
+                    enabled: false,
+                    period_days: None,
+                },
+                retention::application::policy::PolicyInput {
+                    category: "ai_logs".into(),
+                    enabled: false,
+                    period_days: None,
+                },
+                retention::application::policy::PolicyInput {
+                    category: "inactive_customers".into(),
+                    enabled: false,
+                    period_days: None,
+                },
             ],
         },
     )
@@ -370,6 +521,16 @@ async fn policy_defaults_delays_tightening_and_rejects_unavailable_categories() 
                     enabled: false,
                     period_days: None,
                 },
+                retention::application::policy::PolicyInput {
+                    category: "ai_logs".into(),
+                    enabled: false,
+                    period_days: None,
+                },
+                retention::application::policy::PolicyInput {
+                    category: "inactive_customers".into(),
+                    enabled: false,
+                    period_days: None,
+                },
             ],
         },
     )
@@ -387,9 +548,882 @@ async fn policy_defaults_delays_tightening_and_rejects_unavailable_categories() 
     .await
     .unwrap();
     assert_eq!(
-        events, 3,
-        "both category changes and cancellation are audited"
+        events, 5,
+        "all four category changes and cancellation are audited"
     );
+}
+
+#[tokio::test]
+async fn ai_log_retention_uses_strict_age_and_preserves_usage_aggregates() {
+    let Some(pool) = pool().await else { return };
+    let (tenant_id, _, membership) = tenant(&pool, "retention-ai-logs").await;
+    let owner = db::testing::seed_pool();
+    let customer = seed_customer(tenant_id, "AI log customer").await;
+    let eligible_conversation = seed_conversation(tenant_id, customer, "closed", true).await;
+    let trigger = seed_message(
+        tenant_id,
+        eligible_conversation,
+        "closed",
+        "private trigger",
+    )
+    .await;
+    let usage: Uuid = sqlx::query_scalar(
+        "INSERT INTO ai_usage_records
+            (tenant_id,conversation_id,provider,model,input_tokens,output_tokens,status,streamed,latency_ms,
+             request_id,request_content,response_content,created_at)
+         VALUES ($1,$2,'openai','gpt-test',17,23,'success',true,41,'corr-usage',
+                 '{\"prompt\":\"private\"}'::jsonb,'private response',now()-interval '60 days')
+         RETURNING id",
+    )
+    .bind(tenant_id)
+    .bind(eligible_conversation)
+    .fetch_one(&owner)
+    .await
+    .unwrap();
+    let generation: Uuid = sqlx::query_scalar(
+        "INSERT INTO ai_generations
+            (tenant_id,conversation_id,trigger_message_id,usage_record_id,provider,model,outcome,
+             latency_ms,request_id,created_at)
+         VALUES ($1,$2,$3,$4,'openai','gpt-test','success',41,'corr-generation',
+                 now()-interval '60 days') RETURNING id",
+    )
+    .bind(tenant_id)
+    .bind(eligible_conversation)
+    .bind(trigger)
+    .bind(usage)
+    .fetch_one(&owner)
+    .await
+    .unwrap();
+    let active_customer = seed_customer(tenant_id, "active AI customer").await;
+    let active_conversation = seed_conversation(tenant_id, active_customer, "open", false).await;
+    let active_trigger =
+        seed_message(tenant_id, active_conversation, "open", "active trigger").await;
+    let active_generation: Uuid = sqlx::query_scalar(
+        "INSERT INTO ai_generations
+            (tenant_id,conversation_id,trigger_message_id,outcome,latency_ms,request_id,created_at)
+         VALUES ($1,$2,$3,'success',9,'active-correlation',now()-interval '60 days') RETURNING id",
+    )
+    .bind(tenant_id)
+    .bind(active_conversation)
+    .bind(active_trigger)
+    .fetch_one(&owner)
+    .await
+    .unwrap();
+    let held_customer = seed_customer(tenant_id, "held AI customer").await;
+    let held_conversation = seed_conversation(tenant_id, held_customer, "closed", true).await;
+    sqlx::query(
+        "UPDATE conversations SET legal_hold_at=now(),legal_hold_by_membership_id=$3,
+             legal_hold_reason='retention test' WHERE tenant_id=$1 AND id=$2",
+    )
+    .bind(tenant_id)
+    .bind(held_conversation)
+    .bind(membership)
+    .execute(&owner)
+    .await
+    .unwrap();
+    let held_trigger = seed_message(tenant_id, held_conversation, "closed", "held trigger").await;
+    let held_generation: Uuid = sqlx::query_scalar(
+        "INSERT INTO ai_generations
+            (tenant_id,conversation_id,trigger_message_id,outcome,latency_ms,request_id,created_at)
+         VALUES ($1,$2,$3,'success',7,'held-correlation',now()-interval '60 days') RETURNING id",
+    )
+    .bind(tenant_id)
+    .bind(held_conversation)
+    .bind(held_trigger)
+    .fetch_one(&owner)
+    .await
+    .unwrap();
+    let mut held_usage_ids = Vec::new();
+    for round in 0..2 {
+        let id: Uuid = sqlx::query_scalar(
+            "INSERT INTO ai_usage_records
+                (tenant_id,conversation_id,provider,model,input_tokens,output_tokens,status,streamed,
+                 latency_ms,request_id,request_content,response_content,created_at)
+             VALUES ($1,$2,'openai','gpt-test',3,4,'success',false,5,$3,
+                     '{\"prompt\":\"held round\"}'::jsonb,'held response',now()-interval '60 days')
+             RETURNING id",
+        )
+        .bind(tenant_id)
+        .bind(held_conversation)
+        .bind(format!("held-round-{round}"))
+        .fetch_one(&owner)
+        .await
+        .unwrap();
+        held_usage_ids.push(id);
+    }
+    let customer_held = seed_customer(tenant_id, "customer held AI customer").await;
+    sqlx::query(
+        "UPDATE customers SET legal_hold_at=now(),legal_hold_by_membership_id=$3,
+             legal_hold_reason='retention test' WHERE tenant_id=$1 AND id=$2",
+    )
+    .bind(tenant_id)
+    .bind(customer_held)
+    .bind(membership)
+    .execute(&owner)
+    .await
+    .unwrap();
+    let customer_held_conversation =
+        seed_conversation(tenant_id, customer_held, "closed", true).await;
+    let customer_held_trigger = seed_message(
+        tenant_id,
+        customer_held_conversation,
+        "closed",
+        "customer-held trigger",
+    )
+    .await;
+    let customer_held_generation: Uuid = sqlx::query_scalar(
+        "INSERT INTO ai_generations
+            (tenant_id,conversation_id,trigger_message_id,outcome,latency_ms,request_id,created_at)
+         VALUES ($1,$2,$3,'success',8,'customer-held-correlation',now()-interval '60 days')
+         RETURNING id",
+    )
+    .bind(tenant_id)
+    .bind(customer_held_conversation)
+    .bind(customer_held_trigger)
+    .fetch_one(&owner)
+    .await
+    .unwrap();
+    let unattributed_usage: Uuid = sqlx::query_scalar(
+        "INSERT INTO ai_usage_records
+            (tenant_id,provider,model,input_tokens,output_tokens,status,streamed,latency_ms,
+             request_id,request_content,response_content,created_at)
+         VALUES ($1,'anthropic','claude-test',5,8,'success',false,12,'unattributed-correlation',
+                 '{\"prompt\":\"unattributed\"}'::jsonb,'unattributed response',now()-interval '60 days')
+         RETURNING id",
+    )
+    .bind(tenant_id)
+    .fetch_one(&owner)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO tenant_retention_policies (tenant_id,category,enabled,period_days)
+         VALUES ($1,'ai_logs',true,30)",
+    )
+    .bind(tenant_id)
+    .execute(&owner)
+    .await
+    .unwrap();
+
+    let before: (i64, i64) = sqlx::query_as(
+        "SELECT sum(input_tokens)::bigint,sum(output_tokens)::bigint FROM ai_usage_records WHERE tenant_id=$1",
+    )
+    .bind(tenant_id)
+    .fetch_one(&owner)
+    .await
+    .unwrap();
+    let preserved_usage_before: PreservedAiUsageFields = sqlx::query_as(
+        "SELECT provider,model,input_tokens,output_tokens,status,streamed,latency_ms,created_at
+         FROM ai_usage_records WHERE tenant_id=$1 AND id=$2",
+    )
+    .bind(tenant_id)
+    .bind(usage)
+    .fetch_one(&owner)
+    .await
+    .unwrap();
+    let preserved_generation_before: PreservedAiGenerationFields = sqlx::query_as(
+        "SELECT usage_record_id,provider,model,outcome,latency_ms,created_at
+         FROM ai_generations WHERE tenant_id=$1 AND id=$2",
+    )
+    .bind(tenant_id)
+    .bind(generation)
+    .fetch_one(&owner)
+    .await
+    .unwrap();
+    let aggregate_from = Utc::now() - chrono::Duration::days(100);
+    let aggregate_to = Utc::now() + chrono::Duration::days(1);
+    let ai_summary_before =
+        ai::usage::summary(&pool, tenant_id, Some(aggregate_from), Some(aggregate_to))
+            .await
+            .unwrap();
+    let analytics_tokens_before =
+        analytics::queries::token_totals(&pool, tenant_id, aggregate_from, aggregate_to)
+            .await
+            .unwrap();
+    let billing_tokens_before =
+        billing::queries::token_usage(&pool, tenant_id, aggregate_from, aggregate_to)
+            .await
+            .unwrap();
+    let billing_conversations_before =
+        billing::queries::conversation_usage(&pool, tenant_id, aggregate_from, aggregate_to)
+            .await
+            .unwrap();
+    let platform_usage_before =
+        platform::queries::ai_usage_totals(&pool, aggregate_from, aggregate_to)
+            .await
+            .unwrap();
+    let platform_provider_before =
+        platform::queries::provider_metrics(&pool, aggregate_from, aggregate_to)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|row| {
+                (
+                    row.provider,
+                    row.total,
+                    row.successes,
+                    row.failures,
+                    row.input_tokens,
+                    row.output_tokens,
+                    row.p50_latency_ms,
+                    row.p95_latency_ms,
+                )
+            })
+            .collect::<Vec<_>>();
+    let sla_today = Utc::now().date_naive();
+    let sla_before = escalations::sla::breach_rate_periods(
+        &pool,
+        tenant_id,
+        sla_today - chrono::Duration::days(100),
+        sla_today,
+    )
+    .await
+    .unwrap();
+    let mut scan = db::UnitOfWork::begin_for_tenant(&pool, tenant_id)
+        .await
+        .unwrap();
+    let (candidate_records, _candidate_cursor) = ai::retention::retention_candidates(
+        scan.conn(),
+        tenant_id,
+        Utc::now() - chrono::Duration::days(30),
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(
+        candidate_records.len() >= 7,
+        "expected linked, unattributed, held, and active AI candidates, got {candidate_records:?}"
+    );
+    scan.rollback().await.unwrap();
+    for _ in 0..2 {
+        assert!(
+            retention::infrastructure::worker::process_one_for_tenant_with_storage(
+                &pool,
+                Some(tenant_id),
+                &server::retention_ports::NotificationPort,
+                &storage::InMemoryStorage::default(),
+            )
+            .await
+            .unwrap()
+        );
+    }
+    let runs: Vec<(String, i32, i32, i32, i32)> = sqlx::query_as(
+        "SELECT status,scanned,anonymized,skipped,failed FROM retention_batch_outcomes
+         WHERE tenant_id=$1 AND category='ai_logs' ORDER BY started_at",
+    )
+    .bind(tenant_id)
+    .fetch_all(&owner)
+    .await
+    .unwrap();
+    assert_eq!(
+        runs.first().map(|row| (row.1, row.2, row.3, row.4)),
+        Some((7, 2, 5, 0))
+    );
+    let (request_id, request_content, response_content, tokens, usage_marker): AiUsageRetentionRow =
+        sqlx::query_as(
+            "SELECT request_id,request_content,response_content,input_tokens,content_expired_at
+         FROM ai_usage_records WHERE tenant_id=$1 AND id=$2",
+        )
+        .bind(tenant_id)
+        .bind(usage)
+        .fetch_one(&owner)
+        .await
+        .unwrap();
+    assert!(
+        request_id.is_none() && request_content.is_none() && response_content.is_none(),
+        "AI row content was not cleared: request_id={request_id:?}, request_content={request_content:?}, response_content={response_content:?}, marker={usage_marker:?}"
+    );
+    assert_eq!(tokens, 17);
+    assert!(usage_marker.is_some());
+    let preserved_usage_after: PreservedAiUsageFields = sqlx::query_as(
+        "SELECT provider,model,input_tokens,output_tokens,status,streamed,latency_ms,created_at
+         FROM ai_usage_records WHERE tenant_id=$1 AND id=$2",
+    )
+    .bind(tenant_id)
+    .bind(usage)
+    .fetch_one(&owner)
+    .await
+    .unwrap();
+    assert_eq!(preserved_usage_before, preserved_usage_after);
+    let unattributed_preserved: bool = sqlx::query_scalar(
+        "SELECT request_id='unattributed-correlation'
+                AND request_content->>'prompt'='unattributed'
+                AND response_content='unattributed response' AND content_expired_at IS NULL
+         FROM ai_usage_records WHERE tenant_id=$1 AND id=$2",
+    )
+    .bind(tenant_id)
+    .bind(unattributed_usage)
+    .fetch_one(&owner)
+    .await
+    .unwrap();
+    assert!(
+        unattributed_preserved,
+        "unattributed AI content must remain because no conversation or hold can be proven"
+    );
+    let held_rounds_preserved: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM ai_usage_records WHERE tenant_id=$1 AND id=ANY($2)
+           AND request_id LIKE 'held-round-%' AND request_content->>'prompt'='held round'
+           AND response_content='held response' AND content_expired_at IS NULL",
+    )
+    .bind(tenant_id)
+    .bind(&held_usage_ids)
+    .fetch_one(&owner)
+    .await
+    .unwrap();
+    assert_eq!(
+        held_rounds_preserved, 2,
+        "every call in a held multi-call generation stays intact"
+    );
+    let (generation_request, generation_marker): (Option<String>, Option<chrono::DateTime<Utc>>) =
+        sqlx::query_as(
+            "SELECT request_id,content_expired_at FROM ai_generations WHERE tenant_id=$1 AND id=$2",
+        )
+        .bind(tenant_id)
+        .bind(generation)
+        .fetch_one(&owner)
+        .await
+        .unwrap();
+    assert!(generation_request.is_none() && generation_marker.is_some());
+    let preserved_generation_after: PreservedAiGenerationFields = sqlx::query_as(
+        "SELECT usage_record_id,provider,model,outcome,latency_ms,created_at
+         FROM ai_generations WHERE tenant_id=$1 AND id=$2",
+    )
+    .bind(tenant_id)
+    .bind(generation)
+    .fetch_one(&owner)
+    .await
+    .unwrap();
+    assert_eq!(preserved_generation_before, preserved_generation_after);
+    let active_request: Option<String> =
+        sqlx::query_scalar("SELECT request_id FROM ai_generations WHERE tenant_id=$1 AND id=$2")
+            .bind(tenant_id)
+            .bind(active_generation)
+            .fetch_one(&owner)
+            .await
+            .unwrap();
+    assert_eq!(active_request.as_deref(), Some("active-correlation"));
+    let held_request: Option<String> =
+        sqlx::query_scalar("SELECT request_id FROM ai_generations WHERE tenant_id=$1 AND id=$2")
+            .bind(tenant_id)
+            .bind(held_generation)
+            .fetch_one(&owner)
+            .await
+            .unwrap();
+    assert_eq!(held_request.as_deref(), Some("held-correlation"));
+    let customer_held_request: Option<String> =
+        sqlx::query_scalar("SELECT request_id FROM ai_generations WHERE tenant_id=$1 AND id=$2")
+            .bind(tenant_id)
+            .bind(customer_held_generation)
+            .fetch_one(&owner)
+            .await
+            .unwrap();
+    assert_eq!(
+        customer_held_request.as_deref(),
+        Some("customer-held-correlation")
+    );
+    let after: (i64, i64) = sqlx::query_as(
+        "SELECT sum(input_tokens)::bigint,sum(output_tokens)::bigint FROM ai_usage_records WHERE tenant_id=$1",
+    )
+    .bind(tenant_id)
+    .fetch_one(&owner)
+    .await
+    .unwrap();
+    assert_eq!(before, after);
+    let ai_summary_after =
+        ai::usage::summary(&pool, tenant_id, Some(aggregate_from), Some(aggregate_to))
+            .await
+            .unwrap();
+    assert_eq!(
+        (
+            ai_summary_before.calls,
+            ai_summary_before.input_tokens,
+            ai_summary_before.output_tokens,
+            ai_summary_before.unreported_calls,
+        ),
+        (
+            ai_summary_after.calls,
+            ai_summary_after.input_tokens,
+            ai_summary_after.output_tokens,
+            ai_summary_after.unreported_calls,
+        )
+    );
+    assert_eq!(
+        analytics_tokens_before,
+        analytics::queries::token_totals(&pool, tenant_id, aggregate_from, aggregate_to)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        billing_tokens_before,
+        billing::queries::token_usage(&pool, tenant_id, aggregate_from, aggregate_to)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        billing_conversations_before,
+        billing::queries::conversation_usage(&pool, tenant_id, aggregate_from, aggregate_to)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        platform_usage_before,
+        platform::queries::ai_usage_totals(&pool, aggregate_from, aggregate_to)
+            .await
+            .unwrap()
+    );
+    let platform_provider_after =
+        platform::queries::provider_metrics(&pool, aggregate_from, aggregate_to)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|row| {
+                (
+                    row.provider,
+                    row.total,
+                    row.successes,
+                    row.failures,
+                    row.input_tokens,
+                    row.output_tokens,
+                    row.p50_latency_ms,
+                    row.p95_latency_ms,
+                )
+            })
+            .collect::<Vec<_>>();
+    assert_eq!(platform_provider_before, platform_provider_after);
+    let sla_after = escalations::sla::breach_rate_periods(
+        &pool,
+        tenant_id,
+        sla_today - chrono::Duration::days(100),
+        sla_today,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        (
+            sla_before.total.first_response.handoffs,
+            sla_before.total.first_response.breaches,
+            sla_before.total.resolution.handoffs,
+            sla_before.total.resolution.breaches,
+        ),
+        (
+            sla_after.total.first_response.handoffs,
+            sla_after.total.first_response.breaches,
+            sla_after.total.resolution.handoffs,
+            sla_after.total.resolution.breaches,
+        )
+    );
+}
+
+#[tokio::test]
+async fn ai_log_cutoff_excludes_a_row_at_the_exact_boundary() {
+    let Some(pool) = pool().await else { return };
+    let (tenant_id, _, _) = tenant(&pool, "retention-ai-boundary").await;
+    let (other_tenant, _, _) = tenant(&pool, "retention-ai-wrong-tenant").await;
+    let owner = db::testing::seed_pool();
+    let cutoff: chrono::DateTime<Utc> = sqlx::query_scalar("SELECT now()-interval '30 days'")
+        .fetch_one(&owner)
+        .await
+        .unwrap();
+    let boundary: Uuid = sqlx::query_scalar(
+        "INSERT INTO ai_usage_records
+            (tenant_id,provider,model,status,streamed,latency_ms,created_at)
+         VALUES ($1,'openai','gpt-test','success',false,1,$2) RETURNING id",
+    )
+    .bind(tenant_id)
+    .bind(cutoff)
+    .fetch_one(&owner)
+    .await
+    .unwrap();
+    let mut work = db::UnitOfWork::begin_for_tenant(&pool, tenant_id)
+        .await
+        .unwrap();
+    let (candidates, _) = ai::retention::retention_candidates(work.conn(), tenant_id, cutoff, None)
+        .await
+        .unwrap();
+    assert!(candidates.iter().all(|candidate| candidate.id != boundary));
+    work.rollback().await.unwrap();
+    let mut wrong_tenant = db::UnitOfWork::begin_for_tenant(&pool, other_tenant)
+        .await
+        .unwrap();
+    let (candidates, _) =
+        ai::retention::retention_candidates(wrong_tenant.conn(), other_tenant, cutoff, None)
+            .await
+            .unwrap();
+    assert!(candidates.iter().all(|candidate| candidate.id != boundary));
+    wrong_tenant.rollback().await.unwrap();
+}
+
+#[tokio::test]
+async fn inactive_customer_retention_uses_customer_message_activity_and_all_guards() {
+    let Some(pool) = pool().await else { return };
+    let (tenant_id, _, membership) = tenant(&pool, "retention-inactive-customers").await;
+    let owner = db::testing::seed_pool();
+    let eligible: Uuid = sqlx::query_scalar(
+        "INSERT INTO customers (tenant_id,display_name,email,phone,created_at)
+         VALUES ($1,'stale profile','stale@example.test','555',now()-interval '60 days') RETURNING id",
+    )
+    .bind(tenant_id)
+    .fetch_one(&owner)
+    .await
+    .unwrap();
+    let identifier: Uuid = sqlx::query_scalar(
+        "INSERT INTO customer_channel_identifiers (tenant_id,customer_id,channel,identifier)
+         VALUES ($1,$2,'telegram','stale-id') RETURNING id",
+    )
+    .bind(tenant_id)
+    .bind(eligible)
+    .fetch_one(&owner)
+    .await
+    .unwrap();
+    let recent = seed_customer(tenant_id, "recent activity").await;
+    sqlx::query(
+        "UPDATE customers SET created_at=now()-interval '60 days' WHERE tenant_id=$1 AND id=$2",
+    )
+    .bind(tenant_id)
+    .bind(recent)
+    .execute(&owner)
+    .await
+    .unwrap();
+    let recent_conversation = seed_conversation(tenant_id, recent, "closed", true).await;
+    let recent_message: Uuid = sqlx::query_scalar(
+        "INSERT INTO messages (tenant_id,conversation_id,kind,body,created_at)
+         VALUES ($1,$2,'customer','new activity',now()-interval '10 days') RETURNING id",
+    )
+    .bind(tenant_id)
+    .bind(recent_conversation)
+    .fetch_one(&owner)
+    .await
+    .unwrap();
+    let active = seed_customer(tenant_id, "active conversation").await;
+    sqlx::query(
+        "UPDATE customers SET created_at=now()-interval '60 days' WHERE tenant_id=$1 AND id=$2",
+    )
+    .bind(tenant_id)
+    .bind(active)
+    .execute(&owner)
+    .await
+    .unwrap();
+    seed_conversation(tenant_id, active, "pending", false).await;
+    let held = seed_customer(tenant_id, "held conversation").await;
+    sqlx::query(
+        "UPDATE customers SET created_at=now()-interval '60 days' WHERE tenant_id=$1 AND id=$2",
+    )
+    .bind(tenant_id)
+    .bind(held)
+    .execute(&owner)
+    .await
+    .unwrap();
+    let erasure_pending = seed_customer(tenant_id, "erasure pending").await;
+    sqlx::query(
+        "UPDATE customers SET created_at=now()-interval '60 days',erasure_pending_at=now()
+         WHERE tenant_id=$1 AND id=$2",
+    )
+    .bind(tenant_id)
+    .bind(erasure_pending)
+    .execute(&owner)
+    .await
+    .unwrap();
+    let held_conversation = seed_conversation(tenant_id, held, "closed", true).await;
+    sqlx::query(
+        "UPDATE conversations SET legal_hold_at=now(),legal_hold_by_membership_id=$3,
+             legal_hold_reason='retention test' WHERE tenant_id=$1 AND id=$2",
+    )
+    .bind(tenant_id)
+    .bind(held_conversation)
+    .bind(membership)
+    .execute(&owner)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO tenant_retention_policies (tenant_id,category,enabled,period_days)
+         VALUES ($1,'inactive_customers',true,30)",
+    )
+    .bind(tenant_id)
+    .execute(&owner)
+    .await
+    .unwrap();
+    let mut filter_work = db::UnitOfWork::begin_for_tenant(&pool, tenant_id)
+        .await
+        .unwrap();
+    let filtered = conversations::retention::inactive_customer_candidates(
+        filter_work.conn(),
+        tenant_id,
+        &[eligible, recent, active, held],
+        Utc::now() - chrono::Duration::days(30),
+    )
+    .await
+    .unwrap();
+    assert_eq!(filtered, vec![eligible]);
+    filter_work.rollback().await.unwrap();
+    let aggregate_from = Utc::now() - chrono::Duration::days(100);
+    let aggregate_to = Utc::now() + chrono::Duration::days(1);
+    let conversation_counts_before = analytics::queries::conversation_counts(
+        &pool,
+        tenant_id,
+        aggregate_from,
+        aggregate_to,
+        None,
+    )
+    .await
+    .unwrap();
+    let billing_conversations_before =
+        billing::queries::conversation_usage(&pool, tenant_id, aggregate_from, aggregate_to)
+            .await
+            .unwrap();
+    for _ in 0..2 {
+        assert!(
+            retention::infrastructure::worker::process_one_for_tenant_with_storage(
+                &pool,
+                Some(tenant_id),
+                &server::retention_ports::NotificationPort,
+                &storage::InMemoryStorage::default(),
+            )
+            .await
+            .unwrap()
+        );
+    }
+    let (name, email, phone, metadata, marker): (
+        String,
+        Option<String>,
+        Option<String>,
+        serde_json::Value,
+        Option<chrono::DateTime<Utc>>,
+    ) = sqlx::query_as(
+        "SELECT display_name,email,phone,metadata,retention_anonymized_at FROM customers
+         WHERE tenant_id=$1 AND id=$2",
+    )
+    .bind(tenant_id)
+    .bind(eligible)
+    .fetch_one(&owner)
+    .await
+    .unwrap();
+    assert_eq!(name, "[retained customer]");
+    assert!(
+        email.is_none()
+            && phone.is_none()
+            && metadata.as_object().is_some_and(serde_json::Map::is_empty)
+    );
+    assert!(marker.is_some());
+    let identifiers_left: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM customer_channel_identifiers WHERE tenant_id=$1 AND id=$2",
+    )
+    .bind(tenant_id)
+    .bind(identifier)
+    .fetch_one(&owner)
+    .await
+    .unwrap();
+    assert_eq!(identifiers_left, 0);
+    sqlx::query(
+        "UPDATE customers SET display_name='returning customer' WHERE tenant_id=$1 AND id=$2",
+    )
+    .bind(tenant_id)
+    .bind(eligible)
+    .execute(&owner)
+    .await
+    .unwrap();
+    let rearmed: Option<chrono::DateTime<Utc>> = sqlx::query_scalar(
+        "SELECT retention_anonymized_at FROM customers WHERE tenant_id=$1 AND id=$2",
+    )
+    .bind(tenant_id)
+    .bind(eligible)
+    .fetch_one(&owner)
+    .await
+    .unwrap();
+    assert!(
+        rearmed.is_none(),
+        "profile update must re-arm inactivity retention"
+    );
+    let mut rearm_work = db::UnitOfWork::begin_for_tenant(&pool, tenant_id)
+        .await
+        .unwrap();
+    assert!(!conversations::retention::customer_retention_eligibility(
+        rearm_work.conn(),
+        tenant_id,
+        eligible,
+        Utc::now() - chrono::Duration::days(30),
+    )
+    .await
+    .unwrap());
+    rearm_work.rollback().await.unwrap();
+    sqlx::query("UPDATE customers SET retention_anonymized_at=now() WHERE tenant_id=$1 AND id=$2")
+        .bind(tenant_id)
+        .bind(eligible)
+        .execute(&owner)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO customer_channel_identifiers (tenant_id,customer_id,channel,identifier)
+         VALUES ($1,$2,'telegram','returning-id')",
+    )
+    .bind(tenant_id)
+    .bind(eligible)
+    .execute(&owner)
+    .await
+    .unwrap();
+    let (identifier_marker, activity_at): (
+        Option<chrono::DateTime<Utc>>,
+        Option<chrono::DateTime<Utc>>,
+    ) = sqlx::query_as(
+        "SELECT retention_anonymized_at,retention_activity_at FROM customers
+         WHERE tenant_id=$1 AND id=$2",
+    )
+    .bind(tenant_id)
+    .bind(eligible)
+    .fetch_one(&owner)
+    .await
+    .unwrap();
+    assert!(identifier_marker.is_none() && activity_at.is_some());
+    for protected in [recent, active, held, erasure_pending] {
+        let (name, marker): (String, Option<chrono::DateTime<Utc>>) = sqlx::query_as(
+            "SELECT display_name,retention_anonymized_at FROM customers WHERE tenant_id=$1 AND id=$2",
+        )
+        .bind(tenant_id)
+        .bind(protected)
+        .fetch_one(&owner)
+        .await
+        .unwrap();
+        assert_ne!(name, "[retained customer]");
+        assert!(marker.is_none());
+    }
+    let still_customer_message: String =
+        sqlx::query_scalar("SELECT body FROM messages WHERE tenant_id=$1 AND id=$2")
+            .bind(tenant_id)
+            .bind(recent_message)
+            .fetch_one(&owner)
+            .await
+            .unwrap();
+    assert_eq!(still_customer_message, "new activity");
+    assert_eq!(
+        conversation_counts_before,
+        analytics::queries::conversation_counts(
+            &pool,
+            tenant_id,
+            aggregate_from,
+            aggregate_to,
+            None,
+        )
+        .await
+        .unwrap()
+    );
+    assert_eq!(
+        billing_conversations_before,
+        billing::queries::conversation_usage(&pool, tenant_id, aggregate_from, aggregate_to)
+            .await
+            .unwrap()
+    );
+}
+
+#[tokio::test]
+async fn inactive_customer_cutoff_is_strict_and_wrong_tenant_stays_ineligible() {
+    let Some(pool) = pool().await else { return };
+    let (tenant_id, _, _) = tenant(&pool, "retention-inactive-boundary").await;
+    let (other_tenant, _, _) = tenant(&pool, "retention-inactive-wrong-tenant").await;
+    let cutoff: chrono::DateTime<Utc> = sqlx::query_scalar("SELECT now()-interval '30 days'")
+        .fetch_one(&db::testing::seed_pool())
+        .await
+        .unwrap();
+    let customer: Uuid = sqlx::query_scalar(
+        "INSERT INTO customers (tenant_id,display_name,created_at)
+         VALUES ($1,'exact boundary',$2) RETURNING id",
+    )
+    .bind(tenant_id)
+    .bind(cutoff)
+    .fetch_one(&db::testing::seed_pool())
+    .await
+    .unwrap();
+    let mut work = db::UnitOfWork::begin_for_tenant(&pool, tenant_id)
+        .await
+        .unwrap();
+    assert!(!conversations::retention::customer_retention_eligibility(
+        work.conn(),
+        tenant_id,
+        customer,
+        cutoff
+    )
+    .await
+    .unwrap());
+    work.rollback().await.unwrap();
+    let mut wrong_tenant = db::UnitOfWork::begin_for_tenant(&pool, other_tenant)
+        .await
+        .unwrap();
+    assert!(!conversations::retention::customer_retention_eligibility(
+        wrong_tenant.conn(),
+        other_tenant,
+        customer,
+        cutoff
+    )
+    .await
+    .unwrap());
+    wrong_tenant.rollback().await.unwrap();
+}
+
+#[tokio::test]
+async fn erasure_pending_customer_wins_serialization_against_retention() {
+    let Some(pool) = pool().await else { return };
+    let (tenant_id, _, _) = tenant(&pool, "retention-erasure-serialization").await;
+    let owner = db::testing::seed_pool();
+    let customer = seed_customer(tenant_id, "erasure wins").await;
+    sqlx::query(
+        "UPDATE customers SET created_at=now()-interval '60 days' WHERE tenant_id=$1 AND id=$2",
+    )
+    .bind(tenant_id)
+    .bind(customer)
+    .execute(&owner)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO tenant_retention_policies (tenant_id,category,enabled,period_days)
+         VALUES ($1,'inactive_customers',true,30)",
+    )
+    .bind(tenant_id)
+    .execute(&owner)
+    .await
+    .unwrap();
+
+    let mut erasure = db::UnitOfWork::begin_for_tenant(&pool, tenant_id)
+        .await
+        .unwrap();
+    assert!(
+        customers::retention::lock_for_retention(erasure.conn(), tenant_id, customer)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    sqlx::query("UPDATE customers SET erasure_pending_at=now() WHERE tenant_id=$1 AND id=$2")
+        .bind(tenant_id)
+        .bind(customer)
+        .execute(erasure.conn())
+        .await
+        .unwrap();
+
+    let worker_pool = pool.clone();
+    let mut worker = tokio::spawn(async move {
+        retention::infrastructure::worker::process_one_for_tenant_with_storage(
+            &worker_pool,
+            Some(tenant_id),
+            &server::retention_ports::NotificationPort,
+            &storage::InMemoryStorage::default(),
+        )
+        .await
+    });
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), &mut worker)
+            .await
+            .is_err(),
+        "retention should wait for the customer owner lock"
+    );
+    erasure.commit().await.unwrap();
+    assert!(worker.await.unwrap().unwrap());
+    let (name, marker, pending): (String, Option<chrono::DateTime<Utc>>, bool) = sqlx::query_as(
+        "SELECT display_name,retention_anonymized_at,erasure_pending_at IS NOT NULL
+         FROM customers WHERE tenant_id=$1 AND id=$2",
+    )
+    .bind(tenant_id)
+    .bind(customer)
+    .fetch_one(&owner)
+    .await
+    .unwrap();
+    assert_eq!(name, "erasure wins");
+    assert!(marker.is_none() && pending);
 }
 
 #[tokio::test]
@@ -2175,4 +3209,48 @@ async fn executable_tool_requests_defer_scrubbing_until_they_end() {
             .await
             .unwrap();
     assert_eq!(arguments, serde_json::json!({}));
+}
+
+#[tokio::test]
+async fn inactive_customer_empty_filtered_page_records_no_outcome() {
+    let Some(pool) = pool().await else { return };
+    let (tenant_id, _, _) = tenant(&pool, "retention-inactive-empty-page").await;
+    let owner = db::testing::seed_pool();
+    let customer = seed_customer(tenant_id, "active customer").await;
+    sqlx::query(
+        "UPDATE customers SET created_at=now()-interval '60 days' WHERE tenant_id=$1 AND id=$2",
+    )
+    .bind(tenant_id)
+    .bind(customer)
+    .execute(&owner)
+    .await
+    .unwrap();
+    seed_conversation(tenant_id, customer, "pending", false).await;
+    sqlx::query(
+        "INSERT INTO tenant_retention_policies (tenant_id,category,enabled,period_days)
+         VALUES ($1,'inactive_customers',true,30)",
+    )
+    .bind(tenant_id)
+    .execute(&owner)
+    .await
+    .unwrap();
+    assert!(
+        retention::infrastructure::worker::process_one_for_tenant_with_storage(
+            &pool,
+            Some(tenant_id),
+            &server::retention_ports::NotificationPort,
+            &storage::InMemoryStorage::default(),
+        )
+        .await
+        .unwrap()
+    );
+    let outcome_count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM retention_batch_outcomes
+         WHERE tenant_id=$1 AND category='inactive_customers'",
+    )
+    .bind(tenant_id)
+    .fetch_one(&owner)
+    .await
+    .unwrap();
+    assert_eq!(outcome_count, 0);
 }

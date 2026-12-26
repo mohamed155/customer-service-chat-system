@@ -32,6 +32,142 @@ pub struct ExpirationCandidatePage {
 
 pub const MAX_SCANNED: i64 = 100;
 
+/// Locks a customer's conversations in ascending ID order and checks the inactive-customer
+/// retention guards. The caller must already hold the customer row lock.
+pub async fn customer_retention_eligibility(
+    conn: &mut PgConnection,
+    tenant_id: Uuid,
+    customer_id: Uuid,
+    cutoff: chrono::DateTime<chrono::Utc>,
+) -> sqlx::Result<bool> {
+    let rows: Vec<(Uuid, bool, String)> = sqlx::query_as(
+        "SELECT id, legal_hold_at IS NOT NULL, status FROM conversations
+         WHERE tenant_id=$1 AND customer_id=$2 ORDER BY id FOR UPDATE",
+    )
+    .bind(tenant_id)
+    .bind(customer_id)
+    .fetch_all(&mut *conn)
+    .await?;
+    if rows
+        .iter()
+        .any(|(_, held, status)| *held || !matches!(status.as_str(), "resolved" | "closed"))
+    {
+        return Ok(false);
+    }
+    let latest_customer_message: Option<chrono::DateTime<chrono::Utc>> = sqlx::query_scalar(
+        "SELECT max(m.created_at) FROM messages m
+         JOIN conversations c ON c.tenant_id=m.tenant_id AND c.id=m.conversation_id
+         WHERE c.tenant_id=$1 AND c.customer_id=$2 AND m.kind='customer'",
+    )
+    .bind(tenant_id)
+    .bind(customer_id)
+    .fetch_one(&mut *conn)
+    .await?;
+    let Some(created_at) = customers::retention::created_at(conn, tenant_id, customer_id).await?
+    else {
+        return Ok(false);
+    };
+    let activity_at: Option<chrono::DateTime<chrono::Utc>> =
+        customers::retention::activity_at(conn, tenant_id, customer_id).await?;
+    let age_anchor = latest_customer_message
+        .unwrap_or(created_at)
+        .max(activity_at.unwrap_or(created_at));
+    Ok(age_anchor < cutoff)
+}
+
+/// Filters an already bounded customer page without taking conversation locks. The worker locks
+/// only returned customer rows, then calls `customer_retention_eligibility` to lock and recheck.
+pub async fn inactive_customer_candidates(
+    conn: &mut PgConnection,
+    tenant_id: Uuid,
+    customer_ids: &[Uuid],
+    cutoff: chrono::DateTime<chrono::Utc>,
+) -> sqlx::Result<Vec<Uuid>> {
+    sqlx::query_scalar(
+        "SELECT page.customer_id FROM unnest($2::uuid[]) AS page(customer_id)
+         WHERE NOT EXISTS (
+             SELECT 1 FROM conversations c
+              WHERE c.tenant_id=$1 AND c.customer_id=page.customer_id
+                AND (c.legal_hold_at IS NOT NULL OR c.status NOT IN ('resolved','closed'))
+         )
+           AND NOT EXISTS (
+             SELECT 1 FROM messages m
+             JOIN conversations c ON c.tenant_id=m.tenant_id AND c.id=m.conversation_id
+              WHERE c.tenant_id=$1 AND c.customer_id=page.customer_id
+                AND m.kind='customer' AND m.created_at >= $3
+         )
+         ORDER BY page.customer_id",
+    )
+    .bind(tenant_id)
+    .bind(customer_ids)
+    .bind(cutoff)
+    .fetch_all(conn)
+    .await
+}
+
+/// Locks all linked customer rows first and then conversations in ascending ID order.
+/// Attributed AI data is protected by either hold or any active/unknown conversation status.
+pub async fn ai_log_eligibility(
+    conn: &mut PgConnection,
+    tenant_id: Uuid,
+    conversation_ids: &[Uuid],
+) -> sqlx::Result<bool> {
+    if conversation_ids.is_empty() {
+        return Ok(true);
+    }
+    let mut parents: Vec<(Uuid, Option<Uuid>)> = sqlx::query_as(
+        "SELECT id, customer_id FROM conversations WHERE tenant_id=$1 AND id=ANY($2)
+         ORDER BY customer_id NULLS FIRST, id",
+    )
+    .bind(tenant_id)
+    .bind(conversation_ids)
+    .fetch_all(&mut *conn)
+    .await?;
+    if parents.len() != conversation_ids.len() {
+        return Ok(false);
+    }
+    let mut customer_ids: Vec<Uuid> = parents
+        .iter()
+        .filter_map(|(_, customer)| *customer)
+        .collect();
+    customer_ids.sort_unstable();
+    customer_ids.dedup();
+    for customer_id in customer_ids {
+        let Some(hold) =
+            customers::customer_privacy::lock_retention_hold(conn, tenant_id, customer_id).await?
+        else {
+            return Ok(false);
+        };
+        if hold.held_at.is_some() {
+            return Ok(false);
+        }
+    }
+    parents.sort_by_key(|(id, _)| *id);
+    for (id, expected_customer) in parents {
+        let row: Option<(Option<Uuid>, bool, String)> = sqlx::query_as(
+            "SELECT customer_id, legal_hold_at IS NOT NULL, status FROM conversations
+             WHERE tenant_id=$1 AND id=$2 FOR UPDATE",
+        )
+        .bind(tenant_id)
+        .bind(id)
+        .fetch_optional(&mut *conn)
+        .await?;
+        let Some((locked_customer_id, held, status)) = row else {
+            return Ok(false);
+        };
+        if locked_customer_id != expected_customer {
+            return Ok(false);
+        }
+        if held
+            || matches!(status.as_str(), "open" | "pending")
+            || !matches!(status.as_str(), "resolved" | "closed")
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AttachmentDeletionIntent {
     pub attachment_id: Uuid,

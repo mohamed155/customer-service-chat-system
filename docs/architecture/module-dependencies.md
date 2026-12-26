@@ -20,7 +20,7 @@ the `module-boundaries` step of the Backend workflow). To change a rule or accep
 | `authz` | flat | `identity` | `ai`, `customers`, `knowledge`, `notifications`, `privacy`, `retention`, `tenancy` | – |
 | `billing` | layered | `email`, `identity`, `tenancy` | `ai` | `billing_checkouts`, `billing_emails`, `billing_plans`, `billing_provider_events`, `billing_transactions`, `tenant_subscriptions` |
 | `conversations` | layered | `customers`, `identity`, `integrations`, `tenancy` | `ai`, `escalations`, `feedback`, `notifications`, `privacy`, `retention`, `tools`, `whatsapp`, `widgets` | `conversations`, `message_attachments`, `message_citations`, `messages` |
-| `customers` | flat | `authz`, `identity`, `tenancy` | `conversations`, `privacy`, `tools`, `whatsapp`, `widgets` | `customer_channel_identifiers`, `customers` |
+| `customers` | flat | `authz`, `identity`, `tenancy` | `conversations`, `privacy`, `privacy`, `retention`, `tools`, `whatsapp`, `widgets` | `customer_channel_identifiers`, `customers` |
 | `email` | flat | – | `billing`, `identity`, `notifications`, `tenancy` | – |
 | `escalations` | flat | `conversations`, `identity`, `tenancy`, `tools` | `notifications`, `privacy`, `retention`, `widgets` | `agent_availability`, `agent_skills`, `escalations`, `routing_settings`, `skills`, `sla_breaches`, `sla_settings` |
 | `feedback` | flat | `conversations`, `tenancy`, `widgets` | `privacy`, `retention` | `conversation_feedback` |
@@ -29,12 +29,12 @@ the `module-boundaries` step of the Backend workflow). To change a rule or accep
 | `knowledge` | flat | `authz`, `identity`, `tenancy` | – | `knowledge_categories`, `knowledge_chunks`, `knowledge_documents`, `knowledge_index_state`, `knowledge_item_tags`, `knowledge_items` |
 | `notifications` | flat | `authz`, `conversations`, `email`, `escalations`, `identity`, `tenancy`, `tools` | – | `notification_email_defaults`, `notification_email_deliveries`, `notification_email_digests`, `notification_email_preferences`, `notification_email_suppressions`, `notifications` |
 | `platform` | flat | `identity`, `tenancy` | – | – |
-| `privacy` | flat | `ai`, `authz`, `conversations`, `customers`, `escalations`, `feedback`, `identity`, `integrations`, `tenancy`, `tools`, `whatsapp`, `widgets` | – | `privacy_request_steps`, `privacy_requests` |
-| `retention` | layered | `ai`, `authz`, `conversations`, `escalations`, `feedback`, `identity`, `tenancy`, `tools`, `whatsapp` | – | `retention_batch_outcomes`, `tenant_retention_policies` |
+| `privacy` | flat | `ai`, `authz`, `conversations`, `customers`, `customers`, `escalations`, `feedback`, `identity`, `integrations`, `tenancy`, `tools`, `whatsapp`, `widgets` | – | `privacy_request_steps`, `privacy_requests` |
+| `retention` | layered | `ai`, `authz`, `conversations`, `customers`, `escalations`, `feedback`, `identity`, `tenancy`, `tools`, `whatsapp`, `widgets` | – | `retention_batch_outcomes`, `tenant_retention_policies` |
 | `tenancy` | layered | `authz`, `email`, `identity` | `ai`, `analytics`, `audit`, `billing`, `conversations`, `customers`, `escalations`, `feedback`, `integrations`, `knowledge`, `notifications`, `platform`, `privacy`, `retention`, `tools`, `whatsapp`, `widgets` | `platform_access_sessions`, `tenant_invitations`, `tenant_memberships`, `tenant_rate_limit_overrides`, `tenants` |
 | `tools` | flat | `conversations`, `customers`, `identity`, `tenancy` | `escalations`, `notifications`, `privacy`, `retention` | `tenant_tool_policies`, `tenant_tools`, `tool_requests` |
 | `whatsapp` | flat | `conversations`, `customers`, `integrations`, `tenancy` | `privacy`, `retention` | `whatsapp_message_meta` |
-| `widgets` | flat | `conversations`, `customers`, `escalations`, `identity`, `tenancy` | `feedback`, `privacy` | `widget_instances`, `widget_sessions` |
+| `widgets` | flat | `conversations`, `customers`, `escalations`, `identity`, `tenancy` | `feedback`, `privacy`, `retention` | `widget_instances`, `widget_sessions` |
 
 Shared tables, owned by no module: `outbox_events`, `secret_keks`.
 
@@ -87,6 +87,7 @@ flowchart LR
   privacy --> authz
   privacy --> conversations
   privacy --> customers
+  privacy --> customers
   privacy --> escalations
   privacy --> feedback
   privacy --> identity
@@ -98,12 +99,14 @@ flowchart LR
   retention --> ai
   retention --> authz
   retention --> conversations
+  retention --> customers
   retention --> escalations
   retention --> feedback
   retention --> identity
   retention --> tenancy
   retention --> tools
   retention --> whatsapp
+  retention --> widgets
   tenancy --> authz
   tenancy --> email
   tenancy --> identity

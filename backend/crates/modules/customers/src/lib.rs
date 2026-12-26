@@ -97,6 +97,7 @@ pub mod audit;
 pub mod directory;
 pub mod model;
 pub mod queries;
+pub mod retention;
 pub mod routes;
 
 /// Returns whether an active customer belongs to the supplied tenant.

@@ -1484,6 +1484,7 @@ dependencies = [
  "audit-log",
  "authz",
  "axum",
+ "chrono",
  "db",
  "http-body-util",
  "identity",
@@ -4119,6 +4120,7 @@ dependencies = [
  "axum",
  "chrono",
  "conversations",
+ "customers",
  "db",
  "escalations",
  "feedback",
@@ -4135,6 +4137,7 @@ dependencies = [
  "utoipa",
  "uuid",
  "whatsapp",
+ "widgets",
 ]
 
 [[package]]

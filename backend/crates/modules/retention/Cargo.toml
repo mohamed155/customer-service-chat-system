@@ -17,6 +17,7 @@ serde_json.workspace = true
 sqlx = { workspace = true, features = ["postgres", "uuid", "chrono"] }
 tenancy = { path = "../tenancy" }
 conversations = { path = "../conversations" }
+customers = { path = "../customers" }
 escalations = { path = "../escalations" }
 feedback = { path = "../feedback" }
 tools = { path = "../tools" }
@@ -28,6 +29,7 @@ tracing.workspace = true
 utoipa.workspace = true
 uuid.workspace = true
 storage = { path = "../../shared/storage" }
+widgets = { path = "../widgets" }
 
 [lints]
 workspace = true

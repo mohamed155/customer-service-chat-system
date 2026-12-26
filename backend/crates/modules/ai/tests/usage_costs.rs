@@ -75,6 +75,7 @@ async fn write_usage(pool: &PgPool, tenant_id: Uuid, usage: UsageSpec<'_>) -> Uu
         pool,
         ai::usage::UsageWrite {
             tenant_id,
+            conversation_id: None,
             provider: usage.provider.into(),
             model: usage.model.into(),
             input_tokens: usage.input_tokens,

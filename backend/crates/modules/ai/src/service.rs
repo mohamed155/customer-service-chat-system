@@ -15,6 +15,7 @@ const RETRY_BASE_MS: &[u64] = &[200, 1000];
 pub struct AiCallContext {
     pub tenant_id: Uuid,
     pub request_id: Option<String>,
+    pub conversation_id: Option<Uuid>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -375,6 +376,7 @@ impl AiService {
             Ok(ai_result) => {
                 let w = usage::UsageWrite {
                     tenant_id: ctx.tenant_id,
+                    conversation_id: ctx.conversation_id,
                     provider: ai_result.provider.clone(),
                     model: ai_result.model.clone(),
                     input_tokens: ai_result.usage.input.map(|v| v as i32),
@@ -406,6 +408,7 @@ impl AiService {
             }) => {
                 let w = usage::UsageWrite {
                     tenant_id: ctx.tenant_id,
+                    conversation_id: ctx.conversation_id,
                     provider: provider.clone(),
                     model: model.clone(),
                     input_tokens: None,
@@ -499,6 +502,7 @@ impl AiService {
             Ok(ai_result) => {
                 let w = usage::UsageWrite {
                     tenant_id: ctx.tenant_id,
+                    conversation_id: ctx.conversation_id,
                     provider: ai_result.provider.clone(),
                     model: ai_result.model.clone(),
                     input_tokens: ai_result.usage.input.map(|v| v as i32),
@@ -530,6 +534,7 @@ impl AiService {
             }) => {
                 let w = usage::UsageWrite {
                     tenant_id: ctx.tenant_id,
+                    conversation_id: ctx.conversation_id,
                     provider: provider.clone(),
                     model: model.clone(),
                     input_tokens: None,
@@ -620,6 +625,7 @@ impl AiService {
 
                 let w = usage::UsageWrite {
                     tenant_id: ctx.tenant_id,
+                    conversation_id: ctx.conversation_id,
                     provider: provider_name,
                     model: response.model.clone(),
                     input_tokens: response.usage.input.map(|v| v as i32),
@@ -645,6 +651,7 @@ impl AiService {
             Err(err) => {
                 let w = usage::UsageWrite {
                     tenant_id: ctx.tenant_id,
+                    conversation_id: ctx.conversation_id,
                     provider: provider_name.clone(),
                     model: req.model.clone(),
                     input_tokens: None,
@@ -784,6 +791,7 @@ impl AiService {
             // Record usage
             let w = usage::UsageWrite {
                 tenant_id: ctx.tenant_id,
+                conversation_id: ctx.conversation_id,
                 provider: complete_result.provider.clone(),
                 model: complete_result.model.clone(),
                 input_tokens: complete_result.usage.input.map(|v| v as i32),
@@ -824,6 +832,7 @@ impl AiService {
         let pool = pool.clone();
         let registry = self.0.registry.clone();
         let ctx_tenant_id = ctx.tenant_id;
+        let ctx_conversation_id = ctx.conversation_id;
         let ctx_request_id = request_id;
         let input_system = input.system.clone();
         let input_messages = input.messages.clone();
@@ -894,6 +903,7 @@ impl AiService {
                                         if tx.send(AiStreamEvent::Delta(text)).await.is_err() {
                                             let w = usage::UsageWrite {
                                                 tenant_id: ctx_tenant_id,
+                                                conversation_id: ctx_conversation_id,
                                                 provider: attempt.provider.clone(),
                                                 model: attempt.model.clone(),
                                                 input_tokens: None,
@@ -940,6 +950,7 @@ impl AiService {
 
                                         let w = usage::UsageWrite {
                                             tenant_id: ctx_tenant_id,
+                                            conversation_id: ctx_conversation_id,
                                             provider: attempt.provider.clone(),
                                             model,
                                             input_tokens: usage.input.map(|v| v as i32),
@@ -994,6 +1005,7 @@ impl AiService {
                                         }
                                         let w = usage::UsageWrite {
                                             tenant_id: ctx_tenant_id,
+                                            conversation_id: ctx_conversation_id,
                                             provider: attempt.provider.clone(),
                                             model: attempt.model.clone(),
                                             input_tokens: None,
@@ -1068,6 +1080,7 @@ impl AiService {
                 if let Some((provider, model)) = streamed_from.take() {
                     let w = usage::UsageWrite {
                         tenant_id: ctx_tenant_id,
+                        conversation_id: ctx_conversation_id,
                         provider,
                         model,
                         input_tokens: None,
@@ -1115,6 +1128,7 @@ impl AiService {
                 if let Some((cat, provider, model)) = last_provider_error {
                     let w = usage::UsageWrite {
                         tenant_id: ctx_tenant_id,
+                        conversation_id: ctx_conversation_id,
                         provider: provider.clone(),
                         model: model.clone(),
                         input_tokens: None,
@@ -1219,6 +1233,7 @@ impl AiService {
 
             let w = usage::UsageWrite {
                 tenant_id: ctx.tenant_id,
+                conversation_id: ctx.conversation_id,
                 provider: complete_result.provider.clone(),
                 model: complete_result.model.clone(),
                 input_tokens: complete_result.usage.input.map(|v| v as i32),
@@ -1256,6 +1271,7 @@ impl AiService {
         let pool = pool.clone();
         let registry = self.0.registry.clone();
         let ctx_tenant_id = ctx.tenant_id;
+        let ctx_conversation_id = ctx.conversation_id;
         let ctx_request_id = request_id;
         let input_system = input.system.clone();
         let input_messages = input.messages.clone();
@@ -1307,6 +1323,7 @@ impl AiService {
                                 if tx.send(AiStreamEvent::Delta(text)).await.is_err() {
                                     let w = usage::UsageWrite {
                                         tenant_id: ctx_tenant_id,
+                                        conversation_id: ctx_conversation_id,
                                         provider: attempt.provider.clone(),
                                         model: attempt.model.clone(),
                                         input_tokens: None,
@@ -1353,6 +1370,7 @@ impl AiService {
 
                                 let w = usage::UsageWrite {
                                     tenant_id: ctx_tenant_id,
+                                    conversation_id: ctx_conversation_id,
                                     provider: attempt.provider.clone(),
                                     model,
                                     input_tokens: usage.input.map(|v| v as i32),
@@ -1389,6 +1407,7 @@ impl AiService {
                             Err(err) => {
                                 let w = usage::UsageWrite {
                                     tenant_id: ctx_tenant_id,
+                                    conversation_id: ctx_conversation_id,
                                     provider: attempt.provider.clone(),
                                     model: attempt.model.clone(),
                                     input_tokens: None,
@@ -1430,6 +1449,7 @@ impl AiService {
 
                     let w = usage::UsageWrite {
                         tenant_id: ctx_tenant_id,
+                        conversation_id: ctx_conversation_id,
                         provider: attempt.provider.clone(),
                         model: attempt.model.clone(),
                         input_tokens: None,
@@ -1476,6 +1496,7 @@ impl AiService {
                     );
                     let w = usage::UsageWrite {
                         tenant_id: ctx_tenant_id,
+                        conversation_id: ctx_conversation_id,
                         provider: attempt.provider.clone(),
                         model: attempt.model.clone(),
                         input_tokens: None,
