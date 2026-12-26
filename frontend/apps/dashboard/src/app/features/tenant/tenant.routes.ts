@@ -245,6 +245,15 @@ export const TENANT_ROUTES: Routes = [
         data: { pageTitle: 'slaSettings' },
         title: PAGE_TITLES.slaSettings.title,
       },
+      {
+        path: APP_PATHS.tenant.settingsRetention,
+        loadComponent: () =>
+          import('./settings/retention/retention-settings.component').then(
+            (m) => m.RetentionSettingsComponent,
+          ),
+        data: { pageTitle: 'retentionSettings' },
+        title: PAGE_TITLES.retentionSettings.title,
+      },
     ],
   },
   {

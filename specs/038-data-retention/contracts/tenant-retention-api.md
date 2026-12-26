@@ -36,7 +36,7 @@ Request: `{ "held": true|false, "reason": "optional bounded text" }`. Response r
 
 If an attachment has a durable storage deletion intent in progress, the hold write returns 409 `attachment_deletion_in_progress`, leaves hold state unchanged, and may be retried after that intent settles. This avoids a hold becoming effective after object bytes have irreversibly been removed.
 
-Reopening a conversation before an attachment intent is leased cancels that intent. A reopen while a leased object deletion is in progress is rejected by the database fence so bytes cannot be removed from a conversation that has just become active.
+Reopening a conversation is accepted even when an attachment deletion intent has already been leased. An unleased intent is cancelled; a leased object deletion may finish because the object deletion has already crossed its durable lease fence.
 
 ## MOH-101 erasure
 

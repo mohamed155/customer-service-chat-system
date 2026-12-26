@@ -73,6 +73,7 @@ pub struct DetailRecord {
     pub feedback_rating: Option<i16>,
     pub feedback_comment: Option<String>,
     pub feedback_submitted_at: Option<DateTime<Utc>>,
+    pub legal_hold_since: Option<DateTime<Utc>>,
     pub version: i64,
 }
 

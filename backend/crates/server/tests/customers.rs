@@ -860,6 +860,8 @@ async fn get_customer_returns_full_detail_with_contact_identifiers_metadata_and_
 
     let body = body_json(response).await;
     let data = &body["data"];
+    assert_eq!(data["legal_hold"], false);
+    assert!(data["legal_hold_since"].is_null());
     assert_eq!(data["id"].as_str().unwrap(), customer_id.to_string());
     assert_eq!(
         data["display_name"].as_str().unwrap(),
@@ -915,6 +917,24 @@ async fn get_customer_returns_full_detail_with_contact_identifiers_metadata_and_
 
     assert!(data["created_at"].is_string(), "created_at missing");
     assert!(data["updated_at"].is_string(), "updated_at missing");
+
+    sqlx::query(
+        "UPDATE customers SET legal_hold_at = now(),
+             legal_hold_by_membership_id = (SELECT id FROM tenant_memberships WHERE tenant_id = $1 AND user_id = $3),
+             legal_hold_reason = 'read regression test'
+         WHERE tenant_id = $1 AND id = $2",
+    )
+        .bind(tenant_id)
+        .bind(customer_id)
+        .bind(user_id)
+        .execute(&db::testing::seed_pool())
+        .await
+        .expect("seed legal hold");
+    let held = body_json(get_customer_detail(&pool, user_id, tenant_id, customer_id).await).await;
+    assert_eq!(held["data"]["legal_hold"], true);
+    assert!(held["data"]["legal_hold_since"].is_string());
+    assert!(held["data"].get("legal_hold_reason").is_none());
+    assert!(held["data"].get("legal_hold_by_membership_id").is_none());
 }
 
 #[tokio::test]

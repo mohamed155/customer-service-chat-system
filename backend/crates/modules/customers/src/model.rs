@@ -49,6 +49,10 @@ pub struct CustomerDetail {
     pub updated_at: sqlx::types::chrono::DateTime<sqlx::types::chrono::Utc>,
     pub erasure_pending_at: Option<sqlx::types::chrono::DateTime<sqlx::types::chrono::Utc>>,
     pub erased_at: Option<sqlx::types::chrono::DateTime<sqlx::types::chrono::Utc>>,
+    /// Whether retention is currently suspended by a legal hold.
+    pub legal_hold: bool,
+    /// Time the current legal hold was set, omitted when no hold is active.
+    pub legal_hold_since: Option<sqlx::types::chrono::DateTime<sqlx::types::chrono::Utc>>,
     pub identifiers: Vec<ChannelIdentifier>,
     pub metadata: BTreeMap<String, String>,
 }

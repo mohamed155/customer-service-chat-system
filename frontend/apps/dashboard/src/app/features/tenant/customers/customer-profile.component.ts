@@ -43,6 +43,8 @@ import { ErrorReferenceComponent } from '../../../shared/components/error-refere
 import { LocaleService } from '../../../core/i18n/locale.service';
 import { marker } from '../../../core/i18n/marker';
 import { TranslocoPipe, provideTranslocoScope } from '@jsverse/transloco';
+import { LegalHoldControlsComponent } from '../../../shared/components/legal-hold-controls/legal-hold-controls.component';
+import { RetentionApiService } from '../../../core/api/retention-api.service';
 
 @Component({
   selector: 'app-customer-profile',
@@ -58,6 +60,7 @@ import { TranslocoPipe, provideTranslocoScope } from '@jsverse/transloco';
     EmptyStateComponent,
     ErrorReferenceComponent,
     LoadingStateComponent,
+    LegalHoldControlsComponent,
     PageContainerComponent,
     PageHeaderComponent,
     SectionHeaderComponent,
@@ -230,6 +233,7 @@ export class CustomerProfileComponent {
   private readonly locale = inject(LocaleService);
   private readonly api = inject(CustomersApiService);
   private readonly permissions = inject(PermissionsService);
+  private readonly retentionApi = inject(RetentionApiService);
 
   protected readonly customer = this.store.customer;
   protected readonly conversations = this.store.conversations;
@@ -268,6 +272,18 @@ export class CustomerProfileComponent {
   });
 
   protected readonly canManage = computed(() => this.permissions.has('customers.manage'));
+  protected readonly canManageHold = computed(
+    () => this.canManage() && this.permissions.has('settings.manage'),
+  );
+  protected readonly holdBusy = signal<boolean | null>(null);
+  protected readonly holdStatusKey = signal<string | null>(null);
+  protected readonly holdErrorKey = signal<string | null>(null);
+  protected readonly holdCurrent = signal<{ held: boolean; since: string | null } | null>(null);
+  protected readonly holdReason = signal('');
+  private holdSubjectId: string | null = null;
+  private holdGeneration = 0;
+  private holdRecordRevision = 0;
+  private lastHoldCustomer: CustomerDetail | null = null;
 
   protected readonly showEditDialog = signal(false);
   protected readonly dialogSubmitting = signal(false);
@@ -275,8 +291,76 @@ export class CustomerProfileComponent {
 
   private readonly destroyRef = inject(DestroyRef);
 
+  protected changeHold(event: { held: boolean; reason: string }): void {
+    if (!this.canManageHold() || this.holdBusy() !== null) return;
+    const subjectId = this.holdSubjectId;
+    if (!subjectId) return;
+    if (this.store.customerId() !== subjectId || this.store.customer()?.id !== subjectId) return;
+    const generation = this.holdGeneration;
+    const recordRevision = this.holdRecordRevision;
+    this.holdBusy.set(event.held);
+    this.holdErrorKey.set(null);
+    this.holdStatusKey.set(null);
+    this.retentionApi
+      .setHold('customers', subjectId, event.held, event.reason)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: ({ data }) => {
+          if (
+            generation !== this.holdGeneration ||
+            subjectId !== this.holdSubjectId ||
+            this.destroyRef.destroyed ||
+            this.store.customerId() !== subjectId ||
+            this.store.customer()?.id !== subjectId
+          )
+            return;
+          this.holdBusy.set(null);
+          this.holdCurrent.set({ held: data.held, since: data.held ? data.changedAt : null });
+          if (recordRevision !== this.holdRecordRevision) {
+            this.store.reloadProfile(subjectId);
+          }
+          this.holdStatusKey.set(
+            data.held
+              ? marker('settings.retention.holds.enabled')
+              : marker('settings.retention.holds.disabled'),
+          );
+        },
+        error: (error: ApiError) => {
+          if (
+            generation !== this.holdGeneration ||
+            subjectId !== this.holdSubjectId ||
+            this.destroyRef.destroyed ||
+            this.store.customerId() !== subjectId ||
+            this.store.customer()?.id !== subjectId
+          )
+            return;
+          this.holdBusy.set(null);
+          this.holdErrorKey.set(
+            errorMessageKey(error, {
+              legal_hold_active: marker('settings.retention.errors.legalHoldActive'),
+              attachment_deletion_in_progress: marker(
+                'settings.retention.errors.attachmentDeletionInProgress',
+              ),
+            }),
+          );
+        },
+      });
+  }
+
   constructor() {
+    effect(() => {
+      const customer = this.store.customer();
+      if (customer !== this.lastHoldCustomer) {
+        if (customer?.id === this.holdSubjectId) {
+          this.holdRecordRevision += 1;
+          this.holdCurrent.set(null);
+        }
+        this.lastHoldCustomer = customer;
+      }
+    });
+
     onTenantChange(({ to }) => {
+      this.resetHoldState();
       this.closeEditDialog();
       const id = this.route.snapshot.paramMap.get('id');
       if (id && to) {
@@ -298,9 +382,22 @@ export class CustomerProfileComponent {
         takeUntilDestroyed(this.destroyRef),
       )
       .subscribe((id) => {
+        if (id !== this.holdSubjectId) {
+          this.resetHoldState();
+          this.holdSubjectId = id;
+        }
         this.closeEditDialog();
         this.store.loadProfile(id);
       });
+  }
+
+  private resetHoldState(): void {
+    this.holdGeneration += 1;
+    this.holdBusy.set(null);
+    this.holdStatusKey.set(null);
+    this.holdErrorKey.set(null);
+    this.holdCurrent.set(null);
+    this.holdReason.set('');
   }
 
   protected openEditDialog(): void {

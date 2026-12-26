@@ -489,6 +489,8 @@ async fn customer_export_omits_legal_hold_metadata() {
             "legal_hold_at",
             "legal_hold_by_membership_id",
             "legal_hold_reason",
+            "legal_hold",
+            "legal_hold_since",
         ] {
             assert!(
                 row.get(private_field).is_none(),

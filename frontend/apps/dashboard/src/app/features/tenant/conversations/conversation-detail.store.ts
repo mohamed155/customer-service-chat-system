@@ -294,6 +294,12 @@ export const ConversationDetailStore = signalStore(
         }
       },
 
+      reloadConversation(id: string): void {
+        if (store.openConversationId() === id) {
+          loadDetail(id);
+        }
+      },
+
       handleAiEvent(event: SseEvent): void {
         const convId = store.openConversationId();
         if (!convId) return;

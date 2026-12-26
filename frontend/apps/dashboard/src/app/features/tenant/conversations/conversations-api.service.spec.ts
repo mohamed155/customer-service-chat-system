@@ -150,6 +150,8 @@ describe('ConversationsApiService', () => {
         last_activity_at: '2026-07-13T10:00:00Z',
         created_at: '2026-07-13T09:00:00Z',
         participants: [{ type: 'customer', id: 'cu1', display_name: 'Maya Chen' }],
+        legal_hold: false,
+        legal_hold_since: null,
       };
       api.get.mockReturnValue(of({ data: { data: wire }, requestId: 'req-detail' }));
 
@@ -266,6 +268,8 @@ describe('ConversationsApiService', () => {
         last_activity_at: '2026-07-13T10:00:00Z',
         created_at: '2026-07-13T09:00:00Z',
         participants: [],
+        legal_hold: false,
+        legal_hold_since: null,
       };
       api.patch.mockReturnValue(of({ data: { data: detailWire }, requestId: 'req-patch' }));
 
@@ -294,6 +298,8 @@ describe('ConversationsApiService', () => {
         last_activity_at: '2026-07-13T10:00:00Z',
         created_at: '2026-07-13T09:00:00Z',
         participants: [],
+        legal_hold: false,
+        legal_hold_since: null,
       };
       api.patch.mockReturnValue(of({ data: { data: detailWire } }));
 
@@ -321,6 +327,8 @@ describe('ConversationsApiService', () => {
         participants: [],
         ai_handling: 'platform_ai',
         awaiting_ai_decision: false,
+        legal_hold: false,
+        legal_hold_since: null,
       };
       api.post.mockReturnValue(of({ data: { data: detailWire }, requestId: 'req-ai' }));
 
@@ -379,6 +387,8 @@ describe('ConversationsApiService', () => {
         last_activity_at: '2026-07-13T12:00:00Z',
         created_at: '2026-07-13T12:00:00Z',
         participants: [],
+        legal_hold: false,
+        legal_hold_since: null,
       };
       api.post.mockReturnValue(of({ data: { data: detailWire }, requestId: 'req-create' }));
 

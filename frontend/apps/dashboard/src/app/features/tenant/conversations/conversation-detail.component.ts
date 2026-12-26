@@ -1,10 +1,22 @@
-import { ChangeDetectionStrategy, Component, inject, OnInit, computed } from '@angular/core';
-import { toSignal } from '@angular/core/rxjs-interop';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  DestroyRef,
+  inject,
+  OnInit,
+  computed,
+  effect,
+  signal,
+} from '@angular/core';
+import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 import { ActivatedRoute, Router } from '@angular/router';
-import { map } from 'rxjs';
+import { distinctUntilChanged, filter, map } from 'rxjs';
 import { Permission } from '../../../core/authz/permissions';
 import { PermissionsService } from '../../../core/authz/permissions.service';
-import { ConversationStatus } from '../../../core/api/tenant-api.models';
+import {
+  ConversationDetailEscalation,
+  ConversationStatus,
+} from '../../../core/api/tenant-api.models';
 import { AvatarComponent } from '../../../shared/components/avatar/avatar.component';
 import { ChannelBadgeComponent } from '../../../shared/components/channel-badge/channel-badge.component';
 import { EmptyStateComponent } from '../../../shared/components/empty-state/empty-state.component';
@@ -30,6 +42,8 @@ import { LocaleDatePipe } from '../../../core/i18n/format';
 import { LocaleService } from '../../../core/i18n/locale.service';
 import { marker } from '../../../core/i18n/marker';
 import { TranslocoPipe, provideTranslocoScope } from '@jsverse/transloco';
+import { LegalHoldControlsComponent } from '../../../shared/components/legal-hold-controls/legal-hold-controls.component';
+import { RetentionApiService } from '../../../core/api/retention-api.service';
 
 /** The wording of the errors this page can get beyond the shared ones (WhatsApp send failures). */
 const ERROR_KEYS: ErrorKeyOverrides = {
@@ -62,6 +76,7 @@ const CONFLICT_KEYS = {
     ConversationSummaryComponent,
     EscalationRoutingBannerComponent,
     LoadingStateComponent,
+    LegalHoldControlsComponent,
     SatisfactionBadgeComponent,
     SelectFilterComponent,
     StatusBadgeComponent,
@@ -243,6 +258,7 @@ export class ConversationDetailComponent implements OnInit {
   private readonly router = inject(Router);
   private readonly permissions = inject(PermissionsService);
   private readonly api = inject(ConversationsApiService);
+  private readonly retentionApi = inject(RetentionApiService);
 
   private readonly locale = inject(LocaleService);
 
@@ -274,15 +290,54 @@ export class ConversationDetailComponent implements OnInit {
 
   protected readonly hasManagePerm = () =>
     this.permissions.has('conversations.manage' as Permission);
+  protected readonly canManageHold = () =>
+    this.hasManagePerm() && this.permissions.has('settings.manage');
+  protected readonly holdBusy = signal<boolean | null>(null);
+  protected readonly holdStatusKey = signal<string | null>(null);
+  protected readonly holdErrorKey = signal<string | null>(null);
+  protected readonly holdCurrent = signal<{ held: boolean; since: string | null } | null>(null);
+  protected readonly holdReason = signal('');
+  private readonly destroyRef = inject(DestroyRef);
+  private holdSubjectId: string | null = null;
+  private holdGeneration = 0;
+  private holdRecordRevision = 0;
+  private lastHoldConversation: ConversationDetailEscalation | null = null;
 
   constructor() {
+    effect(() => {
+      const conversation = this.store.conversation();
+      if (conversation !== this.lastHoldConversation) {
+        if (conversation?.id === this.holdSubjectId) {
+          this.holdRecordRevision += 1;
+          this.holdCurrent.set(null);
+        }
+        this.lastHoldConversation = conversation;
+      }
+    });
+
     // The conversation belongs to the workspace that was active; the new one has no such id.
-    onTenantChange(() => this.goBack());
+    onTenantChange(() => {
+      this.resetHoldState();
+      this.holdSubjectId = null;
+      this.goBack();
+    });
   }
 
   ngOnInit(): void {
-    const id = this.route.snapshot.paramMap.get('id');
-    if (id) this.store.openConversation(id);
+    this.route.paramMap
+      .pipe(
+        map((params) => params.get('id')),
+        filter((id): id is string => !!id),
+        distinctUntilChanged(),
+        takeUntilDestroyed(this.destroyRef),
+      )
+      .subscribe((id) => {
+        if (id !== this.holdSubjectId) {
+          this.resetHoldState();
+          this.holdSubjectId = id;
+        }
+        this.store.openConversation(id);
+      });
   }
 
   protected goBack(): void {
@@ -328,5 +383,69 @@ export class ConversationDetailComponent implements OnInit {
   /** Catalog key of the text for an error of this page. */
   protected errorKey(error: ApiError): string {
     return errorMessageKey(error, ERROR_KEYS);
+  }
+
+  protected changeHold(event: { held: boolean; reason: string }, conversationId: string): void {
+    if (!this.canManageHold() || this.holdBusy() !== null) return;
+    if (conversationId !== this.holdSubjectId) return;
+    if (this.store.conversation()?.id !== this.holdSubjectId) return;
+    const generation = this.holdGeneration;
+    const recordRevision = this.holdRecordRevision;
+    this.holdBusy.set(event.held);
+    this.holdErrorKey.set(null);
+    this.holdStatusKey.set(null);
+    this.retentionApi
+      .setHold('conversations', conversationId, event.held, event.reason)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: ({ data }) => {
+          if (
+            generation !== this.holdGeneration ||
+            conversationId !== this.holdSubjectId ||
+            this.destroyRef.destroyed ||
+            this.store.openConversationId() !== conversationId ||
+            this.store.conversation()?.id !== conversationId
+          )
+            return;
+          this.holdBusy.set(null);
+          this.holdCurrent.set({ held: data.held, since: data.held ? data.changedAt : null });
+          if (recordRevision !== this.holdRecordRevision) {
+            this.store.reloadConversation(conversationId);
+          }
+          this.holdStatusKey.set(
+            data.held
+              ? marker('settings.retention.holds.enabled')
+              : marker('settings.retention.holds.disabled'),
+          );
+        },
+        error: (error: ApiError) => {
+          if (
+            generation !== this.holdGeneration ||
+            conversationId !== this.holdSubjectId ||
+            this.destroyRef.destroyed ||
+            this.store.openConversationId() !== conversationId ||
+            this.store.conversation()?.id !== conversationId
+          )
+            return;
+          this.holdBusy.set(null);
+          this.holdErrorKey.set(
+            errorMessageKey(error, {
+              legal_hold_active: marker('settings.retention.errors.legalHoldActive'),
+              attachment_deletion_in_progress: marker(
+                'settings.retention.errors.attachmentDeletionInProgress',
+              ),
+            }),
+          );
+        },
+      });
+  }
+
+  private resetHoldState(): void {
+    this.holdGeneration += 1;
+    this.holdReason.set('');
+    this.holdBusy.set(null);
+    this.holdStatusKey.set(null);
+    this.holdErrorKey.set(null);
+    this.holdCurrent.set(null);
   }
 }

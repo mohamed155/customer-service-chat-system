@@ -208,6 +208,10 @@
       "title": "Service level agreements",
       "subtitle": "Set first response and resolution targets"
     },
+    "retentionSettings": {
+      "title": "Data retention",
+      "subtitle": "Retention policy, legal holds and run history"
+    },
     "team": {
       "title": "Team",
       "subtitle": "Manage team members and invitations"

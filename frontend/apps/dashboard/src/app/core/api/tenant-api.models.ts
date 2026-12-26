@@ -222,6 +222,8 @@ export interface Customer {
 export interface CustomerDetail extends Omit<Customer, 'identifiers' | 'metadata'> {
   readonly identifiers: ChannelIdentifier[];
   readonly metadata: Record<string, string>;
+  readonly legalHold: boolean;
+  readonly legalHoldSince: string | null;
 }
 
 export interface ConversationSummary {
@@ -274,6 +276,8 @@ export interface CustomerDetailWire {
   readonly channels: readonly string[];
   readonly identifiers: readonly ChannelIdentifierWire[];
   readonly metadata: Record<string, string>;
+  readonly legal_hold: boolean;
+  readonly legal_hold_since: string | null;
   readonly created_at: string;
   readonly updated_at: string;
 }
@@ -337,6 +341,8 @@ export function customerDetailFromWire(wire: CustomerDetailWire): CustomerDetail
       identifier: i.identifier,
     })),
     metadata: { ...wire.metadata },
+    legalHold: wire.legal_hold,
+    legalHoldSince: wire.legal_hold_since,
     createdAt: wire.created_at,
     updatedAt: wire.updated_at,
   };
@@ -362,6 +368,8 @@ export interface ConversationDetail extends Conversation {
     readonly comment: string | null;
     readonly submittedAt: string;
   } | null;
+  readonly legalHold: boolean;
+  readonly legalHoldSince: string | null;
 }
 
 export interface RequiredSkillRef {
@@ -586,6 +594,8 @@ export interface ConversationDetailWire extends ConversationWire {
     readonly comment: string | null;
     readonly submitted_at: string;
   } | null;
+  readonly legal_hold: boolean;
+  readonly legal_hold_since: string | null;
 }
 
 export interface CitationWire {
@@ -789,6 +799,8 @@ export function conversationDetailFromWire(wire: ConversationDetailWire): Conver
           submittedAt: wire.feedback.submitted_at,
         }
       : null,
+    legalHold: wire.legal_hold,
+    legalHoldSince: wire.legal_hold_since,
   };
 }
 

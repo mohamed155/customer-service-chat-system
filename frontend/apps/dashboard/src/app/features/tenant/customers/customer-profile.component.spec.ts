@@ -12,6 +12,12 @@ import { ConversationSummary, CustomerDetail } from '../../../core/api/tenant-ap
 import { CustomerProfileComponent } from './customer-profile.component';
 import { CustomerProfileStore } from './customer-profile.store';
 import { CustomersApiService } from '../../../core/api/customers-api.service';
+import { RetentionApiService } from '../../../core/api/retention-api.service';
+import {
+  provideTenantStore,
+  tenantStore,
+  testTenant,
+} from '../../../core/state/testing/tenant-store.testing';
 
 const buildCustomer = (overrides: Partial<CustomerDetail> = {}): CustomerDetail => ({
   id: 'customer-1',
@@ -25,6 +31,8 @@ const buildCustomer = (overrides: Partial<CustomerDetail> = {}): CustomerDetail 
     { id: 'id-2', channel: 'whatsapp', identifier: '+201001234567' },
   ],
   metadata: { plan: 'enterprise', region: 'EMEA' },
+  legalHold: false,
+  legalHoldSince: null,
   createdAt: '2026-07-13T10:00:00Z',
   updatedAt: '2026-07-13T11:00:00Z',
   ...overrides,
@@ -49,6 +57,7 @@ describe('CustomerProfileComponent', () => {
   const notFound = signal(false);
   const customerId = signal<string | null>(null);
   const loadProfile = vi.fn();
+  const reloadProfile = vi.fn();
   const retry = vi.fn();
   const reset = vi.fn();
   const replaceCustomer = vi.fn((value: CustomerDetail) => customer.set(value));
@@ -62,6 +71,7 @@ describe('CustomerProfileComponent', () => {
     notFound,
     customerId,
     loadProfile,
+    reloadProfile,
     retry,
     reset,
     replaceCustomer,
@@ -69,13 +79,17 @@ describe('CustomerProfileComponent', () => {
 
   const mockPermissions = { has: vi.fn().mockReturnValue(true) };
   const mockApi = { updateCustomer: vi.fn() };
+  const mockRetentionApi = { setHold: vi.fn() };
 
   function setup(options: { id?: string; paramMap?: Observable<ParamMap> } = {}) {
     loadProfile.mockReset();
+    reloadProfile.mockReset();
     retry.mockReset();
     reset.mockReset();
     replaceCustomer.mockReset();
     replaceCustomer.mockImplementation((value) => customer.set(value));
+    loadProfile.mockImplementation((id: string) => customerId.set(id));
+    reloadProfile.mockImplementation((id: string) => customerId.set(id));
     customer.set(null);
     conversations.set([]);
     hasMoreConversations.set(false);
@@ -86,6 +100,7 @@ describe('CustomerProfileComponent', () => {
     mockPermissions.has.mockReset();
     mockPermissions.has.mockReturnValue(true);
     mockApi.updateCustomer.mockReset();
+    mockRetentionApi.setHold.mockReset();
 
     const paramMap$ = options.paramMap ?? of(convertToParamMap({ id: options.id ?? 'customer-1' }));
 
@@ -104,6 +119,8 @@ describe('CustomerProfileComponent', () => {
         },
         { provide: PermissionsService, useValue: mockPermissions },
         { provide: CustomersApiService, useValue: mockApi },
+        { provide: RetentionApiService, useValue: mockRetentionApi },
+        provideTenantStore(),
         {
           provide: TenantContextService,
           useValue: { activeTenant: vi.fn().mockReturnValue(null) },
@@ -131,6 +148,191 @@ describe('CustomerProfileComponent', () => {
     await TestBed.compileComponents();
     TestBed.createComponent(CustomerProfileComponent);
     expect(loadProfile).toHaveBeenCalledWith('customer-1');
+  });
+
+  it('ignores a legal-hold response after the customer route changes', async () => {
+    const params = new Subject<ParamMap>();
+    await setup({ id: 'customer-1', paramMap: params });
+    customer.set(buildCustomer());
+    const holdResponse = new Subject<{
+      data: { held: boolean; subjectId: string; changedAt: string };
+    }>();
+    mockRetentionApi.setHold.mockReturnValue(holdResponse);
+    await TestBed.compileComponents();
+    const fixture = TestBed.createComponent(CustomerProfileComponent);
+    fixture.detectChanges();
+    params.next(convertToParamMap({ id: 'customer-1' }));
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    const instance = fixture.componentInstance as unknown as {
+      changeHold(event: { held: boolean; reason: string }): void;
+      holdCurrent(): { held: boolean; since: string | null } | null;
+    };
+    instance.changeHold({ held: true, reason: 'case review' });
+    params.next(convertToParamMap({ id: 'customer-2' }));
+    fixture.detectChanges();
+    holdResponse.next({
+      data: { held: true, subjectId: 'customer-1', changedAt: '2026-01-01T00:00:00Z' },
+    });
+
+    expect(instance.holdCurrent()).toBeNull();
+    expect(mockRetentionApi.setHold).toHaveBeenCalledWith(
+      'customers',
+      'customer-1',
+      true,
+      'case review',
+    );
+  });
+
+  it('clears customer legal-hold state and rejects a late response on tenant switch', async () => {
+    await setup();
+    customer.set(buildCustomer());
+    const response = new Subject<{
+      data: { held: boolean; subjectId: string; changedAt: string };
+    }>();
+    mockRetentionApi.setHold.mockReturnValue(response);
+    await TestBed.compileComponents();
+    const tenants = tenantStore();
+    tenants.activate(testTenant('tenant-a'));
+    const fixture = TestBed.createComponent(CustomerProfileComponent);
+    fixture.detectChanges();
+    const instance = fixture.componentInstance as unknown as {
+      changeHold(event: { held: boolean; reason: string }): void;
+      holdCurrent(): { held: boolean; since: string | null } | null;
+      holdBusy(): boolean | null;
+      holdReason(): string;
+      holdStatusKey(): string | null;
+      holdErrorKey(): string | null;
+    };
+    const reason = (fixture.nativeElement as HTMLElement).querySelector<HTMLInputElement>(
+      '#legal-hold-reason',
+    );
+    if (!reason) throw new Error('Legal-hold reason field should render');
+    reason.value = 'old tenant reason';
+    reason.dispatchEvent(new Event('input'));
+    expect(instance.holdReason()).toBe('old tenant reason');
+    instance.changeHold({ held: true, reason: 'case review' });
+
+    tenants.switchTo(testTenant('tenant-b'));
+    expect(instance.holdReason()).toBe('');
+    fixture.detectChanges();
+    await fixture.whenStable();
+    response.next({
+      data: { held: true, subjectId: 'customer-1', changedAt: '2026-01-01T00:00:00Z' },
+    });
+
+    expect(instance.holdCurrent()).toBeNull();
+    expect(instance.holdBusy()).toBeNull();
+    expect(instance.holdStatusKey()).toBeNull();
+    expect(instance.holdErrorKey()).toBeNull();
+    expect(instance.holdReason()).toBe('');
+  });
+
+  it('drops the local legal-hold override when fresher customer data arrives', async () => {
+    await setup();
+    customer.set(buildCustomer());
+    mockRetentionApi.setHold.mockReturnValue(
+      of({ data: { held: true, subjectId: 'customer-1', changedAt: '2026-07-14T00:00:00Z' } }),
+    );
+    await TestBed.compileComponents();
+    const fixture = TestBed.createComponent(CustomerProfileComponent);
+    fixture.detectChanges();
+    const instance = fixture.componentInstance as unknown as {
+      changeHold(event: { held: boolean; reason: string }): void;
+      holdCurrent(): { held: boolean; since: string | null } | null;
+    };
+    instance.changeHold({ held: true, reason: 'case review' });
+    expect(instance.holdCurrent()?.held).toBe(true);
+
+    customer.set(buildCustomer({ legalHold: false, legalHoldSince: null, version: 2 }));
+    fixture.detectChanges();
+
+    expect(instance.holdCurrent()).toBeNull();
+  });
+
+  it('keeps an in-flight legal-hold write current when fresh customer data replaces the record', async () => {
+    await setup();
+    customer.set(buildCustomer());
+    const pendingWrite = new Subject<{
+      data: { held: boolean; subjectId: string; changedAt: string };
+    }>();
+    mockRetentionApi.setHold
+      .mockReturnValueOnce(
+        of({
+          data: { held: true, subjectId: 'customer-1', changedAt: '2026-07-14T00:00:00Z' },
+        }),
+      )
+      .mockReturnValueOnce(pendingWrite);
+    await TestBed.compileComponents();
+    const fixture = TestBed.createComponent(CustomerProfileComponent);
+    fixture.detectChanges();
+    const instance = fixture.componentInstance as unknown as {
+      changeHold(event: { held: boolean; reason: string }): void;
+      holdCurrent(): { held: boolean; since: string | null } | null;
+      holdBusy(): boolean | null;
+      holdStatusKey(): string | null;
+    };
+
+    instance.changeHold({ held: true, reason: 'case review' });
+    expect(instance.holdCurrent()?.held).toBe(true);
+    instance.changeHold({ held: false, reason: 'case resolved' });
+    customer.set(buildCustomer({ legalHold: true, legalHoldSince: null, version: 2 }));
+    fixture.detectChanges();
+
+    expect(instance.holdCurrent()).toBeNull();
+    expect(instance.holdBusy()).toBe(false);
+    pendingWrite.next({
+      data: { held: false, subjectId: 'customer-1', changedAt: '2026-07-15T00:00:00Z' },
+    });
+    expect(instance.holdCurrent()).toEqual({ held: false, since: null });
+    expect(instance.holdBusy()).toBeNull();
+    expect(instance.holdStatusKey()).toBe('settings.retention.holds.disabled');
+    expect(reloadProfile).toHaveBeenLastCalledWith('customer-1');
+
+    customer.set(buildCustomer({ legalHold: false, legalHoldSince: null, version: 3 }));
+    fixture.detectChanges();
+    expect(instance.holdCurrent()).toBeNull();
+  });
+
+  it('refuses a hold write when the store has switched to another customer', async () => {
+    await setup();
+    customer.set(buildCustomer());
+    await TestBed.compileComponents();
+    const fixture = TestBed.createComponent(CustomerProfileComponent);
+    fixture.detectChanges();
+    customerId.set('customer-2');
+    const instance = fixture.componentInstance as unknown as {
+      changeHold(event: { held: boolean; reason: string }): void;
+    };
+
+    instance.changeHold({ held: true, reason: 'case review' });
+
+    expect(mockRetentionApi.setHold).not.toHaveBeenCalled();
+  });
+
+  it('cancels a late legal-hold callback when the component is destroyed', async () => {
+    await setup();
+    customer.set(buildCustomer());
+    const holdResponse = new Subject<{
+      data: { held: boolean; subjectId: string; changedAt: string };
+    }>();
+    mockRetentionApi.setHold.mockReturnValue(holdResponse);
+    await TestBed.compileComponents();
+    const fixture = TestBed.createComponent(CustomerProfileComponent);
+    fixture.detectChanges();
+    const instance = fixture.componentInstance as unknown as {
+      changeHold(event: { held: boolean; reason: string }): void;
+    };
+    instance.changeHold({ held: true, reason: 'case review' });
+    const loadsBeforeDestroy = loadProfile.mock.calls.length;
+    fixture.destroy();
+
+    holdResponse.next({
+      data: { held: true, subjectId: 'customer-1', changedAt: '2026-01-01T00:00:00Z' },
+    });
+
+    expect(loadProfile).toHaveBeenCalledTimes(loadsBeforeDestroy);
   });
 
   it('renders the loading state while loading and no customer is loaded', async () => {

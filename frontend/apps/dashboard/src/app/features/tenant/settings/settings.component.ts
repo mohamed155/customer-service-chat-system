@@ -150,6 +150,7 @@ export class SettingsComponent {
   protected readonly toolsLink = `/${APP_PATHS.tenant.base}/${APP_PATHS.tenant.settingsTools}`;
   protected readonly notificationPreferencesLink = `/${APP_PATHS.tenant.base}/${APP_PATHS.tenant.settingsNotifications}`;
   protected readonly slaSettingsLink = `/${APP_PATHS.tenant.base}/${APP_PATHS.tenant.settings}/${APP_PATHS.tenant.settingsSla}`;
+  protected readonly retentionSettingsLink = `/${APP_PATHS.tenant.base}/${APP_PATHS.tenant.settings}/${APP_PATHS.tenant.settingsRetention}`;
 
   protected errorKey(error: ApiError | null): string {
     return errorMessageKey(error ?? { code: 'unknown_error', message: '', status: 0 });

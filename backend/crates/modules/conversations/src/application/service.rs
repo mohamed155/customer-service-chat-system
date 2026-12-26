@@ -250,6 +250,8 @@ fn detail_from(
         awaiting_ai_decision: false,
         widget_instance: widget_of(row.widget_instance_id, row.widget_instance_name),
         feedback,
+        legal_hold: row.legal_hold_since.is_some(),
+        legal_hold_since: row.legal_hold_since,
     }
 }
 

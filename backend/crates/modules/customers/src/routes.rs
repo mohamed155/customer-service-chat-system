@@ -416,10 +416,11 @@ pub async fn get_customer(
             Option<sqlx::types::chrono::DateTime<sqlx::types::chrono::Utc>>,
             Option<sqlx::types::chrono::DateTime<sqlx::types::chrono::Utc>>,
             i64,
+            Option<sqlx::types::chrono::DateTime<sqlx::types::chrono::Utc>>,
             serde_json::Value,
         ),
     >(
-        "SELECT id, display_name, email::text AS email, phone, metadata, created_at, updated_at, erasure_pending_at, erased_at, version, \
+        "SELECT id, display_name, email::text AS email, phone, metadata, created_at, updated_at, erasure_pending_at, erased_at, version, legal_hold_at, \
          (SELECT COALESCE(jsonb_agg(jsonb_build_object(\
              'id', identifier.id, 'channel', identifier.channel, 'identifier', identifier.identifier\
          ) ORDER BY identifier.created_at, identifier.id), '[]'::jsonb) \
@@ -455,7 +456,7 @@ pub async fn get_customer(
             .into_response();
     }
 
-    let identifiers: Vec<ChannelIdentifier> = match serde_json::from_value(row.10) {
+    let identifiers: Vec<ChannelIdentifier> = match serde_json::from_value(row.11) {
         Ok(identifiers) => identifiers,
         Err(error) => {
             tracing::error!(%error, "failed to decode customer identifiers");
@@ -481,6 +482,8 @@ pub async fn get_customer(
             updated_at: row.6,
             erasure_pending_at: row.7,
             erased_at: row.8,
+            legal_hold: row.10.is_some(),
+            legal_hold_since: row.10,
             identifiers,
             metadata,
         }
@@ -725,6 +728,8 @@ pub async fn create_customer(
             updated_at,
             erasure_pending_at: None,
             erased_at: None,
+            legal_hold: false,
+            legal_hold_since: None,
             identifiers: inserted_identifiers,
             metadata,
         }
@@ -1013,6 +1018,8 @@ pub async fn update_customer(
                 updated_at: _previous_updated_at,
                 erasure_pending_at: None,
                 erased_at: None,
+                legal_hold: legal_hold_at.is_some(),
+                legal_hold_since: legal_hold_at,
                 identifiers,
                 metadata: metadata_to_map(existing_metadata),
             };
@@ -1347,6 +1354,8 @@ pub async fn update_customer(
             updated_at: final_updated_at,
             erasure_pending_at: None,
             erased_at: None,
+            legal_hold: legal_hold_at.is_some(),
+            legal_hold_since: legal_hold_at,
             identifiers,
             metadata,
         }
