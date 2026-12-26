@@ -11,6 +11,7 @@ use uuid::Uuid;
 #[derive(Debug, Clone)]
 pub struct UsageWrite {
     pub tenant_id: Uuid,
+    pub conversation_id: Option<Uuid>,
     pub provider: String,
     pub model: String,
     pub input_tokens: Option<i32>,
@@ -256,15 +257,16 @@ pub async fn insert(pool: &PgPool, w: UsageWrite) -> Result<Uuid, sqlx::Error> {
 
         sqlx::query_scalar(
             "INSERT INTO ai_usage_records \
-         (tenant_id, provider, model, input_tokens, output_tokens, status, \
+         (tenant_id, conversation_id, provider, model, input_tokens, output_tokens, status, \
           error_category, streamed, latency_ms, request_id, \
           request_content, response_content, cached_read_tokens, cache_write_tokens, \
           credential_scope, cost_micros, cost_currency, price_id, cost_status) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, \
-                 $13, $14, $15, $16, $17, $18, $19) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, \
+                 $14, $15, $16, $17, $18, $19, $20) \
          RETURNING id",
         )
         .bind(w.tenant_id)
+        .bind(w.conversation_id)
         .bind(&w.provider)
         .bind(&w.model)
         .bind(w.input_tokens)

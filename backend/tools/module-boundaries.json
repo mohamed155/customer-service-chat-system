@@ -236,6 +236,7 @@
         "authz",
         "conversations",
         "customers",
+        "customers",
         "escalations",
         "feedback",
         "identity",
@@ -255,12 +256,14 @@
         "ai",
         "authz",
         "conversations",
+        "customers",
         "escalations",
         "feedback",
         "identity",
         "tenancy",
         "tools",
-        "whatsapp"
+        "whatsapp",
+        "widgets"
       ],
       "tables": [
         "tenant_retention_policies",

@@ -3084,7 +3084,7 @@ export interface components {
       usage: components['schemas']['UsageDto'];
     };
     /** @enum {string} */
-    Category: 'conversations_messages' | 'attachments';
+    Category: 'conversations_messages' | 'attachments' | 'ai_logs' | 'inactive_customers';
     ChannelBreakdownItem: {
       channel: string;
       /** Format: int64 */

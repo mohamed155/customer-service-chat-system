@@ -10,6 +10,8 @@ pub const ACTIVATION_DELAY: Duration = Duration::hours(24);
 pub enum Category {
     ConversationsMessages,
     Attachments,
+    AiLogs,
+    InactiveCustomers,
 }
 
 impl Category {
@@ -17,6 +19,8 @@ impl Category {
         match self {
             Self::ConversationsMessages => "conversations_messages",
             Self::Attachments => "attachments",
+            Self::AiLogs => "ai_logs",
+            Self::InactiveCustomers => "inactive_customers",
         }
     }
 
@@ -24,6 +28,8 @@ impl Category {
         match value {
             "conversations_messages" => Some(Self::ConversationsMessages),
             "attachments" => Some(Self::Attachments),
+            "ai_logs" => Some(Self::AiLogs),
+            "inactive_customers" => Some(Self::InactiveCustomers),
             _ => None,
         }
     }

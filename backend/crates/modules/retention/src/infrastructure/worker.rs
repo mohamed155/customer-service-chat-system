@@ -7,6 +7,9 @@ use uuid::Uuid;
 
 use crate::domain::Category;
 
+const CUSTOMER_BATCH_SIZE: usize = 100;
+const CUSTOMER_SCAN_LIMIT: i32 = 500;
+
 pub async fn run(
     pool: PgPool,
     notification_scrubber: Arc<dyn crate::application::NotificationScrubber>,
@@ -59,6 +62,18 @@ pub async fn process_one_for_tenant_with_storage(
         }
         return result;
     }
+    if category == Category::AiLogs.as_str() || category == Category::InactiveCustomers.as_str() {
+        let result =
+            process_ai_or_customer_claimed(pool, tenant_id, category.clone(), lease_token).await;
+        if result.is_err() {
+            if let Err(record_error) =
+                record_batch_failure(pool, tenant_id, &category, lease_token).await
+            {
+                tracing::error!(%record_error, %tenant_id, "failed to persist retention batch failure");
+            }
+        }
+        return result;
+    }
     if category != Category::ConversationsMessages.as_str() {
         return Ok(true);
     }
@@ -78,6 +93,245 @@ pub async fn process_one_for_tenant_with_storage(
         }
     }
     result
+}
+
+async fn process_ai_or_customer_claimed(
+    pool: &PgPool,
+    tenant_id: Uuid,
+    category: String,
+    lease_token: Uuid,
+) -> sqlx::Result<bool> {
+    let mut work = db::UnitOfWork::begin_for_tenant(pool, tenant_id).await?;
+    crate::application::policy::activate_pending_on_conn(
+        work.conn(),
+        tenant_id,
+        None,
+        if category == Category::AiLogs.as_str() {
+            Category::AiLogs
+        } else {
+            Category::InactiveCustomers
+        },
+    )
+    .await?;
+    let row: Option<(bool, Option<i32>, Uuid, Option<Uuid>)> = sqlx::query_as(
+        "SELECT enabled, period_days, lease_token, scan_cursor FROM tenant_retention_policies
+         WHERE tenant_id=$1 AND category=$2 AND lease_token=$3 FOR UPDATE",
+    )
+    .bind(tenant_id)
+    .bind(&category)
+    .bind(lease_token)
+    .fetch_optional(work.conn())
+    .await?;
+    let Some((true, Some(days), _, cursor)) = row else {
+        work.commit().await?;
+        return Ok(true);
+    };
+    let cutoff = Utc::now() - ChronoDuration::days(i64::from(days));
+    let outcome: Uuid = sqlx::query_scalar(
+        "INSERT INTO retention_batch_outcomes (tenant_id,category,cutoff,lease_token)
+         VALUES ($1,$2,$3,$4) RETURNING id",
+    )
+    .bind(tenant_id)
+    .bind(&category)
+    .bind(cutoff)
+    .bind(lease_token)
+    .fetch_one(work.conn())
+    .await?;
+
+    let (scanned, scan_cursor, anonymized, skipped, failed) = if category
+        == Category::AiLogs.as_str()
+    {
+        let (records, next_cursor) =
+            ai::retention::retention_candidates(work.conn(), tenant_id, cutoff, cursor).await?;
+        let scanned = i32::try_from(records.len()).unwrap_or(i32::MAX);
+        let mut anonymized = 0;
+        let mut skipped = 0;
+        let mut failed = 0;
+        for record in records {
+            sqlx::query("SAVEPOINT retention_ai_log")
+                .execute(&mut *work.conn())
+                .await?;
+            let result = async {
+                let conversations =
+                    ai::retention::record_conversation_ids(work.conn(), tenant_id, record).await?;
+                if !conversations::retention::ai_log_eligibility(
+                    work.conn(),
+                    tenant_id,
+                    &conversations,
+                )
+                .await?
+                {
+                    return Ok::<bool, sqlx::Error>(false);
+                }
+                ai::retention::scrub_record(work.conn(), tenant_id, record, cutoff).await
+            }
+            .await;
+            match result {
+                Ok(true) => {
+                    sqlx::query("RELEASE SAVEPOINT retention_ai_log")
+                        .execute(&mut *work.conn())
+                        .await?;
+                    anonymized += 1;
+                }
+                Ok(false) => {
+                    sqlx::query("RELEASE SAVEPOINT retention_ai_log")
+                        .execute(&mut *work.conn())
+                        .await?;
+                    skipped += 1;
+                }
+                Err(error) => {
+                    tracing::warn!(%error, %tenant_id, record_id=%record.id, "AI retention item failed");
+                    sqlx::query("ROLLBACK TO SAVEPOINT retention_ai_log")
+                        .execute(&mut *work.conn())
+                        .await?;
+                    sqlx::query("RELEASE SAVEPOINT retention_ai_log")
+                        .execute(&mut *work.conn())
+                        .await?;
+                    failed += 1;
+                }
+            }
+        }
+        (scanned, next_cursor, anonymized, skipped, failed)
+    } else {
+        let mut scan_cursor = cursor;
+        let mut scanned = 0_i32;
+        let mut skipped = 0_i32;
+        let mut customers = Vec::with_capacity(CUSTOMER_BATCH_SIZE);
+        while scanned < CUSTOMER_SCAN_LIMIT && customers.len() < CUSTOMER_BATCH_SIZE {
+            let (customer_page, next_cursor) =
+                customers::retention::candidates(work.conn(), tenant_id, cutoff, scan_cursor)
+                    .await?;
+            if customer_page.is_empty() {
+                scan_cursor = None;
+                break;
+            }
+            scanned += i32::try_from(customer_page.len()).unwrap_or(i32::MAX);
+            scan_cursor = next_cursor;
+            let eligible = conversations::retention::inactive_customer_candidates(
+                work.conn(),
+                tenant_id,
+                &customer_page,
+                cutoff,
+            )
+            .await?;
+            skipped += i32::try_from(customer_page.len().saturating_sub(eligible.len()))
+                .unwrap_or(i32::MAX);
+            let remaining_capacity = CUSTOMER_BATCH_SIZE - customers.len();
+            if eligible.len() > remaining_capacity {
+                customers.extend(eligible.iter().take(remaining_capacity).copied());
+                scan_cursor = eligible.get(remaining_capacity - 1).copied();
+            } else {
+                customers.extend(eligible);
+            }
+        }
+        if scanned == 0 {
+            sqlx::query("DELETE FROM retention_batch_outcomes WHERE tenant_id=$1 AND id=$2")
+                .bind(tenant_id)
+                .bind(outcome)
+                .execute(work.conn())
+                .await?;
+            sqlx::query(
+                "UPDATE tenant_retention_policies SET lease_token=NULL,lease_until=NULL,scan_cursor=NULL,
+                    next_run_at=now()+interval '1 day',updated_at=now()
+                 WHERE tenant_id=$1 AND category=$2 AND lease_token=$3",
+            )
+            .bind(tenant_id)
+            .bind(&category)
+            .bind(lease_token)
+            .execute(work.conn())
+            .await?;
+            work.commit().await?;
+            return Ok(true);
+        }
+        let mut anonymized = 0;
+        let mut failed = 0;
+        for customer_id in customers {
+            sqlx::query("SAVEPOINT retention_customer")
+                .execute(&mut *work.conn())
+                .await?;
+            let result = async {
+                let Some(customer) =
+                    customers::retention::lock_for_retention(work.conn(), tenant_id, customer_id)
+                        .await?
+                else {
+                    return Ok::<bool, sqlx::Error>(false);
+                };
+                if customer.held
+                    || customer.erasure_pending
+                    || customer.erased
+                    || customer.already_anonymized
+                {
+                    return Ok(false);
+                }
+                if !conversations::retention::customer_retention_eligibility(
+                    work.conn(),
+                    tenant_id,
+                    customer_id,
+                    cutoff,
+                )
+                .await?
+                {
+                    return Ok(false);
+                }
+                let done =
+                    customers::retention::anonymize(work.conn(), tenant_id, customer_id, cutoff)
+                        .await?;
+                if done {
+                    widgets::customer_privacy::erase_customer(work.conn(), tenant_id, customer_id)
+                        .await?;
+                }
+                Ok(done)
+            }
+            .await;
+            match result {
+                Ok(true) => {
+                    sqlx::query("RELEASE SAVEPOINT retention_customer")
+                        .execute(&mut *work.conn())
+                        .await?;
+                    anonymized += 1;
+                }
+                Ok(false) => {
+                    sqlx::query("RELEASE SAVEPOINT retention_customer")
+                        .execute(&mut *work.conn())
+                        .await?;
+                    skipped += 1;
+                }
+                Err(error) => {
+                    tracing::warn!(%error, %tenant_id, %customer_id, "customer retention item failed");
+                    sqlx::query("ROLLBACK TO SAVEPOINT retention_customer")
+                        .execute(&mut *work.conn())
+                        .await?;
+                    sqlx::query("RELEASE SAVEPOINT retention_customer")
+                        .execute(&mut *work.conn())
+                        .await?;
+                    failed += 1;
+                }
+            }
+        }
+        (scanned, scan_cursor, anonymized, skipped, failed)
+    };
+    sqlx::query(
+        "UPDATE retention_batch_outcomes SET status='completed',completed_at=now(),
+            scanned=$3,anonymized=$4,skipped=$5,failed=$6
+         WHERE tenant_id=$1 AND id=$2 AND lease_token=$7 AND status='running'",
+    )
+    .bind(tenant_id)
+    .bind(outcome)
+    .bind(scanned)
+    .bind(anonymized)
+    .bind(skipped)
+    .bind(failed)
+    .bind(lease_token)
+    .execute(work.conn())
+    .await?;
+    sqlx::query(
+        "UPDATE tenant_retention_policies SET lease_token=NULL,lease_until=NULL,scan_cursor=$4,
+            next_run_at=CASE WHEN $4::uuid IS NULL THEN now()+interval '1 day' ELSE NULL END,updated_at=now()
+         WHERE tenant_id=$1 AND category=$2 AND lease_token=$3",
+    )
+    .bind(tenant_id).bind(&category).bind(lease_token).bind(scan_cursor).execute(work.conn()).await?;
+    work.commit().await?;
+    Ok(true)
 }
 
 async fn process_claimed(

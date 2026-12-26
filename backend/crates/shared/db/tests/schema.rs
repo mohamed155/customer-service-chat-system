@@ -171,6 +171,19 @@ async fn run_migrations_succeeds() {
         (127, "validate attachment retention"),
         (128, "retention abandoned outcomes"),
         (129, "retention running outcome index"),
+        (130, "ai customer retention"),
+        (131, "validate ai customer retention"),
+        (132, "ai customer retention indexes"),
+        (133, "retention claim ai categories"),
+        (134, "customer retention activity"),
+        (135, "ai usage conversation attribution"),
+        (136, "backfill ai usage conversations"),
+        (137, "ai usage conversation fk"),
+        (138, "validate ai usage conversation fk"),
+        (139, "ai usage conversation retention index"),
+        (140, "ai generations retention index"),
+        (141, "ai usage retention index"),
+        (142, "ai usage customer privacy fence"),
     ];
     assert_eq!(
         rows.len(),
@@ -2937,25 +2950,48 @@ async fn retention_constraints_and_rls_are_installed() {
         "SELECT conname, convalidated FROM pg_constraint
          WHERE conrelid IN ('tenant_retention_policies'::regclass,
                             'retention_batch_outcomes'::regclass, 'conversations'::regclass,
-                            'message_attachments'::regclass)
+                            'message_attachments'::regclass, 'ai_generations'::regclass,
+                            'ai_usage_records'::regclass)
            AND conname IN (
              'tenant_retention_policies_category_check', 'tenant_retention_policies_period_check',
              'tenant_retention_policies_pending_check', 'tenant_retention_policies_lease_check',
              'retention_batch_outcomes_category_check', 'retention_batch_outcomes_status_check',
              'retention_batch_outcomes_counts_check', 'conversations_retention_markers_check',
-             'message_attachments_retention_intent_check')
+             'message_attachments_retention_intent_check', 'ai_generations_retention_content_check',
+             'ai_usage_retention_content_check', 'ai_usage_records_tenant_id_conversation_id_fkey')
          ORDER BY conname",
     )
     .fetch_all(&owner)
     .await
     .expect("query retention constraints");
-    assert_eq!(constraints.len(), 9);
+    assert_eq!(constraints.len(), 12);
     assert!(constraints.iter().all(|(_, validated)| *validated));
     let rls: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM pg_class WHERE relname IN ('tenant_retention_policies', 'retention_batch_outcomes')
           AND relrowsecurity AND relforcerowsecurity",
     ).fetch_one(&owner).await.expect("query retention RLS");
     assert_eq!(rls, 2);
+    let marker_columns: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM information_schema.columns
+         WHERE table_schema='public' AND
+           ((table_name='ai_generations' AND column_name='content_expired_at') OR
+            (table_name='ai_usage_records' AND column_name='content_expired_at') OR
+            (table_name='ai_usage_records' AND column_name='conversation_id') OR
+            (table_name='customers' AND column_name IN ('retention_anonymized_at','retention_activity_at'))) ",
+    )
+    .fetch_one(&owner)
+    .await
+    .expect("query AI/customer retention markers");
+    assert_eq!(marker_columns, 5);
+    let indexes: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM pg_indexes WHERE schemaname='public' AND indexname IN
+          ('ai_generations_retention_candidates_idx','ai_usage_retention_candidates_idx',
+           'customers_inactive_retention_candidates_idx','ai_usage_records_conversation_retention_idx')",
+    )
+    .fetch_one(&owner)
+    .await
+    .expect("query AI/customer retention indexes");
+    assert_eq!(indexes, 4);
 }
 
 #[tokio::test]

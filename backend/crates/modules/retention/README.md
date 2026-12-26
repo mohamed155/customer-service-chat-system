@@ -5,7 +5,8 @@ conversation and message owner performs content scrubbing through its public ret
 
 ## Available category
 
-`conversations_messages` and `attachments` are available. Enabling or shortening a policy is
+`conversations_messages`, `attachments`, `ai_logs`, and `inactive_customers` are available.
+Enabling or shortening a policy is
 pending for at least 24 hours and can be cancelled. Disabling or lengthening applies immediately.
 All policy writes, activation and cancellation are written through the normal audit path.
 
@@ -21,6 +22,22 @@ NotFound as success, and removes the locator in a fresh tenant transaction. Stor
 the locator and retry with capped exponential backoff. Existing intents finish even if the category
 is disabled after the object operation begins. Attachment keys must exactly match
 `whatsapp-media/{tenant_id}/{attachment_id}`; outcomes and logs contain no key or filename.
+
+The `ai_logs` category expires each AI generation and usage row by its own `created_at`, clearing
+captured content and correlation identifiers while preserving numeric usage and analytic links.
+Attributed records are protected by customer/conversation holds and active conversations.
+Unattributed historical usage rows keep their request/response content and request ID because no
+conversation can safely establish their customer privacy state.
+`inactive_customers` anonymizes the profile and identifiers through the customer owner and removes
+widget sessions through their owner. Its inactivity age is the latest customer-authored message,
+falling back to customer creation. A later profile or identifier edit clears the processed marker
+and stamps `retention_activity_at`, restarting the full inactivity period. Any hold or active
+conversation protects the customer.
+Both categories use processed markers and bounded cursor scans.
+
+Retention calls the public customer owner for inactivity state and identifier scrubbing, and the
+widget owner for customer-linked session removal. Those dependencies keep writes inside each
+module's owned tables while the retention worker coordinates the cross-owner transaction.
 
 Customer erasure continues to remove attachments with pending retention intents. Both operations
 are idempotent: whichever deletes the object first leaves the other with a successful NotFound or

@@ -712,6 +712,7 @@ async fn all_inventory_foreign_keys_are_composite_in_the_catalog() {
         ("ai_generations", "response_message_id", "messages", "n"),
         ("ai_generations", "trigger_message_id", "messages", "r"),
         ("ai_generations", "usage_record_id", "ai_usage_records", "n"),
+        ("ai_usage_records", "conversation_id", "conversations", "n"),
         (
             "conversation_feedback",
             "agent_configuration_id",
@@ -821,6 +822,7 @@ async fn all_inventory_foreign_keys_are_composite_in_the_catalog() {
     let expected_set_null_columns = [
         ("ai_generations", "response_message_id"),
         ("ai_generations", "usage_record_id"),
+        ("ai_usage_records", "conversation_id"),
         ("conversation_feedback", "widget_session_id"),
         ("conversations", "widget_instance_id"),
         ("knowledge_items", "category_id"),

@@ -173,6 +173,7 @@ fn ai_context(tenant_id: Uuid) -> ai::AiCallContext {
     ai::AiCallContext {
         tenant_id,
         request_id: None,
+        conversation_id: None,
     }
 }
 
