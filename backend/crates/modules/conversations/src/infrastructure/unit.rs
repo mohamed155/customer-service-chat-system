@@ -94,6 +94,7 @@ struct DetailRow {
     feedback_rating: Option<i16>,
     feedback_comment: Option<String>,
     feedback_submitted_at: Option<DateTime<Utc>>,
+    legal_hold_since: Option<DateTime<Utc>>,
     version: i64,
 }
 
@@ -168,6 +169,7 @@ impl From<DetailRow> for DetailRecord {
             feedback_rating: row.feedback_rating,
             feedback_comment: row.feedback_comment,
             feedback_submitted_at: row.feedback_submitted_at,
+            legal_hold_since: row.legal_hold_since,
             version: row.version,
         }
     }
@@ -568,7 +570,8 @@ impl ConversationReader for PgUnit<'_, '_> {
                      wi.name AS widget_instance_name, \
                      f.rating AS feedback_rating, \
                      f.comment AS feedback_comment, \
-                     f.submitted_at AS feedback_submitted_at \
+                     f.submitted_at AS feedback_submitted_at, \
+                     cv.legal_hold_at AS legal_hold_since \
               FROM conversations cv \
               JOIN customers c \
                 ON c.id = cv.customer_id AND c.tenant_id = cv.tenant_id AND c.deleted_at IS NULL \

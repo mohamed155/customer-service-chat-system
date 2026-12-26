@@ -542,6 +542,7 @@ fn detail_record(status: &str, assignee: Option<Uuid>) -> DetailRecord {
         feedback_rating: None,
         feedback_comment: None,
         feedback_submitted_at: None,
+        legal_hold_since: None,
     }
 }
 

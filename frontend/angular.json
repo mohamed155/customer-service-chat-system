@@ -56,14 +56,14 @@
                 "fonts": true
               },
               "budgets": [
-                { "type": "initial", "maximumWarning": "735kb", "maximumError": "750kb" },
-                { "type": "allScript", "maximumWarning": "2389kb", "maximumError": "2404kb" },
+                { "type": "initial", "maximumWarning": "738kb", "maximumError": "753kb" },
+                { "type": "allScript", "maximumWarning": "2419kb", "maximumError": "2434kb" },
                 { "type": "anyScript", "maximumError": "450kb" },
                 {
                   "type": "bundle",
                   "name": "conversation-detail-component",
-                  "maximumWarning": "67kb",
-                  "maximumError": "69kb"
+                  "maximumWarning": "69kb",
+                  "maximumError": "71kb"
                 },
                 {
                   "type": "bundle",

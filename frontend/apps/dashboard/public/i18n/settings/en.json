@@ -38,7 +38,9 @@
     "notifications": "Email notifications",
     "notificationsHint": "Choose email preferences and delivery timing",
     "sla": "Service level agreements",
-    "slaHint": "Set first response and resolution targets"
+    "slaHint": "Set first response and resolution targets",
+    "retention": "Data retention",
+    "retentionHint": "Set retention periods, legal holds and review run history"
   },
   "sla": {
     "page": {
@@ -67,6 +69,71 @@
     "validation": {
       "wholeSecond": "Enter a value that converts to a whole number of seconds.",
       "range": "Enter a target from 1 minute through 720 hours."
+    }
+  },
+  "retention": {
+    "title": "Data retention",
+    "description": "Choose how long workspace data is retained and review scheduled cleanup.",
+    "policyTitle": "Retention policy",
+    "loading": "Loading retention settings…",
+    "retry": "Try again",
+    "readOnly": "You have read-only access to retention settings.",
+    "denied": "You need settings.manage permission to view retention settings and run history.",
+    "warning": "When retention is enabled, data is permanently removed after its retention period. Confirm your legal and business requirements before saving.",
+    "noCategories": "No retention categories are available for this workspace.",
+    "enabled": "Enabled",
+    "off": "Off · kept indefinitely",
+    "daysLabel": "Retention period for {category} in days",
+    "validation": "Enter a whole number from 30 through 3650 days.",
+    "pending": "A policy change is pending and takes effect {date}.",
+    "cancel": "Cancel pending change",
+    "save": "Save all categories",
+    "saving": "Saving…",
+    "categories": {
+      "conversationsMessages": "Conversations and messages",
+      "attachments": "Attachments",
+      "aiLogs": "AI logs",
+      "inactiveCustomers": "Inactive customers"
+    },
+    "errors": {
+      "legalHoldActive": "This subject is already protected by an active legal hold.",
+      "attachmentDeletionInProgress": "An attachment is being permanently deleted. Retry the hold change after that operation finishes."
+    },
+    "holds": {
+      "title": "Legal holds",
+      "customerTitle": "Customer legal hold",
+      "conversationTitle": "Conversation legal hold",
+      "description": "Set or clear a hold for a customer or conversation. The subject ID is available in its details page URL.",
+      "readOnly": "You need settings.manage and the matching customer or conversation permission to change this hold.",
+      "subjectType": "Subject type",
+      "subjectId": "Customer or conversation ID",
+      "customer": "Customer",
+      "conversation": "Conversation",
+      "state": "Requested state",
+      "chooseState": "Choose an action",
+      "enable": "Set legal hold",
+      "disable": "Clear legal hold",
+      "reason": "Reason (optional, up to 500 characters)",
+      "apply": "Apply hold change",
+      "saving": "Applying…",
+      "enabled": "The legal hold is active.",
+      "disabled": "The legal hold is cleared.",
+      "activeSince": "On hold since {date}.",
+      "notActive": "No legal hold is active."
+    },
+    "runs": {
+      "title": "Run history",
+      "loading": "Loading retention runs…",
+      "loadingMore": "Loading more retention runs…",
+      "empty": "No retention runs have been recorded.",
+      "counts": "Scanned {scanned}; deleted {deleted}; anonymized {anonymized}; skipped {skipped}; failed {failed}",
+      "safeError": "One or more items failed. Error details are not shown here.",
+      "loadMore": "Load more runs",
+      "status": {
+        "running": "In progress",
+        "completed": "Completed",
+        "other": "Needs review"
+      }
     }
   },
   "tools": {

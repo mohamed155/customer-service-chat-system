@@ -1314,6 +1314,9 @@ async fn detail_returns_conversation_and_participants() {
     let body = body_json(response).await;
     let data = &body["data"];
 
+    assert_eq!(data["legal_hold"], false);
+    assert!(data["legal_hold_since"].is_null());
+
     assert_eq!(data["id"].as_str().unwrap(), conv_id.to_string());
     assert_eq!(
         data["customer"]["id"].as_str().unwrap(),
@@ -1345,6 +1348,32 @@ async fn detail_returns_conversation_and_participants() {
     );
     assert!(data["created_at"].is_string());
     assert!(data["last_activity_at"].is_string());
+
+    sqlx::query(
+        "UPDATE conversations SET legal_hold_at = now(),
+             legal_hold_by_membership_id = $3, legal_hold_reason = 'read regression test'
+         WHERE tenant_id = $1 AND id = $2",
+    )
+    .bind(tenant_id)
+    .bind(conv_id)
+    .bind(admin.membership_id)
+    .execute(&db::testing::seed_pool())
+    .await
+    .expect("seed legal hold");
+    let held = body_json(
+        send_get(
+            &pool,
+            admin.user_id,
+            tenant_id,
+            &format!("/api/v1/tenant/conversations/{conv_id}"),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(held["data"]["legal_hold"], true);
+    assert!(held["data"]["legal_hold_since"].is_string());
+    assert!(held["data"].get("legal_hold_reason").is_none());
+    assert!(held["data"].get("legal_hold_by_membership_id").is_none());
 }
 
 #[tokio::test]

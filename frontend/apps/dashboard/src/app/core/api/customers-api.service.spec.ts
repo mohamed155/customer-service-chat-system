@@ -74,6 +74,8 @@ describe('CustomersApiService', () => {
       updated_at: '2026-07-13T10:00:00Z',
       identifiers: [{ id: 'id-1', channel: 'whatsapp', identifier: '+201001234567' }],
       metadata: { plan: 'enterprise' },
+      legal_hold: false,
+      legal_hold_since: null,
     };
     const customerDetail = customerDetailFromWire(wireDetail);
     api.get.mockReturnValue(of({ data: { data: wireDetail }, requestId: 'req-detail' }));
@@ -144,6 +146,8 @@ describe('CustomersApiService', () => {
       channels: ['email'],
       identifiers: [],
       metadata: {},
+      legal_hold: false,
+      legal_hold_since: null,
       created_at: '2026-07-13T10:00:00Z',
       updated_at: '2026-07-13T10:00:00Z',
       ...overrides,
@@ -220,6 +224,8 @@ describe('CustomersApiService', () => {
       channels: ['email'],
       identifiers: [],
       metadata: {},
+      legal_hold: false,
+      legal_hold_since: null,
       created_at: '2026-07-13T10:00:00Z',
       updated_at: '2026-07-13T10:00:00Z',
       ...overrides,

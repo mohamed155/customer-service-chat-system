@@ -1,0 +1,235 @@
+<app-page-container>
+  <app-page-header
+    [title]="'settings.retention.title' | transloco"
+    [description]="'settings.retention.description' | transloco"
+  />
+
+  @if (!canManage()) {
+    <app-inline-alert tone="info">{{ 'settings.retention.readOnly' | transloco }}</app-inline-alert>
+  }
+
+  @if (loadState() === 'denied') {
+    <app-inline-alert tone="error">{{ 'settings.retention.denied' | transloco }}</app-inline-alert>
+  } @else if (loadState() === 'loading') {
+    <p role="status">{{ 'settings.retention.loading' | transloco }}</p>
+  } @else if (loadState() === 'error') {
+    <app-inline-alert tone="error">{{ errorKey(loadError()!) | transloco }}</app-inline-alert>
+    <app-button (pressed)="retry()">{{ 'settings.retention.retry' | transloco }}</app-button>
+    @if (loadError()?.requestId; as id) {
+      <app-error-reference [requestId]="id" />
+    }
+  } @else {
+    <div class="grid">
+      <app-dashboard-card>
+        <h2>{{ 'settings.retention.policyTitle' | transloco }}</h2>
+        <p class="warning" role="note">{{ 'settings.retention.warning' | transloco }}</p>
+        @if (visibleCategories().length === 0) {
+          <p class="muted">{{ 'settings.retention.noCategories' | transloco }}</p>
+        }
+        @for (category of visibleCategories(); track category) {
+          <div class="policy">
+            <div class="policy-copy">
+              <strong>{{ categories[category] | transloco }}</strong>
+              @if (policy()?.policies; as policies) {
+                @for (item of policies; track item.category) {
+                  @if (item.category === category && item.pendingChange && item.effectiveAt) {
+                    <small>{{
+                      'settings.retention.pending'
+                        | transloco: { date: item.effectiveAt | localeDate: 'utcDateTime' }
+                    }}</small>
+                    <app-button
+                      variant="secondary"
+                      [disabled]="!canManage()"
+                      (pressed)="cancel(item.pendingChange!)"
+                      >{{ 'settings.retention.cancel' | transloco }}</app-button
+                    >
+                  }
+                }
+              }
+            </div>
+            <div class="policy-controls">
+              <label>
+                <input
+                  type="checkbox"
+                  [checked]="values()[category].enabled"
+                  [disabled]="!canManage() || saving()"
+                  (change)="update(category, 'enabled', $any($event.target).checked)"
+                />
+                {{ 'settings.retention.enabled' | transloco }}
+              </label>
+              @if (values()[category].enabled) {
+                <input
+                  type="number"
+                  min="30"
+                  max="3650"
+                  step="1"
+                  [attr.aria-label]="
+                    'settings.retention.daysLabel'
+                      | transloco: { category: categories[category] | transloco }
+                  "
+                  [value]="values()[category].days"
+                  [disabled]="!canManage() || saving()"
+                  (input)="update(category, 'days', +$any($event.target).value)"
+                />
+              } @else {
+                <span class="muted">{{ 'settings.retention.off' | transloco }}</span>
+              }
+            </div>
+            @if (!valid(category)) {
+              <small role="alert">{{ 'settings.retention.validation' | transloco }}</small>
+            }
+          </div>
+        }
+        @if (canManage()) {
+          <div class="actions">
+            <app-button
+              [disabled]="
+                !dirty() || saving() || visibleCategories().some((category) => !valid(category))
+              "
+              (pressed)="save()"
+            >
+              {{ (saving() ? 'settings.retention.saving' : 'settings.retention.save') | transloco }}
+            </app-button>
+            @if (saveError(); as error) {
+              <app-inline-alert tone="error">{{ errorKey(error) | transloco }}</app-inline-alert>
+              @if (error.requestId; as id) {
+                <app-error-reference [requestId]="id" />
+              }
+            }
+          </div>
+        }
+      </app-dashboard-card>
+
+      <app-dashboard-card>
+        <h2>{{ 'settings.retention.holds.title' | transloco }}</h2>
+        <p class="muted">{{ 'settings.retention.holds.description' | transloco }}</p>
+        <div class="hold-form">
+          <label for="retention-hold-type">{{
+            'settings.retention.holds.subjectType' | transloco
+          }}</label>
+          <select
+            id="retention-hold-type"
+            [value]="holdType()"
+            [disabled]="!canManage()"
+            (change)="changeHoldType($any($event.target).value)"
+          >
+            <option value="customers">{{ 'settings.retention.holds.customer' | transloco }}</option>
+            <option value="conversations">
+              {{ 'settings.retention.holds.conversation' | transloco }}
+            </option>
+          </select>
+          <label for="retention-hold-id">{{
+            'settings.retention.holds.subjectId' | transloco
+          }}</label>
+          <input
+            id="retention-hold-id"
+            type="text"
+            autocomplete="off"
+            [value]="holdId()"
+            [disabled]="!canManage() || holdBusy()"
+            (input)="changeHoldId($any($event.target).value)"
+          />
+          <label for="retention-hold-state">{{
+            'settings.retention.holds.state' | transloco
+          }}</label>
+          <select
+            id="retention-hold-state"
+            [value]="holdHeld() === null ? '' : holdHeld() ? 'held' : 'clear'"
+            [disabled]="!canManage() || holdBusy()"
+            (change)="changeHoldState($any($event.target).value)"
+          >
+            <option value="">{{ 'settings.retention.holds.chooseState' | transloco }}</option>
+            <option value="held">{{ 'settings.retention.holds.enable' | transloco }}</option>
+            <option value="clear">{{ 'settings.retention.holds.disable' | transloco }}</option>
+          </select>
+          <label for="retention-hold-reason">{{
+            'settings.retention.holds.reason' | transloco
+          }}</label>
+          <input
+            id="retention-hold-reason"
+            type="text"
+            maxlength="500"
+            [value]="holdReason()"
+            [disabled]="!canManage() || holdBusy()"
+            (input)="holdReason.set($any($event.target).value)"
+          />
+          @if (canManage()) {
+            <app-button
+              [disabled]="holdIdInvalid() || holdHeld() === null || holdBusy()"
+              (pressed)="setHold()"
+              >{{
+                (holdBusy() ? 'settings.retention.holds.saving' : 'settings.retention.holds.apply')
+                  | transloco
+              }}</app-button
+            >
+          }
+        </div>
+        @if (holdStatus(); as status) {
+          <p role="status">{{ status | transloco }}</p>
+        }
+        @if (holdError(); as error) {
+          <app-inline-alert tone="error">{{ errorKey(error) | transloco }}</app-inline-alert>
+          @if (error.requestId; as id) {
+            <app-error-reference [requestId]="id" />
+          }
+        }
+      </app-dashboard-card>
+
+      <app-dashboard-card>
+        <h2>{{ 'settings.retention.runs.title' | transloco }}</h2>
+        @if (runsState() === 'loading' && runs().length === 0) {
+          <p role="status">{{ 'settings.retention.runs.loading' | transloco }}</p>
+        } @else if (runsState() === 'error' && runs().length === 0) {
+          <app-inline-alert tone="error">{{ errorKey(runsError()!) | transloco }}</app-inline-alert>
+          <app-button (pressed)="retryRuns()">{{
+            'settings.retention.retry' | transloco
+          }}</app-button>
+        } @else if (runs().length === 0) {
+          <p>{{ 'settings.retention.runs.empty' | transloco }}</p>
+        } @else {
+          @if (runsState() === 'error') {
+            <app-inline-alert tone="error">{{
+              errorKey(runsError()!) | transloco
+            }}</app-inline-alert>
+            <app-button variant="secondary" (pressed)="retryRuns()">{{
+              'settings.retention.retry' | transloco
+            }}</app-button>
+          } @else if (runsState() === 'loading') {
+            <p role="status">{{ 'settings.retention.runs.loadingMore' | transloco }}</p>
+          }
+          <div class="rows">
+            @for (run of runs(); track run.id) {
+              <div class="run">
+                <strong>{{ categories[run.category] | transloco }}</strong>
+                <span>{{ runStatusKey(run.status) | transloco }}</span>
+                <time>{{ run.cutoff | localeDate: 'utcDateTime' }}</time>
+                <span>{{
+                  'settings.retention.runs.counts'
+                    | transloco
+                      : {
+                          scanned: run.scanned,
+                          deleted: run.deleted,
+                          anonymized: run.anonymized,
+                          skipped: run.skipped,
+                          failed: run.failed,
+                        }
+                }}</span>
+                @if (run.errorCode) {
+                  <span>{{ 'settings.retention.runs.safeError' | transloco }}</span>
+                }
+              </div>
+            }
+          </div>
+          @if (nextCursor()) {
+            <app-button
+              variant="secondary"
+              [disabled]="runsState() === 'loading'"
+              (pressed)="loadMore()"
+              >{{ 'settings.retention.runs.loadMore' | transloco }}</app-button
+            >
+          }
+        }
+      </app-dashboard-card>
+    </div>
+  }
+</app-page-container>

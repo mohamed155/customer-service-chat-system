@@ -58,11 +58,11 @@
 
 **Independent verification**: Dashboard displays only backend-exposed categories, enforces permission states, supports keyboard/light/dark/RTL/i18n, and e2e covers policy, holds and history.
 
-- [ ] T026 Add dashboard retention settings page with OFF/period controls, pending activation/effective time, cancellation, validation and audit explanation; hide categories not returned as available by the backend.
-- [ ] T027 Add customer and conversation hold controls with set/clear state, reason validation, pending-deletion 409 handling and permission-denied/error states.
-- [ ] T028 Add keyset-paginated run history with safe counts/status/cutoff and no customer data, storage keys or internal error text.
-- [ ] T029 Add component/unit and Playwright e2e coverage for category availability, authorization, policy delay/cancel, hold set/clear/conflict, pagination and loading/empty/error states.
-- [ ] T030 Run frontend lint, format, contract, builds, unit and e2e checks; verify accessibility/i18n/theme/RTL and backend boundary contracts.
+- [x] T026 Add dashboard retention settings page with OFF/period controls, pending activation/effective time, cancellation, validation and audit explanation; hide categories not returned as available by the backend.
+- [x] T027 Add customer and conversation hold controls with set/clear state, reason validation, pending-deletion 409 handling and permission-denied/error states.
+- [x] T028 Add keyset-paginated run history with safe counts/status/cutoff and no customer data, storage keys or internal error text.
+- [x] T029 Add component/unit and Playwright e2e coverage for category availability, authorization, policy delay/cancel, hold set/clear/conflict, pagination and loading/empty/error states.
+- [x] T030 Run frontend lint, format, contract, builds, unit and e2e checks; verify accessibility/i18n/theme/RTL and backend boundary contracts.
 
 ## Acceptance map
 

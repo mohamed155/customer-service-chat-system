@@ -1648,6 +1648,18 @@
               }
             ]
           },
+          "legal_hold": {
+            "description": "Whether retention is currently suspended by a legal hold.",
+            "type": "boolean"
+          },
+          "legal_hold_since": {
+            "description": "Time the current legal hold was set, omitted when no hold is active.",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "participants": {
             "items": {
               "$ref": "#/components/schemas/Participant"
@@ -1681,7 +1693,8 @@
           "last_activity_at",
           "created_at",
           "participants",
-          "awaiting_ai_decision"
+          "awaiting_ai_decision",
+          "legal_hold"
         ],
         "type": "object"
       },
@@ -2244,6 +2257,18 @@
             },
             "type": "array"
           },
+          "legal_hold": {
+            "description": "Whether retention is currently suspended by a legal hold.",
+            "type": "boolean"
+          },
+          "legal_hold_since": {
+            "description": "Time the current legal hold was set, omitted when no hold is active.",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "metadata": {
             "additionalProperties": {
               "type": "string"
@@ -2275,6 +2300,7 @@
           "channels",
           "created_at",
           "updated_at",
+          "legal_hold",
           "identifiers",
           "metadata"
         ],
