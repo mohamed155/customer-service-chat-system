@@ -30,6 +30,8 @@ chain key and any row evidence, then check timestamp values and database errors 
 Check the host cron entry, `/var/log/verify-audit.log`, that a backend container is running
 and has `MIGRATION_DATABASE_URL`, and node-exporter textfile collection.
 An inability to run leaves both the last completion timestamp and last broken count unchanged.
+Exit code 3 means breaks were found but the scan stopped early: the broken count is updated, the
+completion timestamp is not, and unscanned chains may also be broken.
 After restoring the verifier, run `ops/verify-audit.sh` and confirm the timestamp advances.
 
 ## Coverage limit

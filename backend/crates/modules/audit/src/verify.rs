@@ -19,7 +19,10 @@ pub struct VerificationError {
     pub source: sqlx::Error,
 }
 
-/// Command exit contract: 0 clean, 1 broken, 2 could not run.
+/// Breaks were found but the scan stopped early, so it does not count as a completed run.
+pub const EXIT_BROKEN_INCOMPLETE: i32 = 3;
+
+/// Command exit contract: 0 clean, 1 broken, 2 could not run, 3 broken and incomplete.
 pub fn exit_code(broken_count: Option<usize>) -> i32 {
     match broken_count {
         Some(0) => 0,

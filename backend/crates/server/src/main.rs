@@ -744,7 +744,11 @@ async fn verify_audit() -> i32 {
                 );
             }
             eprintln!("audit verification could not run: {}", error.source);
-            audit::verify::exit_code((!error.broken.is_empty()).then_some(error.broken.len()))
+            if error.broken.is_empty() {
+                audit::verify::exit_code(None)
+            } else {
+                audit::verify::EXIT_BROKEN_INCOMPLETE
+            }
         }
     }
 }
