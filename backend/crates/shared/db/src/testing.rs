@@ -424,6 +424,8 @@ pub mod isolation {
     pub const GLOBAL_TABLES: &[&str] = &[
         "_sqlx_migrations",
         "ai_model_prices",
+        "audit_chain_heads",
+        "audit_chain_links",
         "auth_sessions",
         "billing_plans",
         "billing_provider_events",

@@ -299,7 +299,7 @@ async fn setup() {
     sqlx::query(
         "TRUNCATE TABLE escalations, agent_availability, agent_skills, skills, \
          messages, customer_channel_identifiers, customers, conversations, \
-         outbox_events, audit_logs, tenant_invitations, tenant_memberships, tenants, users \
+         outbox_events, audit_chain_links, audit_chain_heads, audit_logs, tenant_invitations, tenant_memberships, tenants, users \
          RESTART IDENTITY CASCADE",
     )
     .execute(&db::testing::owner_pool())

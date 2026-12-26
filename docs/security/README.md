@@ -7,6 +7,7 @@ Security design notes for the platform. To report a vulnerability, follow
 | -- | -- |
 | [Threat model](threat-model.md) | Assets, trust boundaries, owners, STRIDE threats per module and the top risks |
 | [Tenant Unit of Work](tenant-unit-of-work.md) | How backend code reaches tenant data, and which queries deliberately don't |
+| [Audit log integrity](audit-log-integrity.md) | PR 1 hash-chain storage, canonical rows and append guarantees |
 
 The security rules every change follows are in the
 [constitution](../../.specify/memory/constitution.md) (Principles I to III). Security decisions are

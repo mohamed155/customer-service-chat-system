@@ -35,7 +35,7 @@ async fn setup(_pool: &PgPool) {
     sqlx::query(
         "TRUNCATE TABLE knowledge_index_state, knowledge_chunks, knowledge_item_tags, \
          knowledge_documents, knowledge_items, knowledge_categories, \
-         audit_logs, outbox_events, tenant_invitations, tenant_memberships, tenants, users \
+         audit_chain_links, audit_chain_heads, audit_logs, outbox_events, tenant_invitations, tenant_memberships, tenants, users \
          RESTART IDENTITY CASCADE",
     )
     .execute(&db::testing::owner_pool())

@@ -128,7 +128,7 @@ async fn setup(_pool: &sqlx::PgPool) {
     sqlx::query(
         "TRUNCATE TABLE \
          messages, customer_channel_identifiers, customers, conversations, \
-         outbox_events, audit_logs, tenant_invitations, tenant_memberships, \
+         outbox_events, audit_chain_links, audit_chain_heads, audit_logs, tenant_invitations, tenant_memberships, \
          tenants, users, \
          integration_events, integration_webhook_deliveries, \
          integration_secrets, integration_connections \

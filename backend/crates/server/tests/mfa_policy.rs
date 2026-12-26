@@ -103,7 +103,7 @@ async fn reset() {
     db::testing::migrate().await;
     sqlx::query(
         "TRUNCATE TABLE mfa_recovery_codes, mfa_factors, tenant_memberships, \
-         tenants, users, audit_logs, secret_keks RESTART IDENTITY CASCADE",
+         tenants, users, audit_chain_links, audit_chain_heads, audit_logs, secret_keks RESTART IDENTITY CASCADE",
     )
     .execute(&db::testing::owner_pool())
     .await

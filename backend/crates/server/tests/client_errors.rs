@@ -105,7 +105,7 @@ async fn get_pool() -> Option<sqlx::PgPool> {
 async fn reset() {
     db::testing::migrate().await;
     sqlx::query(
-        "TRUNCATE TABLE tenant_memberships, tenants, users, audit_logs \
+        "TRUNCATE TABLE tenant_memberships, tenants, users, audit_chain_links, audit_chain_heads, audit_logs \
          RESTART IDENTITY CASCADE",
     )
     .execute(&db::testing::owner_pool())

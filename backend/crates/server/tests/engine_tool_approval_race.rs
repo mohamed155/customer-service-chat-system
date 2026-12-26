@@ -90,7 +90,7 @@ async fn setup(_pool: &sqlx::PgPool) {
          agent_configurations, agent_avatar_uploads, \
          escalations, agent_availability, agent_skills, skills, \
          messages, customer_channel_identifiers, customers, conversations, \
-         outbox_events, audit_logs, tenant_invitations, tenant_memberships, tenants, users, \
+         outbox_events, audit_chain_links, audit_chain_heads, audit_logs, tenant_invitations, tenant_memberships, tenants, users, \
          tool_requests, tenant_tool_policies \
          RESTART IDENTITY CASCADE",
     )

@@ -159,7 +159,7 @@ async fn get_pool() -> Option<sqlx::PgPool> {
     // in this binary is touching the database while it runs, and other
     // test binaries in the workspace run as separate sequential processes.
     sqlx::query(
-        "TRUNCATE TABLE outbox_events, audit_logs, tenant_invitations, tenant_memberships, tenants, users \
+        "TRUNCATE TABLE outbox_events, audit_chain_links, audit_chain_heads, audit_logs, tenant_invitations, tenant_memberships, tenants, users \
          RESTART IDENTITY CASCADE",
     )
     .execute(&db::testing::owner_pool())

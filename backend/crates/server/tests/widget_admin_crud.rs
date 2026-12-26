@@ -112,7 +112,7 @@ async fn setup(_pool: &sqlx::PgPool) {
     .expect("reset widget rate-limit buckets");
     sqlx::query(
         "TRUNCATE TABLE messages, customer_channel_identifiers, customers, conversations, \
-         widget_sessions, widget_instances, outbox_events, audit_logs, \
+         widget_sessions, widget_instances, outbox_events, audit_chain_links, audit_chain_heads, audit_logs, \
          tenant_invitations, tenant_memberships, tenants, users \
          RESTART IDENTITY CASCADE",
     )

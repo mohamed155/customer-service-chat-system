@@ -75,7 +75,9 @@
         "tenancy"
       ],
       "tables": [
-        "audit_logs"
+        "audit_logs",
+        "audit_chain_heads",
+        "audit_chain_links"
       ]
     },
     "authz": {

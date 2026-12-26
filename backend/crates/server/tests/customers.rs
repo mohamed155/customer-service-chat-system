@@ -104,7 +104,7 @@ async fn setup(_pool: &sqlx::PgPool) {
     db::testing::migrate().await;
     sqlx::query(
         "TRUNCATE TABLE customer_channel_identifiers, customers, conversations, outbox_events, \
-         audit_logs, tenant_invitations, tenant_memberships, tenants, users RESTART IDENTITY CASCADE",
+         audit_chain_links, audit_chain_heads, audit_logs, tenant_invitations, tenant_memberships, tenants, users RESTART IDENTITY CASCADE",
     )
     .execute(&db::testing::owner_pool())
     .await
