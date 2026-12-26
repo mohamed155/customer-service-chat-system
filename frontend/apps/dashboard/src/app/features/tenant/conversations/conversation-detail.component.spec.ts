@@ -70,6 +70,7 @@ describe('ConversationDetailComponent', () => {
   let api: { listAssignableMembers: ReturnType<typeof vi.fn> };
   let storeMock: {
     conversation: ReturnType<typeof vi.fn>;
+    openConversationId: ReturnType<typeof vi.fn>;
     timeline: ReturnType<typeof vi.fn>;
     loading: ReturnType<typeof vi.fn>;
     loadingTimeline: ReturnType<typeof vi.fn>;
@@ -86,6 +87,7 @@ describe('ConversationDetailComponent', () => {
     patchAssignment: ReturnType<typeof vi.fn>;
     setAiHandling: ReturnType<typeof vi.fn>;
     openConversation: ReturnType<typeof vi.fn>;
+    reloadConversation: ReturnType<typeof vi.fn>;
   };
   let routeParams: Subject<ParamMap>;
   let holdApi: { setHold: ReturnType<typeof vi.fn> };
@@ -93,6 +95,7 @@ describe('ConversationDetailComponent', () => {
   function createStoreMock() {
     return {
       conversation: vi.fn(() => null),
+      openConversationId: vi.fn(() => null),
       timeline: vi.fn(() => []),
       loading: vi.fn(() => false),
       loadingTimeline: vi.fn(() => false),
@@ -108,7 +111,8 @@ describe('ConversationDetailComponent', () => {
       patchStatus: vi.fn(),
       patchAssignment: vi.fn(),
       setAiHandling: vi.fn(),
-      openConversation: vi.fn(),
+      openConversation: vi.fn((id: string) => storeMock.openConversationId.mockReturnValue(id)),
+      reloadConversation: vi.fn(),
     };
   }
 
@@ -309,10 +313,52 @@ describe('ConversationDetailComponent', () => {
     pendingWrite.next({
       data: { held: false, subjectId: 'c1', changedAt: '2026-07-15T00:00:00Z' },
     });
-    expect(instance.holdCurrent()).toBeNull();
+    expect(instance.holdCurrent()).toEqual({ held: false, since: null });
     expect(instance.holdBusy()).toBeNull();
     expect(instance.holdStatusKey()).toBe('settings.retention.holds.disabled');
-    expect(storeMock.openConversation).toHaveBeenLastCalledWith('c1');
+    expect(storeMock.reloadConversation).toHaveBeenLastCalledWith('c1');
+
+    conversation.set({ ...mockConversation, version: 3, escalation: null });
+    fixture.detectChanges();
+    expect(instance.holdCurrent()).toBeNull();
+  });
+
+  it('refuses a hold write when the displayed conversation does not match the route', async () => {
+    storeMock.conversation.mockReturnValue({ ...mockConversation, id: 'c2', escalation: null });
+    await TestBed.compileComponents();
+    const fixture = TestBed.createComponent(ConversationDetailComponent);
+    fixture.detectChanges();
+    routeParams.next(convertToParamMap({ id: 'c1' }));
+    const instance = fixture.componentInstance as unknown as {
+      changeHold(event: { held: boolean; reason: string }, id: string): void;
+    };
+
+    instance.changeHold({ held: true, reason: 'case review' }, 'c1');
+
+    expect(holdApi.setHold).not.toHaveBeenCalled();
+  });
+
+  it('cancels a late legal-hold callback when the component is destroyed', async () => {
+    storeMock.conversation.mockReturnValue({ ...mockConversation, escalation: null });
+    const holdResponse = new Subject<{
+      data: { held: boolean; subjectId: string; changedAt: string };
+    }>();
+    holdApi.setHold.mockReturnValue(holdResponse);
+    await TestBed.compileComponents();
+    const fixture = TestBed.createComponent(ConversationDetailComponent);
+    fixture.detectChanges();
+    routeParams.next(convertToParamMap({ id: 'c1' }));
+    const instance = fixture.componentInstance as unknown as {
+      changeHold(event: { held: boolean; reason: string }, id: string): void;
+    };
+    instance.changeHold({ held: true, reason: 'case review' }, 'c1');
+    fixture.destroy();
+
+    holdResponse.next({
+      data: { held: true, subjectId: 'c1', changedAt: '2026-01-01T00:00:00Z' },
+    });
+
+    expect(storeMock.reloadConversation).not.toHaveBeenCalled();
   });
 
   it('renders error state when error is set', async () => {

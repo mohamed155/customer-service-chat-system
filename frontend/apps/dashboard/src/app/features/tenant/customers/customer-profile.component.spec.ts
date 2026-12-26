@@ -57,6 +57,7 @@ describe('CustomerProfileComponent', () => {
   const notFound = signal(false);
   const customerId = signal<string | null>(null);
   const loadProfile = vi.fn();
+  const reloadProfile = vi.fn();
   const retry = vi.fn();
   const reset = vi.fn();
   const replaceCustomer = vi.fn((value: CustomerDetail) => customer.set(value));
@@ -70,6 +71,7 @@ describe('CustomerProfileComponent', () => {
     notFound,
     customerId,
     loadProfile,
+    reloadProfile,
     retry,
     reset,
     replaceCustomer,
@@ -81,10 +83,13 @@ describe('CustomerProfileComponent', () => {
 
   function setup(options: { id?: string; paramMap?: Observable<ParamMap> } = {}) {
     loadProfile.mockReset();
+    reloadProfile.mockReset();
     retry.mockReset();
     reset.mockReset();
     replaceCustomer.mockReset();
     replaceCustomer.mockImplementation((value) => customer.set(value));
+    loadProfile.mockImplementation((id: string) => customerId.set(id));
+    reloadProfile.mockImplementation((id: string) => customerId.set(id));
     customer.set(null);
     conversations.set([]);
     hasMoreConversations.set(false);
@@ -280,10 +285,54 @@ describe('CustomerProfileComponent', () => {
     pendingWrite.next({
       data: { held: false, subjectId: 'customer-1', changedAt: '2026-07-15T00:00:00Z' },
     });
-    expect(instance.holdCurrent()).toBeNull();
+    expect(instance.holdCurrent()).toEqual({ held: false, since: null });
     expect(instance.holdBusy()).toBeNull();
     expect(instance.holdStatusKey()).toBe('settings.retention.holds.disabled');
-    expect(loadProfile).toHaveBeenLastCalledWith('customer-1');
+    expect(reloadProfile).toHaveBeenLastCalledWith('customer-1');
+
+    customer.set(buildCustomer({ legalHold: false, legalHoldSince: null, version: 3 }));
+    fixture.detectChanges();
+    expect(instance.holdCurrent()).toBeNull();
+  });
+
+  it('refuses a hold write when the store has switched to another customer', async () => {
+    await setup();
+    customer.set(buildCustomer());
+    await TestBed.compileComponents();
+    const fixture = TestBed.createComponent(CustomerProfileComponent);
+    fixture.detectChanges();
+    customerId.set('customer-2');
+    const instance = fixture.componentInstance as unknown as {
+      changeHold(event: { held: boolean; reason: string }): void;
+    };
+
+    instance.changeHold({ held: true, reason: 'case review' });
+
+    expect(mockRetentionApi.setHold).not.toHaveBeenCalled();
+  });
+
+  it('cancels a late legal-hold callback when the component is destroyed', async () => {
+    await setup();
+    customer.set(buildCustomer());
+    const holdResponse = new Subject<{
+      data: { held: boolean; subjectId: string; changedAt: string };
+    }>();
+    mockRetentionApi.setHold.mockReturnValue(holdResponse);
+    await TestBed.compileComponents();
+    const fixture = TestBed.createComponent(CustomerProfileComponent);
+    fixture.detectChanges();
+    const instance = fixture.componentInstance as unknown as {
+      changeHold(event: { held: boolean; reason: string }): void;
+    };
+    instance.changeHold({ held: true, reason: 'case review' });
+    const loadsBeforeDestroy = loadProfile.mock.calls.length;
+    fixture.destroy();
+
+    holdResponse.next({
+      data: { held: true, subjectId: 'customer-1', changedAt: '2026-01-01T00:00:00Z' },
+    });
+
+    expect(loadProfile).toHaveBeenCalledTimes(loadsBeforeDestroy);
   });
 
   it('renders the loading state while loading and no customer is loaded', async () => {

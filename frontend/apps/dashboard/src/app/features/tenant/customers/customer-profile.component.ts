@@ -295,40 +295,56 @@ export class CustomerProfileComponent {
     if (!this.canManageHold() || this.holdBusy() !== null) return;
     const subjectId = this.holdSubjectId;
     if (!subjectId) return;
+    if (this.store.customerId() !== subjectId || this.store.customer()?.id !== subjectId) return;
     const generation = this.holdGeneration;
     const recordRevision = this.holdRecordRevision;
     this.holdBusy.set(event.held);
     this.holdErrorKey.set(null);
     this.holdStatusKey.set(null);
-    this.retentionApi.setHold('customers', subjectId, event.held, event.reason).subscribe({
-      next: ({ data }) => {
-        if (generation !== this.holdGeneration || subjectId !== this.holdSubjectId) return;
-        this.holdBusy.set(null);
-        if (recordRevision !== this.holdRecordRevision) {
-          this.holdCurrent.set(null);
-          this.store.loadProfile(subjectId);
-        } else {
+    this.retentionApi
+      .setHold('customers', subjectId, event.held, event.reason)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: ({ data }) => {
+          if (
+            generation !== this.holdGeneration ||
+            subjectId !== this.holdSubjectId ||
+            this.destroyRef.destroyed ||
+            this.store.customerId() !== subjectId ||
+            this.store.customer()?.id !== subjectId
+          )
+            return;
+          this.holdBusy.set(null);
           this.holdCurrent.set({ held: data.held, since: data.held ? data.changedAt : null });
-        }
-        this.holdStatusKey.set(
-          data.held
-            ? marker('settings.retention.holds.enabled')
-            : marker('settings.retention.holds.disabled'),
-        );
-      },
-      error: (error: ApiError) => {
-        if (generation !== this.holdGeneration || subjectId !== this.holdSubjectId) return;
-        this.holdBusy.set(null);
-        this.holdErrorKey.set(
-          errorMessageKey(error, {
-            legal_hold_active: marker('settings.retention.errors.legalHoldActive'),
-            attachment_deletion_in_progress: marker(
-              'settings.retention.errors.attachmentDeletionInProgress',
-            ),
-          }),
-        );
-      },
-    });
+          if (recordRevision !== this.holdRecordRevision) {
+            this.store.reloadProfile(subjectId);
+          }
+          this.holdStatusKey.set(
+            data.held
+              ? marker('settings.retention.holds.enabled')
+              : marker('settings.retention.holds.disabled'),
+          );
+        },
+        error: (error: ApiError) => {
+          if (
+            generation !== this.holdGeneration ||
+            subjectId !== this.holdSubjectId ||
+            this.destroyRef.destroyed ||
+            this.store.customerId() !== subjectId ||
+            this.store.customer()?.id !== subjectId
+          )
+            return;
+          this.holdBusy.set(null);
+          this.holdErrorKey.set(
+            errorMessageKey(error, {
+              legal_hold_active: marker('settings.retention.errors.legalHoldActive'),
+              attachment_deletion_in_progress: marker(
+                'settings.retention.errors.attachmentDeletionInProgress',
+              ),
+            }),
+          );
+        },
+      });
   }
 
   constructor() {

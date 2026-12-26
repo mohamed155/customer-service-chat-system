@@ -105,6 +105,10 @@ export const CustomerProfileStore = signalStore(
         });
         fetch(id);
       },
+      reloadProfile(id: string): void {
+        if (store.customerId() !== id) return;
+        fetch(id);
+      },
       retry(): void {
         const id = store.customerId();
         if (!id) return;

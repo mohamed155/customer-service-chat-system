@@ -1,4 +1,6 @@
 import { TestBed } from '@angular/core/testing';
+import { provideHttpClient } from '@angular/common/http';
+import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { of, Subject, throwError } from 'rxjs';
 import { provideRouter } from '@angular/router';
 import { provideZonelessChangeDetection } from '@angular/core';
@@ -11,6 +13,7 @@ import {
 import { RealtimeService, SseEvent } from '../../../core/realtime/realtime.service';
 import { ConversationsApiService } from './conversations-api.service';
 import { ConversationDetailStore } from './conversation-detail.store';
+import { APP_CONFIG } from '../../../core/config/app-config';
 
 describe('ConversationDetailStore', () => {
   let api: {
@@ -540,5 +543,57 @@ describe('ConversationDetailStore', () => {
       expect(store.submitting()).toBe(false);
       expect(store.error()).toMatchObject({ code: 'unknown_error' });
     });
+  });
+});
+
+describe('ConversationDetailStore reload HTTP behavior', () => {
+  it('refetches detail for the still-open conversation without reopening it', () => {
+    TestBed.configureTestingModule({
+      providers: [
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        provideRouter([]),
+        provideZonelessChangeDetection(),
+        { provide: APP_CONFIG, useValue: { apiBaseUrl: '/api/v1' } },
+        ConversationDetailStore,
+        ConversationsApiService,
+        { provide: RealtimeService, useValue: { events: () => new Subject<SseEvent>() } },
+      ],
+    });
+    const store = TestBed.inject(ConversationDetailStore);
+    const http = TestBed.inject(HttpTestingController);
+    const detailWire = {
+      id: 'c1',
+      version: 1,
+      customer: { id: 'cu1', display_name: 'Maya Chen' },
+      channel: 'web_chat',
+      status: 'open',
+      assignee: null,
+      last_message: null,
+      last_activity_at: '2026-07-13T10:00:00Z',
+      created_at: '2026-07-13T09:00:00Z',
+      participants: [],
+      legal_hold: false,
+      legal_hold_since: null,
+      escalation: null,
+    };
+
+    store.openConversation('c1');
+    http.expectOne('/api/v1/tenant/conversations/c1').flush({ data: detailWire });
+    http.expectOne('/api/v1/tenant/conversations/c1/messages').flush({
+      data: [],
+      pagination: { next_cursor: null, has_more: false },
+    });
+    http.expectOne('/api/v1/tenant/conversations/c1/tool-activity').flush({ items: [] });
+
+    store.reloadConversation('c1');
+    const reloadedDetail = http.expectOne('/api/v1/tenant/conversations/c1');
+    expect(store.conversation()?.version).toBe(1);
+    reloadedDetail.flush({ data: { ...detailWire, version: 2, legal_hold: true } });
+
+    expect(store.conversation()?.version).toBe(2);
+    expect(store.conversation()?.legalHold).toBe(true);
+    http.verify();
+    TestBed.resetTestingModule();
   });
 });

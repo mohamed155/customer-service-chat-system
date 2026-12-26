@@ -144,6 +144,30 @@ describe('CustomerProfileStore', () => {
     expect(store.customer()?.displayName).toBe('Second');
   });
 
+  it('reloads the current profile without clearing the displayed record', () => {
+    const initialCustomer = customer('customer-1');
+    const refreshedCustomer$ = new Subject<ApiResponse<CustomerDetail>>();
+    api.getCustomer
+      .mockReturnValueOnce(of({ data: initialCustomer }))
+      .mockReturnValueOnce(refreshedCustomer$);
+    api.getConversationHistory.mockReturnValue(
+      of({ data: { items: [], nextCursor: null, hasMore: false } }),
+    );
+
+    const { store } = configureStore();
+    store.loadProfile('customer-1');
+    store.reloadProfile('customer-1');
+
+    expect(api.getCustomer).toHaveBeenCalledTimes(2);
+    expect(store.customer()).toEqual(initialCustomer);
+    expect(store.loading()).toBe(false);
+
+    const refreshedCustomer = customer('customer-1', { version: 2, legalHold: true });
+    refreshedCustomer$.next({ data: refreshedCustomer });
+
+    expect(store.customer()).toEqual(refreshedCustomer);
+  });
+
   it('clears cached profile data and cancels stale requests when the active tenant changes', () => {
     api.getCustomer.mockReturnValue(of({ data: customer('customer-1'), requestId: 'req-c' }));
     api.getConversationHistory.mockReturnValue(

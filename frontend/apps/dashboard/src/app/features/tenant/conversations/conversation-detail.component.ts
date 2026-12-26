@@ -388,40 +388,56 @@ export class ConversationDetailComponent implements OnInit {
   protected changeHold(event: { held: boolean; reason: string }, conversationId: string): void {
     if (!this.canManageHold() || this.holdBusy() !== null) return;
     if (conversationId !== this.holdSubjectId) return;
+    if (this.store.conversation()?.id !== this.holdSubjectId) return;
     const generation = this.holdGeneration;
     const recordRevision = this.holdRecordRevision;
     this.holdBusy.set(event.held);
     this.holdErrorKey.set(null);
     this.holdStatusKey.set(null);
-    this.retentionApi.setHold('conversations', conversationId, event.held, event.reason).subscribe({
-      next: ({ data }) => {
-        if (generation !== this.holdGeneration || conversationId !== this.holdSubjectId) return;
-        this.holdBusy.set(null);
-        if (recordRevision !== this.holdRecordRevision) {
-          this.holdCurrent.set(null);
-          this.store.openConversation(conversationId);
-        } else {
+    this.retentionApi
+      .setHold('conversations', conversationId, event.held, event.reason)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: ({ data }) => {
+          if (
+            generation !== this.holdGeneration ||
+            conversationId !== this.holdSubjectId ||
+            this.destroyRef.destroyed ||
+            this.store.openConversationId() !== conversationId ||
+            this.store.conversation()?.id !== conversationId
+          )
+            return;
+          this.holdBusy.set(null);
           this.holdCurrent.set({ held: data.held, since: data.held ? data.changedAt : null });
-        }
-        this.holdStatusKey.set(
-          data.held
-            ? marker('settings.retention.holds.enabled')
-            : marker('settings.retention.holds.disabled'),
-        );
-      },
-      error: (error: ApiError) => {
-        if (generation !== this.holdGeneration || conversationId !== this.holdSubjectId) return;
-        this.holdBusy.set(null);
-        this.holdErrorKey.set(
-          errorMessageKey(error, {
-            legal_hold_active: marker('settings.retention.errors.legalHoldActive'),
-            attachment_deletion_in_progress: marker(
-              'settings.retention.errors.attachmentDeletionInProgress',
-            ),
-          }),
-        );
-      },
-    });
+          if (recordRevision !== this.holdRecordRevision) {
+            this.store.reloadConversation(conversationId);
+          }
+          this.holdStatusKey.set(
+            data.held
+              ? marker('settings.retention.holds.enabled')
+              : marker('settings.retention.holds.disabled'),
+          );
+        },
+        error: (error: ApiError) => {
+          if (
+            generation !== this.holdGeneration ||
+            conversationId !== this.holdSubjectId ||
+            this.destroyRef.destroyed ||
+            this.store.openConversationId() !== conversationId ||
+            this.store.conversation()?.id !== conversationId
+          )
+            return;
+          this.holdBusy.set(null);
+          this.holdErrorKey.set(
+            errorMessageKey(error, {
+              legal_hold_active: marker('settings.retention.errors.legalHoldActive'),
+              attachment_deletion_in_progress: marker(
+                'settings.retention.errors.attachmentDeletionInProgress',
+              ),
+            }),
+          );
+        },
+      });
   }
 
   private resetHoldState(): void {
