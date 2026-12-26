@@ -13,6 +13,12 @@ pub struct BrokenLink {
     pub reason: &'static str,
 }
 
+#[derive(Debug)]
+pub struct VerificationError {
+    pub broken: Vec<BrokenLink>,
+    pub source: sqlx::Error,
+}
+
 /// Command exit contract: 0 clean, 1 broken, 2 could not run.
 pub fn exit_code(broken_count: Option<usize>) -> i32 {
     match broken_count {
@@ -24,14 +30,26 @@ pub fn exit_code(broken_count: Option<usize>) -> i32 {
 
 /// Verifies every chain key present in any of the three chain data sets.
 /// Each chain uses its own repeatable-read, read-only snapshot and bounded pages.
-pub async fn verify_chains(pool: &PgPool) -> Result<Vec<BrokenLink>, sqlx::Error> {
-    let mut discovery = pool.begin().await?;
+pub async fn verify_chains(pool: &PgPool) -> Result<Vec<BrokenLink>, VerificationError> {
+    let mut broken = Vec::new();
+    let mut discovery = pool.begin().await.map_err(|source| VerificationError {
+        broken: broken.clone(),
+        source,
+    })?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
         .execute(&mut *discovery)
-        .await?;
+        .await
+        .map_err(|source| VerificationError {
+            broken: broken.clone(),
+            source,
+        })?;
     sqlx::query("SET LOCAL ROLE app_platform")
         .execute(&mut *discovery)
-        .await?;
+        .await
+        .map_err(|source| VerificationError {
+            broken: broken.clone(),
+            source,
+        })?;
     let chain_keys: Vec<Uuid> = sqlx::query_scalar(
         "SELECT chain_key FROM audit_chain_heads \
          UNION SELECT chain_key FROM audit_chain_links \
@@ -40,24 +58,75 @@ pub async fn verify_chains(pool: &PgPool) -> Result<Vec<BrokenLink>, sqlx::Error
            FROM audit_logs WHERE tenant_id IS NULL ORDER BY 1",
     )
     .fetch_all(&mut *discovery)
-    .await?;
-    discovery.commit().await?;
+    .await
+    .map_err(|source| VerificationError {
+        broken: broken.clone(),
+        source,
+    })?;
+    discovery
+        .commit()
+        .await
+        .map_err(|source| VerificationError {
+            broken: broken.clone(),
+            source,
+        })?;
 
-    let mut broken = Vec::new();
     for chain_key in chain_keys {
-        let mut tx = pool.begin().await?;
+        let mut tx = pool.begin().await.map_err(|source| VerificationError {
+            broken: broken.clone(),
+            source,
+        })?;
         sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
             .execute(&mut *tx)
-            .await?;
+            .await
+            .map_err(|source| VerificationError {
+                broken: broken.clone(),
+                source,
+            })?;
         sqlx::query("SET LOCAL ROLE app_platform")
             .execute(&mut *tx)
-            .await?;
-        if let Some(issue) = verify_chain_connection(&mut tx, chain_key).await? {
-            broken.push(issue);
+            .await
+            .map_err(|source| VerificationError {
+                broken: broken.clone(),
+                source,
+            })?;
+        match verify_chain_connection(&mut tx, chain_key).await {
+            Ok(Some(issue)) => broken.push(issue),
+            Ok(None) => {}
+            Err(source) if is_chain_data_error(&source) => {
+                tx.rollback().await.map_err(|source| VerificationError {
+                    broken: broken.clone(),
+                    source,
+                })?;
+                broken.push(BrokenLink {
+                    chain_key,
+                    seq: None,
+                    audit_row_id: None,
+                    reason: "chain could not be verified",
+                });
+                continue;
+            }
+            Err(source) => {
+                let _ = tx.rollback().await;
+                return Err(VerificationError { broken, source });
+            }
         }
-        tx.commit().await?;
+        tx.commit().await.map_err(|source| VerificationError {
+            broken: broken.clone(),
+            source,
+        })?;
     }
     Ok(broken)
+}
+
+fn is_chain_data_error(error: &sqlx::Error) -> bool {
+    match error {
+        sqlx::Error::Database(database_error) => database_error
+            .code()
+            .is_some_and(|code| code.starts_with("22") || code.starts_with("XX")),
+        sqlx::Error::ColumnDecode { .. } => true,
+        _ => false,
+    }
 }
 
 pub async fn verify_chain_connection(
@@ -70,9 +139,11 @@ pub async fn verify_chain_connection(
         let rows = sqlx::query(
             "SELECT l.seq, l.audit_log_id, l.prev_hash, l.hash, l.hash_version, \
                     a.id IS NOT NULL AS audit_row_exists, \
-                    sha256(COALESCE(l.prev_hash, ''::bytea) || \
-                      audit_chain_canonical_v1(a, l.chain_key, l.seq)) IS DISTINCT FROM l.hash \
-                      AS hash_mismatch \
+                    CASE WHEN a.id IS NOT NULL AND isfinite(a.created_at) THEN \
+                      sha256(COALESCE(l.prev_hash, ''::bytea) || \
+                        audit_chain_canonical_v1(a, l.chain_key, l.seq)) IS DISTINCT FROM l.hash \
+                      ELSE false END AS hash_mismatch, \
+                    a.id IS NOT NULL AND NOT isfinite(a.created_at) AS invalid_timestamp \
                FROM audit_chain_links l LEFT JOIN audit_logs a ON a.id=l.audit_log_id \
               WHERE l.chain_key=$1 AND l.seq>$2 ORDER BY l.seq LIMIT $3",
         )
@@ -92,8 +163,11 @@ pub async fn verify_chain_connection(
             let hash_version: i16 = row.try_get("hash_version")?;
             let exists: bool = row.try_get("audit_row_exists")?;
             let hash_mismatch: bool = row.try_get("hash_mismatch")?;
+            let invalid_timestamp: bool = row.try_get("invalid_timestamp")?;
             let reason = if !exists {
                 Some("audit row missing")
+            } else if invalid_timestamp {
+                Some("audit row has an invalid timestamp")
             } else if hash_version != 1 {
                 Some("unsupported hash version")
             } else if seq != last_seq + 1 {

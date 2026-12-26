@@ -1,5 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use chrono::{DateTime, Utc};
 use std::time::Duration;
 
 use audit::verify::{verify_chain_connection, verify_chains, BrokenLink};
@@ -317,6 +318,107 @@ async fn case_7_reports_unsupported_hash_version() {
         .unwrap();
     tx.rollback().await.unwrap();
     assert_issue(issue, chain, Some(1), Some(id), "unsupported hash version");
+}
+
+#[tokio::test]
+async fn non_finite_created_at_reports_invalid_timestamp_at_exact_link() {
+    let Some(_pool) = pool().await else { return };
+    let chain = seed_tenant().await;
+    let id = seed_row(chain, "infinite-timestamp").await;
+    let mut tx = db::testing::owner_pool().begin().await.unwrap();
+    sqlx::query("ALTER TABLE audit_logs DISABLE TRIGGER audit_logs_append_only")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    db::testing::become_platform(&mut tx).await;
+    sqlx::query("UPDATE audit_logs SET created_at='infinity'::timestamptz WHERE id=$1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let issue = verify_chain_connection(&mut tx, chain)
+        .await
+        .unwrap()
+        .unwrap();
+    tx.rollback().await.unwrap();
+    assert_issue(
+        issue,
+        chain,
+        Some(1),
+        Some(id),
+        "audit row has an invalid timestamp",
+    );
+}
+
+#[tokio::test]
+async fn finite_timestamp_data_error_does_not_hide_another_broken_chain() {
+    let Some(_pool) = pool().await else { return };
+    let timestamp_chain = seed_tenant().await;
+    let timestamp_id = seed_row(timestamp_chain, "large-timestamp").await;
+    let other_chain = seed_tenant().await;
+    let other_id = seed_row(other_chain, "other-broken-chain").await;
+    let original_created_at: DateTime<Utc> =
+        sqlx::query_scalar("SELECT created_at FROM audit_logs WHERE id=$1")
+            .bind(timestamp_id)
+            .fetch_one(&db::testing::seed_pool())
+            .await
+            .unwrap();
+
+    let mut tamper_tx = db::testing::owner_pool().begin().await.unwrap();
+    sqlx::query("ALTER TABLE audit_logs DISABLE TRIGGER audit_logs_append_only")
+        .execute(&mut *tamper_tx)
+        .await
+        .unwrap();
+    db::testing::become_platform(&mut tamper_tx).await;
+    sqlx::query(
+        "UPDATE audit_logs SET created_at='294276-12-31 23:59:59.999999+00'::timestamptz \
+         WHERE id=$1",
+    )
+    .bind(timestamp_id)
+    .execute(&mut *tamper_tx)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE audit_logs SET action='tampered' WHERE id=$1")
+        .bind(other_id)
+        .execute(&mut *tamper_tx)
+        .await
+        .unwrap();
+    tamper_tx.commit().await.unwrap();
+
+    let result = verify_chains(&db::testing::owner_pool()).await;
+
+    let mut cleanup = db::testing::owner_pool().begin().await.unwrap();
+    sqlx::query("ALTER TABLE audit_logs DISABLE TRIGGER audit_logs_append_only")
+        .execute(&mut *cleanup)
+        .await
+        .unwrap();
+    db::testing::become_platform(&mut cleanup).await;
+    sqlx::query("UPDATE audit_logs SET created_at=$2 WHERE id=$1")
+        .bind(timestamp_id)
+        .bind(original_created_at)
+        .execute(&mut *cleanup)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE audit_logs SET action='verify.test' WHERE id=$1")
+        .bind(other_id)
+        .execute(&mut *cleanup)
+        .await
+        .unwrap();
+    cleanup.commit().await.unwrap();
+
+    let issues = result.unwrap();
+    assert!(issues.iter().any(|issue| {
+        issue.chain_key == timestamp_chain
+            && issue.seq.is_none()
+            && issue.audit_row_id.is_none()
+            && issue.reason == "chain could not be verified"
+    }));
+    assert!(issues.iter().any(|issue| {
+        issue.chain_key == other_chain
+            && issue.seq == Some(1)
+            && issue.audit_row_id == Some(other_id)
+            && issue.reason == "recomputed hash mismatch"
+    }));
 }
 
 #[tokio::test]

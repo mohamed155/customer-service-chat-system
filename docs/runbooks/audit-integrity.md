@@ -22,6 +22,9 @@ The host cron entry is in [Backup and restore](backup-restore.md). Logs are writ
 4. Escalate to the security and database owners before attempting a repair. Repair procedures are
    not part of this release; normal append operations must continue to use the database trigger.
 
+For `audit row has an invalid timestamp` or `chain could not be verified`, preserve the reported
+chain key and any row evidence, then check timestamp values and database errors with the database owner.
+
 ## Investigate stale verification
 
 Check the host cron entry, `/var/log/verify-audit.log`, that a backend container is running

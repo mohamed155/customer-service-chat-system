@@ -730,8 +730,21 @@ async fn verify_audit() -> i32 {
             audit::verify::exit_code(Some(broken.len()))
         }
         Err(error) => {
-            eprintln!("audit verification could not run: {error}");
-            audit::verify::exit_code(None)
+            for issue in &error.broken {
+                println!(
+                    "chain={} seq={} audit_row_id={} reason={}",
+                    issue.chain_key,
+                    issue
+                        .seq
+                        .map_or_else(|| "none".to_owned(), |seq| seq.to_string()),
+                    issue
+                        .audit_row_id
+                        .map_or_else(|| "none".to_owned(), |id| id.to_string()),
+                    issue.reason,
+                );
+            }
+            eprintln!("audit verification could not run: {}", error.source);
+            audit::verify::exit_code((!error.broken.is_empty()).then_some(error.broken.len()))
         }
     }
 }
