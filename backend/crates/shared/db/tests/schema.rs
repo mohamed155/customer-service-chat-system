@@ -177,7 +177,13 @@ async fn run_migrations_succeeds() {
         (133, "retention claim ai categories"),
         (134, "customer retention activity"),
         (135, "ai usage conversation attribution"),
-        (136, "validate ai usage conversation attribution"),
+        (136, "backfill ai usage conversations"),
+        (137, "ai usage conversation fk"),
+        (138, "validate ai usage conversation fk"),
+        (139, "ai usage conversation retention index"),
+        (140, "ai generations retention index"),
+        (141, "ai usage retention index"),
+        (142, "ai usage customer privacy fence"),
     ];
     assert_eq!(
         rows.len(),

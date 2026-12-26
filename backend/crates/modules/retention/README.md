@@ -26,6 +26,8 @@ is disabled after the object operation begins. Attachment keys must exactly matc
 The `ai_logs` category expires each AI generation and usage row by its own `created_at`, clearing
 captured content and correlation identifiers while preserving numeric usage and analytic links.
 Attributed records are protected by customer/conversation holds and active conversations.
+Unattributed historical usage rows keep their request/response content and request ID because no
+conversation can safely establish their customer privacy state.
 `inactive_customers` anonymizes the profile and identifiers through the customer owner and removes
 widget sessions through their owner. Its inactivity age is the latest customer-authored message,
 falling back to customer creation. A later profile or identifier edit clears the processed marker

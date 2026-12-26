@@ -7,6 +7,9 @@ use uuid::Uuid;
 
 use crate::domain::Category;
 
+const CUSTOMER_BATCH_SIZE: usize = 100;
+const CUSTOMER_SCAN_LIMIT: i32 = 500;
+
 pub async fn run(
     pool: PgPool,
     notification_scrubber: Arc<dyn crate::application::NotificationScrubber>,
@@ -190,40 +193,51 @@ async fn process_ai_or_customer_claimed(
         }
         (scanned, next_cursor, anonymized, skipped, failed)
     } else {
-        let (customer_page, next_cursor) =
-            customers::retention::candidates(work.conn(), tenant_id, cutoff, cursor).await?;
-        let scanned = i32::try_from(customer_page.len()).unwrap_or(i32::MAX);
-        let customers = conversations::retention::inactive_customer_candidates(
-            work.conn(),
-            tenant_id,
-            &customer_page,
-            cutoff,
-        )
-        .await?;
-        let prefiltered = scanned - i32::try_from(customers.len()).unwrap_or(i32::MAX);
-        if customers.is_empty() {
+        let mut scan_cursor = cursor;
+        let mut scanned = 0_i32;
+        let mut skipped = 0_i32;
+        let mut customers = Vec::with_capacity(CUSTOMER_BATCH_SIZE);
+        while scanned < CUSTOMER_SCAN_LIMIT && customers.len() < CUSTOMER_BATCH_SIZE {
+            let (customer_page, next_cursor) =
+                customers::retention::candidates(work.conn(), tenant_id, cutoff, scan_cursor)
+                    .await?;
+            if customer_page.is_empty() {
+                scan_cursor = None;
+                break;
+            }
+            scanned += i32::try_from(customer_page.len()).unwrap_or(i32::MAX);
+            scan_cursor = next_cursor;
+            let eligible = conversations::retention::inactive_customer_candidates(
+                work.conn(),
+                tenant_id,
+                &customer_page,
+                cutoff,
+            )
+            .await?;
+            skipped += i32::try_from(customer_page.len().saturating_sub(eligible.len()))
+                .unwrap_or(i32::MAX);
+            customers.extend(eligible);
+        }
+        if scanned == 0 {
             sqlx::query("DELETE FROM retention_batch_outcomes WHERE tenant_id=$1 AND id=$2")
                 .bind(tenant_id)
                 .bind(outcome)
                 .execute(work.conn())
                 .await?;
             sqlx::query(
-                "UPDATE tenant_retention_policies SET lease_token=NULL,lease_until=NULL,scan_cursor=$4,
-                    next_run_at=CASE WHEN $4::uuid IS NULL THEN now()+interval '1 day' ELSE NULL END,
-                    updated_at=now()
+                "UPDATE tenant_retention_policies SET lease_token=NULL,lease_until=NULL,scan_cursor=NULL,
+                    next_run_at=now()+interval '1 day',updated_at=now()
                  WHERE tenant_id=$1 AND category=$2 AND lease_token=$3",
             )
             .bind(tenant_id)
             .bind(&category)
             .bind(lease_token)
-            .bind(next_cursor)
             .execute(work.conn())
             .await?;
             work.commit().await?;
             return Ok(true);
         }
         let mut anonymized = 0;
-        let mut skipped = 0;
         let mut failed = 0;
         for customer_id in customers {
             sqlx::query("SAVEPOINT retention_customer")
@@ -288,13 +302,7 @@ async fn process_ai_or_customer_claimed(
                 }
             }
         }
-        (
-            scanned,
-            next_cursor,
-            anonymized,
-            skipped + prefiltered,
-            failed,
-        )
+        (scanned, scan_cursor, anonymized, skipped, failed)
     };
     sqlx::query(
         "UPDATE retention_batch_outcomes SET status='completed',completed_at=now(),

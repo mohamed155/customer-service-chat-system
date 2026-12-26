@@ -47,6 +47,21 @@ type PreservedAiGenerationFields = (
     i32,
     chrono::DateTime<Utc>,
 );
+type ErasureFencedUsageRow = (
+    Option<String>,
+    Option<serde_json::Value>,
+    Option<String>,
+    Option<i32>,
+    Option<i32>,
+    Option<i64>,
+);
+type ErasedFencedUsageRow = (
+    Option<String>,
+    Option<serde_json::Value>,
+    Option<String>,
+    Option<i32>,
+    Option<i32>,
+);
 
 async fn pool() -> Option<PgPool> {
     let required = std::env::var("REQUIRE_DB_TESTS").as_deref() == Ok("1");
@@ -349,11 +364,15 @@ async fn ai_usage_conversation_backfill_as_app_owner_reaches_forced_rls_rows() {
         FROM (SELECT usage_record_id,
                      (array_agg(conversation_id ORDER BY conversation_id))[1] AS conversation_id
                 FROM ai_generations
-               WHERE usage_record_id IS NOT NULL AND conversation_id IS NOT NULL
+               WHERE tenant_id=$1 AND usage_record_id IS NOT NULL AND conversation_id IS NOT NULL
                GROUP BY usage_record_id
               HAVING count(DISTINCT conversation_id) = 1) linked
-       WHERE u.id = linked.usage_record_id";
-    let forced_noop = sqlx::query(update).execute(&mut *tx).await.unwrap();
+       WHERE u.tenant_id=$1 AND u.id = linked.usage_record_id";
+    let forced_noop = sqlx::query(update)
+        .bind(tenant_id)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
     assert_eq!(
         forced_noop.rows_affected(),
         0,
@@ -372,27 +391,20 @@ async fn ai_usage_conversation_backfill_as_app_owner_reaches_forced_rls_rows() {
         user_update_triggers, 0,
         "backfill tables must not have user UPDATE triggers"
     );
-    sqlx::query("ALTER TABLE ai_usage_records NO FORCE ROW LEVEL SECURITY")
+    sqlx::query("SELECT set_config('app.tenant_id',$1,true)")
+        .bind(tenant_id.to_string())
         .execute(&mut *tx)
         .await
         .unwrap();
-    sqlx::query("ALTER TABLE ai_generations NO FORCE ROW LEVEL SECURITY")
+    let backfilled = sqlx::query(update)
+        .bind(tenant_id)
         .execute(&mut *tx)
         .await
         .unwrap();
-    let backfilled = sqlx::query(update).execute(&mut *tx).await.unwrap();
     assert!(
         backfilled.rows_affected() >= 1,
         "app_owner backfill must reach historic usage"
     );
-    sqlx::query("ALTER TABLE ai_generations FORCE ROW LEVEL SECURITY")
-        .execute(&mut *tx)
-        .await
-        .unwrap();
-    sqlx::query("ALTER TABLE ai_usage_records FORCE ROW LEVEL SECURITY")
-        .execute(&mut *tx)
-        .await
-        .unwrap();
     let force_state: (bool, bool) = sqlx::query_as(
         "SELECT (SELECT relforcerowsecurity FROM pg_class WHERE oid='ai_usage_records'::regclass),
                 (SELECT relforcerowsecurity FROM pg_class WHERE oid='ai_generations'::regclass)",
@@ -400,7 +412,11 @@ async fn ai_usage_conversation_backfill_as_app_owner_reaches_forced_rls_rows() {
     .fetch_one(&mut *tx)
     .await
     .unwrap();
-    assert_eq!(force_state, (true, true));
+    assert_eq!(
+        force_state,
+        (true, true),
+        "backfill must preserve forced RLS"
+    );
     db::testing::become_platform(&mut tx).await;
     let attributed: Option<Uuid> = sqlx::query_scalar(
         "SELECT conversation_id FROM ai_usage_records WHERE tenant_id=$1 AND id=$2",
@@ -411,6 +427,178 @@ async fn ai_usage_conversation_backfill_as_app_owner_reaches_forced_rls_rows() {
     .await
     .unwrap();
     assert_eq!(attributed, Some(conversation));
+}
+
+#[tokio::test]
+async fn ai_usage_insert_for_erasure_pending_customer_keeps_usage_but_scrubs_content() {
+    let Some(pool) = pool().await else { return };
+    let (tenant_id, user_id, _) = tenant(&pool, "retention-ai-usage-erasure-fence").await;
+    let customer = seed_customer(tenant_id, "pending erasure customer").await;
+    let conversation = seed_conversation(tenant_id, customer, "open", false).await;
+    let owner = db::testing::seed_pool();
+    let price_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO ai_model_prices
+            (provider,model,input_micro_usd_per_million,output_micro_usd_per_million,effective_from,created_by)
+         VALUES ('openai','privacy-fence-model',100,200,now(),$1) RETURNING id",
+    )
+    .bind(user_id)
+    .fetch_one(&owner)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE customers SET erasure_pending_at=now() WHERE tenant_id=$1 AND id=$2")
+        .bind(tenant_id)
+        .bind(customer)
+        .execute(&owner)
+        .await
+        .unwrap();
+
+    let mut work = db::UnitOfWork::begin_for_tenant(&pool, tenant_id)
+        .await
+        .unwrap();
+    let usage_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO ai_usage_records
+            (tenant_id,conversation_id,provider,model,input_tokens,output_tokens,status,streamed,
+             latency_ms,request_id,request_content,response_content,cost_micros,cost_currency,price_id,cost_status)
+         VALUES ($1,$2,'openai','privacy-fence-model',31,17,'success',false,9,
+                 'private-request-id','{\"prompt\":\"private\"}'::jsonb,'private response',456,'USD',$3,'priced')
+         RETURNING id",
+    )
+    .bind(tenant_id)
+    .bind(conversation)
+    .bind(price_id)
+    .fetch_one(work.conn())
+    .await
+    .unwrap();
+    work.commit().await.unwrap();
+
+    let (request_id, request_content, response_content, input, output, cost): ErasureFencedUsageRow = sqlx::query_as(
+        "SELECT request_id,request_content,response_content,input_tokens,output_tokens,cost_micros
+         FROM ai_usage_records WHERE tenant_id=$1 AND id=$2",
+    )
+    .bind(tenant_id)
+    .bind(usage_id)
+    .fetch_one(&owner)
+    .await
+    .unwrap();
+    assert!(request_id.is_none() && request_content.is_none() && response_content.is_none());
+    assert_eq!((input, output, cost), (Some(31), Some(17), Some(456)));
+}
+
+#[tokio::test]
+async fn ai_usage_insert_for_erased_customer_keeps_usage_but_scrubs_content() {
+    let Some(pool) = pool().await else { return };
+    let (tenant_id, _, _) = tenant(&pool, "retention-ai-usage-erased-fence").await;
+    let customer = seed_customer(tenant_id, "erased customer").await;
+    let conversation = seed_conversation(tenant_id, customer, "open", false).await;
+    let owner = db::testing::seed_pool();
+    sqlx::query("UPDATE customers SET erased_at=now() WHERE tenant_id=$1 AND id=$2")
+        .bind(tenant_id)
+        .bind(customer)
+        .execute(&owner)
+        .await
+        .unwrap();
+
+    let mut work = db::UnitOfWork::begin_for_tenant(&pool, tenant_id)
+        .await
+        .unwrap();
+    let usage_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO ai_usage_records
+            (tenant_id,conversation_id,provider,model,input_tokens,output_tokens,status,streamed,
+             latency_ms,request_id,request_content,response_content)
+         VALUES ($1,$2,'openai','erased-fence-model',13,8,'success',false,4,
+                 'erased-request-id','{\"prompt\":\"erased\"}'::jsonb,'erased response')
+         RETURNING id",
+    )
+    .bind(tenant_id)
+    .bind(conversation)
+    .fetch_one(work.conn())
+    .await
+    .unwrap();
+    work.commit().await.unwrap();
+
+    let (request_id, request_content, response_content, input, output): ErasedFencedUsageRow =
+        sqlx::query_as(
+            "SELECT request_id,request_content,response_content,input_tokens,output_tokens
+         FROM ai_usage_records WHERE tenant_id=$1 AND id=$2",
+        )
+        .bind(tenant_id)
+        .bind(usage_id)
+        .fetch_one(&owner)
+        .await
+        .unwrap();
+    assert!(request_id.is_none() && request_content.is_none() && response_content.is_none());
+    assert_eq!((input, output), (Some(13), Some(8)));
+}
+
+#[tokio::test]
+async fn inactive_customer_scan_fills_batch_past_ineligible_old_customers() {
+    let Some(pool) = pool().await else { return };
+    let (tenant_id, _, _) = tenant(&pool, "retention-inactive-customer-fill").await;
+    let owner = db::testing::seed_pool();
+    let mut eligible_customer = Uuid::nil();
+    for sequence in 1..=101_u128 {
+        let customer = Uuid::from_u128((7_u128 << 76) | (8_u128 << 62) | sequence);
+        sqlx::query(
+            "INSERT INTO customers (id,tenant_id,display_name,created_at)
+             VALUES ($1,$2,'old retention candidate',now()-interval '90 days')",
+        )
+        .bind(customer)
+        .bind(tenant_id)
+        .execute(&owner)
+        .await
+        .unwrap();
+        if sequence <= 100 {
+            sqlx::query(
+                "INSERT INTO conversations (tenant_id,customer_id,channel,status)
+                 VALUES ($1,$2,'web_chat','open')",
+            )
+            .bind(tenant_id)
+            .bind(customer)
+            .execute(&owner)
+            .await
+            .unwrap();
+        } else {
+            eligible_customer = customer;
+        }
+    }
+    sqlx::query(
+        "INSERT INTO tenant_retention_policies (tenant_id,category,enabled,period_days)
+         VALUES ($1,'inactive_customers',true,30)",
+    )
+    .bind(tenant_id)
+    .execute(&owner)
+    .await
+    .unwrap();
+
+    assert!(
+        retention::infrastructure::worker::process_one_for_tenant_with_storage(
+            &pool,
+            Some(tenant_id),
+            &server::retention_ports::NotificationPort,
+            &storage::InMemoryStorage::default(),
+        )
+        .await
+        .unwrap()
+    );
+    let (marker, name): (Option<chrono::DateTime<Utc>>, String) = sqlx::query_as(
+        "SELECT retention_anonymized_at,display_name FROM customers WHERE tenant_id=$1 AND id=$2",
+    )
+    .bind(tenant_id)
+    .bind(eligible_customer)
+    .fetch_one(&owner)
+    .await
+    .unwrap();
+    assert!(marker.is_some());
+    assert_eq!(name, "[retained customer]");
+    let (scanned, anonymized, skipped): (i32, i32, i32) = sqlx::query_as(
+        "SELECT scanned,anonymized,skipped FROM retention_batch_outcomes
+         WHERE tenant_id=$1 AND category='inactive_customers' ORDER BY completed_at DESC LIMIT 1",
+    )
+    .bind(tenant_id)
+    .fetch_one(&owner)
+    .await
+    .unwrap();
+    assert_eq!((scanned, anonymized, skipped), (101, 1, 100));
 }
 
 #[tokio::test]
@@ -1169,18 +1357,16 @@ async fn inactive_customer_retention_uses_customer_message_activity_and_all_guar
         billing::queries::conversation_usage(&pool, tenant_id, aggregate_from, aggregate_to)
             .await
             .unwrap();
-    for _ in 0..2 {
-        assert!(
-            retention::infrastructure::worker::process_one_for_tenant_with_storage(
-                &pool,
-                Some(tenant_id),
-                &server::retention_ports::NotificationPort,
-                &storage::InMemoryStorage::default(),
-            )
-            .await
-            .unwrap()
-        );
-    }
+    assert!(
+        retention::infrastructure::worker::process_one_for_tenant_with_storage(
+            &pool,
+            Some(tenant_id),
+            &server::retention_ports::NotificationPort,
+            &storage::InMemoryStorage::default(),
+        )
+        .await
+        .unwrap()
+    );
     let (name, email, phone, metadata, marker): (
         String,
         Option<String>,
@@ -3212,7 +3398,7 @@ async fn executable_tool_requests_defer_scrubbing_until_they_end() {
 }
 
 #[tokio::test]
-async fn inactive_customer_empty_filtered_page_records_no_outcome() {
+async fn inactive_customer_filtered_scan_records_skipped_outcome() {
     let Some(pool) = pool().await else { return };
     let (tenant_id, _, _) = tenant(&pool, "retention-inactive-empty-page").await;
     let owner = db::testing::seed_pool();
@@ -3252,5 +3438,14 @@ async fn inactive_customer_empty_filtered_page_records_no_outcome() {
     .fetch_one(&owner)
     .await
     .unwrap();
-    assert_eq!(outcome_count, 0);
+    assert_eq!(outcome_count, 1);
+    let (scanned, anonymized, skipped): (i32, i32, i32) = sqlx::query_as(
+        "SELECT scanned,anonymized,skipped FROM retention_batch_outcomes
+         WHERE tenant_id=$1 AND category='inactive_customers'",
+    )
+    .bind(tenant_id)
+    .fetch_one(&owner)
+    .await
+    .unwrap();
+    assert_eq!((scanned, anonymized, skipped), (1, 0, 1));
 }

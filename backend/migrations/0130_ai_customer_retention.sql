@@ -55,34 +55,3 @@ ALTER TABLE retention_batch_outcomes
 ALTER TABLE retention_batch_outcomes
     ADD CONSTRAINT retention_batch_outcomes_category_check
     CHECK (category IN ('conversations_messages', 'attachments', 'ai_logs', 'inactive_customers')) NOT VALID;
-
-SET LOCAL ROLE app_platform;
-CREATE OR REPLACE FUNCTION xtenant.retention_claim(p_token UUID, p_tenant_id UUID DEFAULT NULL)
-RETURNS TABLE (tenant_id UUID, category TEXT, lease_token UUID)
-LANGUAGE plpgsql SECURITY DEFINER
-SET search_path = pg_catalog, public, pg_temp
-AS $$
-BEGIN
-    RETURN QUERY
-    WITH candidate AS (
-        SELECT p.tenant_id, p.category
-          FROM public.tenant_retention_policies p
-         WHERE p.category IN ('conversations_messages', 'attachments', 'ai_logs', 'inactive_customers')
-           AND (p_tenant_id IS NULL OR p.tenant_id = p_tenant_id)
-           AND (p.enabled OR (p.pending_enabled IS TRUE AND p.pending_effective_at <= now()))
-           AND (p.lease_until IS NULL OR p.lease_until < now())
-           AND (p.next_run_at IS NULL OR p.next_run_at <= now())
-         ORDER BY p.updated_at, p.tenant_id, p.category
-         LIMIT 1 FOR UPDATE SKIP LOCKED
-    )
-    UPDATE public.tenant_retention_policies p
-       SET lease_token = p_token, lease_until = now() + interval '5 minutes'
-      FROM candidate c
-     WHERE p.tenant_id = c.tenant_id AND p.category = c.category
-    RETURNING p.tenant_id, p.category, p.lease_token;
-    PERFORM xtenant._audit('retention_claim', NULL, NULL, 'retention_queue', '{}'::jsonb, interval '1 hour');
-END
-$$;
-REVOKE ALL ON FUNCTION xtenant.retention_claim(UUID, UUID) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION xtenant.retention_claim(UUID, UUID) TO app_runtime;
-RESET ROLE;
