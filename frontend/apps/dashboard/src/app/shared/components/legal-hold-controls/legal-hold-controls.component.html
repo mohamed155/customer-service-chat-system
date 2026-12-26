@@ -34,7 +34,7 @@
       type="text"
       maxlength="500"
       [value]="reason()"
-      (input)="reason.set($any($event.target).value)"
+      (input)="setReason($any($event.target).value)"
       [disabled]="busyState() !== null"
     />
     <div class="actions">

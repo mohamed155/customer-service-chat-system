@@ -1,14 +1,15 @@
 import {
   ChangeDetectionStrategy,
   Component,
+  DestroyRef,
   inject,
   OnInit,
   computed,
   signal,
 } from '@angular/core';
-import { toSignal } from '@angular/core/rxjs-interop';
+import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 import { ActivatedRoute, Router } from '@angular/router';
-import { map } from 'rxjs';
+import { distinctUntilChanged, filter, map } from 'rxjs';
 import { Permission } from '../../../core/authz/permissions';
 import { PermissionsService } from '../../../core/authz/permissions.service';
 import { ConversationStatus } from '../../../core/api/tenant-api.models';
@@ -291,15 +292,35 @@ export class ConversationDetailComponent implements OnInit {
   protected readonly holdStatusKey = signal<string | null>(null);
   protected readonly holdErrorKey = signal<string | null>(null);
   protected readonly holdCurrent = signal<{ held: boolean; since: string | null } | null>(null);
+  protected readonly holdReason = signal('');
+  private readonly destroyRef = inject(DestroyRef);
+  private holdSubjectId: string | null = null;
+  private holdGeneration = 0;
 
   constructor() {
     // The conversation belongs to the workspace that was active; the new one has no such id.
-    onTenantChange(() => this.goBack());
+    onTenantChange(() => {
+      this.resetHoldState();
+      this.holdSubjectId = null;
+      this.goBack();
+    });
   }
 
   ngOnInit(): void {
-    const id = this.route.snapshot.paramMap.get('id');
-    if (id) this.store.openConversation(id);
+    this.route.paramMap
+      .pipe(
+        map((params) => params.get('id')),
+        filter((id): id is string => !!id),
+        distinctUntilChanged(),
+        takeUntilDestroyed(this.destroyRef),
+      )
+      .subscribe((id) => {
+        if (id !== this.holdSubjectId) {
+          this.resetHoldState();
+          this.holdSubjectId = id;
+        }
+        this.store.openConversation(id);
+      });
   }
 
   protected goBack(): void {
@@ -349,11 +370,14 @@ export class ConversationDetailComponent implements OnInit {
 
   protected changeHold(event: { held: boolean; reason: string }, conversationId: string): void {
     if (!this.canManageHold() || this.holdBusy() !== null) return;
+    if (conversationId !== this.holdSubjectId) return;
+    const generation = this.holdGeneration;
     this.holdBusy.set(event.held);
     this.holdErrorKey.set(null);
     this.holdStatusKey.set(null);
     this.retentionApi.setHold('conversations', conversationId, event.held, event.reason).subscribe({
       next: ({ data }) => {
+        if (generation !== this.holdGeneration || conversationId !== this.holdSubjectId) return;
         this.holdBusy.set(null);
         this.holdCurrent.set({ held: data.held, since: data.held ? data.changedAt : null });
         this.holdStatusKey.set(
@@ -363,6 +387,7 @@ export class ConversationDetailComponent implements OnInit {
         );
       },
       error: (error: ApiError) => {
+        if (generation !== this.holdGeneration || conversationId !== this.holdSubjectId) return;
         this.holdBusy.set(null);
         this.holdErrorKey.set(
           errorMessageKey(error, {
@@ -374,5 +399,14 @@ export class ConversationDetailComponent implements OnInit {
         );
       },
     });
+  }
+
+  private resetHoldState(): void {
+    this.holdGeneration += 1;
+    this.holdReason.set('');
+    this.holdBusy.set(null);
+    this.holdStatusKey.set(null);
+    this.holdErrorKey.set(null);
+    this.holdCurrent.set(null);
   }
 }

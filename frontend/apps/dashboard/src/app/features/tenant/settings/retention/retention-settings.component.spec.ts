@@ -2,10 +2,15 @@ import { provideZonelessChangeDetection } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 import { provideTaiga } from '@taiga-ui/core';
-import { of, throwError } from 'rxjs';
+import { of, Subject, throwError } from 'rxjs';
 import { PermissionsService } from '../../../../core/authz/permissions.service';
 import { RetentionApiService } from '../../../../core/api/retention-api.service';
 import { RetentionSettingsComponent } from './retention-settings.component';
+import {
+  provideTenantStore,
+  tenantStore,
+  testTenant,
+} from '../../../../core/state/testing/tenant-store.testing';
 
 describe('RetentionSettingsComponent', () => {
   const policy = {
@@ -55,17 +60,19 @@ describe('RetentionSettingsComponent', () => {
     };
   });
 
-  function mount(canManage = true) {
+  function mount(canManage = true, beforeCreate: () => void = () => undefined) {
     TestBed.configureTestingModule({
       imports: [RetentionSettingsComponent],
       providers: [
         provideTaiga(),
         provideZonelessChangeDetection(),
         provideRouter([]),
+        provideTenantStore(),
         { provide: PermissionsService, useValue: { has: () => canManage } },
         { provide: RetentionApiService, useValue: api },
       ],
     });
+    beforeCreate();
     const fixture = TestBed.createComponent(RetentionSettingsComponent);
     fixture.detectChanges();
     return fixture;
@@ -81,6 +88,46 @@ describe('RetentionSettingsComponent', () => {
     expect(text).not.toContain('Attachments');
     expect(text).not.toContain('Inactive customers');
     expect(api.replacePolicy).not.toHaveBeenCalled();
+  });
+
+  it('resets tenant-local policy edits and ignores a late policy response after switching tenants', async () => {
+    const oldResponse = new Subject<{ data: typeof policy }>();
+    api.getPolicy.mockReturnValueOnce(oldResponse).mockReturnValueOnce(
+      of({
+        data: {
+          availableCategories: ['attachments'],
+          policies: [
+            {
+              category: 'attachments',
+              enabled: true,
+              periodDays: 180,
+              effectiveAt: null,
+              pendingChange: null,
+            },
+          ],
+        },
+      }),
+    );
+    const fixture = mount(true, () => tenantStore().activate(testTenant('tenant-a')));
+    const tenants = tenantStore();
+    const instance = fixture.componentInstance as unknown as {
+      update(category: 'ai_logs', field: 'days', value: number): void;
+      dirty(): boolean;
+    };
+    instance.update('ai_logs', 'days', 300);
+    expect(instance.dirty()).toBe(true);
+
+    tenants.switchTo(testTenant('tenant-b'));
+    oldResponse.next({ data: policy });
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    expect(api.getPolicy).toHaveBeenCalledTimes(2);
+    expect(instance.dirty()).toBe(false);
+    expect((fixture.nativeElement as HTMLElement).textContent).toContain('Attachments');
+    expect((fixture.nativeElement as HTMLElement).textContent).not.toContain(
+      'Conversations and messages',
+    );
   });
 
   it('sends the complete available category set on save', async () => {

@@ -36,6 +36,9 @@ describe('LegalHoldControlsComponent', () => {
   it('emits the applicable request with the bounded reason', () => {
     const fixture = mount(true);
     const events: Array<{ held: boolean; reason: string }> = [];
+    fixture.componentInstance.reasonChange.subscribe((value) =>
+      fixture.componentRef.setInput('reason', value),
+    );
     fixture.componentInstance.holdChange.subscribe((value) => events.push(value));
     const element = fixture.nativeElement as HTMLElement;
     const reason = element.querySelector<HTMLInputElement>('#legal-hold-reason');

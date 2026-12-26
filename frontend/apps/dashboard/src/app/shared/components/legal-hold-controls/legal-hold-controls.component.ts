@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, input, output, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, input, output } from '@angular/core';
 import { TranslocoPipe, provideTranslocoScope } from '@jsverse/transloco';
 import { ButtonComponent } from '../button/button.component';
 import { InlineAlertComponent } from '../inline-alert/inline-alert.component';
@@ -47,8 +47,13 @@ export class LegalHoldControlsComponent {
   readonly busyState = input<boolean | null>(null);
   readonly statusKey = input<string | null>(null);
   readonly errorKey = input<string | null>(null);
+  readonly reason = input('');
+  readonly reasonChange = output<string>();
   readonly holdChange = output<{ held: boolean; reason: string }>();
-  protected readonly reason = signal('');
+
+  protected setReason(value: string): void {
+    this.reasonChange.emit(value);
+  }
 
   protected apply(held: boolean): void {
     if (!this.canManage() || this.busyState() !== null) return;

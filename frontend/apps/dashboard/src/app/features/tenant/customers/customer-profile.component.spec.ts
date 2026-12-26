@@ -12,6 +12,12 @@ import { ConversationSummary, CustomerDetail } from '../../../core/api/tenant-ap
 import { CustomerProfileComponent } from './customer-profile.component';
 import { CustomerProfileStore } from './customer-profile.store';
 import { CustomersApiService } from '../../../core/api/customers-api.service';
+import { RetentionApiService } from '../../../core/api/retention-api.service';
+import {
+  provideTenantStore,
+  tenantStore,
+  testTenant,
+} from '../../../core/state/testing/tenant-store.testing';
 
 const buildCustomer = (overrides: Partial<CustomerDetail> = {}): CustomerDetail => ({
   id: 'customer-1',
@@ -71,6 +77,7 @@ describe('CustomerProfileComponent', () => {
 
   const mockPermissions = { has: vi.fn().mockReturnValue(true) };
   const mockApi = { updateCustomer: vi.fn() };
+  const mockRetentionApi = { setHold: vi.fn() };
 
   function setup(options: { id?: string; paramMap?: Observable<ParamMap> } = {}) {
     loadProfile.mockReset();
@@ -88,6 +95,7 @@ describe('CustomerProfileComponent', () => {
     mockPermissions.has.mockReset();
     mockPermissions.has.mockReturnValue(true);
     mockApi.updateCustomer.mockReset();
+    mockRetentionApi.setHold.mockReset();
 
     const paramMap$ = options.paramMap ?? of(convertToParamMap({ id: options.id ?? 'customer-1' }));
 
@@ -106,6 +114,8 @@ describe('CustomerProfileComponent', () => {
         },
         { provide: PermissionsService, useValue: mockPermissions },
         { provide: CustomersApiService, useValue: mockApi },
+        { provide: RetentionApiService, useValue: mockRetentionApi },
+        provideTenantStore(),
         {
           provide: TenantContextService,
           useValue: { activeTenant: vi.fn().mockReturnValue(null) },
@@ -133,6 +143,85 @@ describe('CustomerProfileComponent', () => {
     await TestBed.compileComponents();
     TestBed.createComponent(CustomerProfileComponent);
     expect(loadProfile).toHaveBeenCalledWith('customer-1');
+  });
+
+  it('ignores a legal-hold response after the customer route changes', async () => {
+    const params = new Subject<ParamMap>();
+    await setup({ id: 'customer-1', paramMap: params });
+    customer.set(buildCustomer());
+    const holdResponse = new Subject<{
+      data: { held: boolean; subjectId: string; changedAt: string };
+    }>();
+    mockRetentionApi.setHold.mockReturnValue(holdResponse);
+    await TestBed.compileComponents();
+    const fixture = TestBed.createComponent(CustomerProfileComponent);
+    fixture.detectChanges();
+    params.next(convertToParamMap({ id: 'customer-1' }));
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    const instance = fixture.componentInstance as unknown as {
+      changeHold(event: { held: boolean; reason: string }): void;
+      holdCurrent(): { held: boolean; since: string | null } | null;
+    };
+    instance.changeHold({ held: true, reason: 'case review' });
+    params.next(convertToParamMap({ id: 'customer-2' }));
+    fixture.detectChanges();
+    holdResponse.next({
+      data: { held: true, subjectId: 'customer-1', changedAt: '2026-01-01T00:00:00Z' },
+    });
+
+    expect(instance.holdCurrent()).toBeNull();
+    expect(mockRetentionApi.setHold).toHaveBeenCalledWith(
+      'customers',
+      'customer-1',
+      true,
+      'case review',
+    );
+  });
+
+  it('clears customer legal-hold state and rejects a late response on tenant switch', async () => {
+    await setup();
+    customer.set(buildCustomer());
+    const response = new Subject<{
+      data: { held: boolean; subjectId: string; changedAt: string };
+    }>();
+    mockRetentionApi.setHold.mockReturnValue(response);
+    await TestBed.compileComponents();
+    const tenants = tenantStore();
+    tenants.activate(testTenant('tenant-a'));
+    const fixture = TestBed.createComponent(CustomerProfileComponent);
+    fixture.detectChanges();
+    const instance = fixture.componentInstance as unknown as {
+      changeHold(event: { held: boolean; reason: string }): void;
+      holdCurrent(): { held: boolean; since: string | null } | null;
+      holdBusy(): boolean | null;
+      holdReason(): string;
+      holdStatusKey(): string | null;
+      holdErrorKey(): string | null;
+    };
+    const reason = (fixture.nativeElement as HTMLElement).querySelector<HTMLInputElement>(
+      '#legal-hold-reason',
+    );
+    if (!reason) throw new Error('Legal-hold reason field should render');
+    reason.value = 'old tenant reason';
+    reason.dispatchEvent(new Event('input'));
+    expect(instance.holdReason()).toBe('old tenant reason');
+    instance.changeHold({ held: true, reason: 'case review' });
+
+    tenants.switchTo(testTenant('tenant-b'));
+    expect(instance.holdReason()).toBe('');
+    fixture.detectChanges();
+    await fixture.whenStable();
+    response.next({
+      data: { held: true, subjectId: 'customer-1', changedAt: '2026-01-01T00:00:00Z' },
+    });
+
+    expect(instance.holdCurrent()).toBeNull();
+    expect(instance.holdBusy()).toBeNull();
+    expect(instance.holdStatusKey()).toBeNull();
+    expect(instance.holdErrorKey()).toBeNull();
+    expect(instance.holdReason()).toBe('');
   });
 
   it('renders the loading state while loading and no customer is loaded', async () => {

@@ -1,4 +1,5 @@
 import { ChangeDetectionStrategy, Component, computed, inject, signal } from '@angular/core';
+import { Subscription } from 'rxjs';
 import { TranslocoPipe, provideTranslocoScope } from '@jsverse/transloco';
 import { ApiError } from '../../../../core/api/api.models';
 import {
@@ -17,6 +18,7 @@ import { ButtonComponent } from '../../../../shared/components/button/button.com
 import { DashboardCardComponent } from '../../../../shared/components/dashboard-card/dashboard-card.component';
 import { PageContainerComponent } from '../../../../layout/page-container/page-container.component';
 import { PageHeaderComponent } from '../../../../layout/page-header/page-header.component';
+import { onTenantChange } from '../../../../core/state/tenant-scope';
 
 const CATEGORY_KEYS = {
   conversations_messages: marker('settings.retention.categories.conversationsMessages'),
@@ -171,8 +173,21 @@ export class RetentionSettingsComponent {
       : status === 'completed'
         ? marker('settings.retention.runs.status.completed')
         : marker('settings.retention.runs.status.other');
+  private requests = new Subscription();
 
   constructor() {
+    onTenantChange(({ to }) => {
+      this.requests.unsubscribe();
+      this.requests = new Subscription();
+      this.resetForTenant();
+      if (to && this.canManage()) {
+        this.load();
+        this.loadRuns();
+      } else {
+        this.loadState.set('denied');
+        this.runsState.set('denied');
+      }
+    });
     if (this.canManage()) {
       this.load();
       this.loadRuns();
@@ -205,23 +220,27 @@ export class RetentionSettingsComponent {
     }));
     this.saving.set(true);
     this.saveError.set(null);
-    this.api.replacePolicy(policies).subscribe({
-      next: ({ data }) => {
-        this.apply(data);
-        this.saving.set(false);
-        this.dirty.set(false);
-      },
-      error: (error: ApiError) => {
-        this.saveError.set(error);
-        this.saving.set(false);
-      },
-    });
+    this.requests.add(
+      this.api.replacePolicy(policies).subscribe({
+        next: ({ data }) => {
+          this.apply(data);
+          this.saving.set(false);
+          this.dirty.set(false);
+        },
+        error: (error: ApiError) => {
+          this.saveError.set(error);
+          this.saving.set(false);
+        },
+      }),
+    );
   }
   protected cancel(changeId: string): void {
-    this.api.cancelPending(changeId).subscribe({
-      next: () => this.load(),
-      error: (error: ApiError) => this.saveError.set(error),
-    });
+    this.requests.add(
+      this.api.cancelPending(changeId).subscribe({
+        next: () => this.load(),
+        error: (error: ApiError) => this.saveError.set(error),
+      }),
+    );
   }
   protected retry(): void {
     this.load();
@@ -233,17 +252,19 @@ export class RetentionSettingsComponent {
     const cursor = this.nextCursor();
     if (!cursor) return;
     this.runsState.set('loading');
-    this.api.runs(cursor).subscribe({
-      next: ({ data }) => {
-        this.runs.update((items) => [...items, ...data.items]);
-        this.nextCursor.set(data.nextCursor ?? null);
-        this.runsState.set('ready');
-      },
-      error: (error: ApiError) => {
-        this.runsError.set(error);
-        this.runsState.set('error');
-      },
-    });
+    this.requests.add(
+      this.api.runs(cursor).subscribe({
+        next: ({ data }) => {
+          this.runs.update((items) => [...items, ...data.items]);
+          this.nextCursor.set(data.nextCursor ?? null);
+          this.runsState.set('ready');
+        },
+        error: (error: ApiError) => {
+          this.runsError.set(error);
+          this.runsState.set('error');
+        },
+      }),
+    );
   }
   protected setHold(): void {
     const id = this.holdId().trim();
@@ -251,21 +272,23 @@ export class RetentionSettingsComponent {
     this.holdBusy.set(true);
     this.holdError.set(null);
     this.holdStatus.set(null);
-    this.api.setHold(this.holdType(), id, this.holdHeld() === true, this.holdReason()).subscribe({
-      next: ({ data }) => {
-        this.holdHeld.set(data.held);
-        this.holdStatus.set(
-          data.held
-            ? marker('settings.retention.holds.enabled')
-            : marker('settings.retention.holds.disabled'),
-        );
-        this.holdBusy.set(false);
-      },
-      error: (error: ApiError) => {
-        this.holdError.set(error);
-        this.holdBusy.set(false);
-      },
-    });
+    this.requests.add(
+      this.api.setHold(this.holdType(), id, this.holdHeld() === true, this.holdReason()).subscribe({
+        next: ({ data }) => {
+          this.holdHeld.set(data.held);
+          this.holdStatus.set(
+            data.held
+              ? marker('settings.retention.holds.enabled')
+              : marker('settings.retention.holds.disabled'),
+          );
+          this.holdBusy.set(false);
+        },
+        error: (error: ApiError) => {
+          this.holdError.set(error);
+          this.holdBusy.set(false);
+        },
+      }),
+    );
   }
   protected changeHoldType(value: string): void {
     this.holdType.set(value === 'conversations' ? 'conversations' : 'customers');
@@ -286,16 +309,18 @@ export class RetentionSettingsComponent {
     if (!this.canManage()) return;
     this.loadState.set('loading');
     this.loadError.set(null);
-    this.api.getPolicy().subscribe({
-      next: ({ data }) => {
-        this.apply(data);
-        this.loadState.set('ready');
-      },
-      error: (error: ApiError) => {
-        this.loadError.set(error);
-        this.loadState.set('error');
-      },
-    });
+    this.requests.add(
+      this.api.getPolicy().subscribe({
+        next: ({ data }) => {
+          this.apply(data);
+          this.loadState.set('ready');
+        },
+        error: (error: ApiError) => {
+          this.loadError.set(error);
+          this.loadState.set('error');
+        },
+      }),
+    );
   }
   private apply(data: RetentionPolicy): void {
     this.policy.set(data);
@@ -313,16 +338,43 @@ export class RetentionSettingsComponent {
   private loadRuns(): void {
     if (!this.canManage()) return;
     this.runsState.set('loading');
-    this.api.runs().subscribe({
-      next: ({ data }) => {
-        this.runs.set(data.items);
-        this.nextCursor.set(data.nextCursor ?? null);
-        this.runsState.set('ready');
-      },
-      error: (error: ApiError) => {
-        this.runsError.set(error);
-        this.runsState.set('error');
-      },
+    this.requests.add(
+      this.api.runs().subscribe({
+        next: ({ data }) => {
+          this.runs.set(data.items);
+          this.nextCursor.set(data.nextCursor ?? null);
+          this.runsState.set('ready');
+        },
+        error: (error: ApiError) => {
+          this.runsError.set(error);
+          this.runsState.set('error');
+        },
+      }),
+    );
+  }
+  private resetForTenant(): void {
+    this.policy.set(null);
+    this.loadState.set('loading');
+    this.loadError.set(null);
+    this.saveError.set(null);
+    this.saving.set(false);
+    this.values.set({
+      conversations_messages: { enabled: false, days: 365 },
+      attachments: { enabled: false, days: 365 },
+      ai_logs: { enabled: false, days: 365 },
+      inactive_customers: { enabled: false, days: 365 },
     });
+    this.dirty.set(false);
+    this.runs.set([]);
+    this.nextCursor.set(null);
+    this.runsState.set('loading');
+    this.runsError.set(null);
+    this.holdType.set('customers');
+    this.holdId.set('');
+    this.holdReason.set('');
+    this.holdHeld.set(null);
+    this.holdBusy.set(false);
+    this.holdError.set(null);
+    this.holdStatus.set(null);
   }
 }

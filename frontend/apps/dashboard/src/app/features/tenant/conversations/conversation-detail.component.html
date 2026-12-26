@@ -67,6 +67,8 @@
       subjectType="conversation"
       [held]="holdCurrent()?.held ?? conv.legalHold"
       [heldSince]="holdCurrent() ? holdCurrent()!.since : conv.legalHoldSince"
+      [reason]="holdReason()"
+      (reasonChange)="holdReason.set($event)"
       [canManage]="canManageHold()"
       [busyState]="holdBusy()"
       [statusKey]="holdStatusKey()"

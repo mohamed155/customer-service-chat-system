@@ -279,6 +279,9 @@ export class CustomerProfileComponent {
   protected readonly holdStatusKey = signal<string | null>(null);
   protected readonly holdErrorKey = signal<string | null>(null);
   protected readonly holdCurrent = signal<{ held: boolean; since: string | null } | null>(null);
+  protected readonly holdReason = signal('');
+  private holdSubjectId: string | null = null;
+  private holdGeneration = 0;
 
   protected readonly showEditDialog = signal(false);
   protected readonly dialogSubmitting = signal(false);
@@ -288,37 +291,41 @@ export class CustomerProfileComponent {
 
   protected changeHold(event: { held: boolean; reason: string }): void {
     if (!this.canManageHold() || this.holdBusy() !== null) return;
+    const subjectId = this.holdSubjectId;
+    if (!subjectId) return;
+    const generation = this.holdGeneration;
     this.holdBusy.set(event.held);
     this.holdErrorKey.set(null);
     this.holdStatusKey.set(null);
-    this.retentionApi
-      .setHold('customers', this.customer()?.id ?? '', event.held, event.reason)
-      .subscribe({
-        next: ({ data }) => {
-          this.holdBusy.set(null);
-          this.holdCurrent.set({ held: data.held, since: data.held ? data.changedAt : null });
-          this.holdStatusKey.set(
-            data.held
-              ? marker('settings.retention.holds.enabled')
-              : marker('settings.retention.holds.disabled'),
-          );
-        },
-        error: (error: ApiError) => {
-          this.holdBusy.set(null);
-          this.holdErrorKey.set(
-            errorMessageKey(error, {
-              legal_hold_active: marker('settings.retention.errors.legalHoldActive'),
-              attachment_deletion_in_progress: marker(
-                'settings.retention.errors.attachmentDeletionInProgress',
-              ),
-            }),
-          );
-        },
-      });
+    this.retentionApi.setHold('customers', subjectId, event.held, event.reason).subscribe({
+      next: ({ data }) => {
+        if (generation !== this.holdGeneration || subjectId !== this.holdSubjectId) return;
+        this.holdBusy.set(null);
+        this.holdCurrent.set({ held: data.held, since: data.held ? data.changedAt : null });
+        this.holdStatusKey.set(
+          data.held
+            ? marker('settings.retention.holds.enabled')
+            : marker('settings.retention.holds.disabled'),
+        );
+      },
+      error: (error: ApiError) => {
+        if (generation !== this.holdGeneration || subjectId !== this.holdSubjectId) return;
+        this.holdBusy.set(null);
+        this.holdErrorKey.set(
+          errorMessageKey(error, {
+            legal_hold_active: marker('settings.retention.errors.legalHoldActive'),
+            attachment_deletion_in_progress: marker(
+              'settings.retention.errors.attachmentDeletionInProgress',
+            ),
+          }),
+        );
+      },
+    });
   }
 
   constructor() {
     onTenantChange(({ to }) => {
+      this.resetHoldState();
       this.closeEditDialog();
       const id = this.route.snapshot.paramMap.get('id');
       if (id && to) {
@@ -340,9 +347,22 @@ export class CustomerProfileComponent {
         takeUntilDestroyed(this.destroyRef),
       )
       .subscribe((id) => {
+        if (id !== this.holdSubjectId) {
+          this.resetHoldState();
+          this.holdSubjectId = id;
+        }
         this.closeEditDialog();
         this.store.loadProfile(id);
       });
+  }
+
+  private resetHoldState(): void {
+    this.holdGeneration += 1;
+    this.holdBusy.set(null);
+    this.holdStatusKey.set(null);
+    this.holdErrorKey.set(null);
+    this.holdCurrent.set(null);
+    this.holdReason.set('');
   }
 
   protected openEditDialog(): void {

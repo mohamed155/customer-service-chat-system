@@ -1,8 +1,8 @@
 import { provideTranslocoScope } from '@jsverse/transloco';
 import { provideZonelessChangeDetection } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { provideRouter } from '@angular/router';
-import { of } from 'rxjs';
+import { ActivatedRoute, convertToParamMap, ParamMap, provideRouter } from '@angular/router';
+import { of, Subject } from 'rxjs';
 import { PermissionsService } from '../../../core/authz/permissions.service';
 import { APP_CONFIG } from '../../../core/config/app-config';
 import {
@@ -14,6 +14,12 @@ import {
 import { ConversationsApiService } from './conversations-api.service';
 import { ConversationDetailStore } from './conversation-detail.store';
 import { ConversationDetailComponent } from './conversation-detail.component';
+import { RetentionApiService } from '../../../core/api/retention-api.service';
+import {
+  provideTenantStore,
+  tenantStore,
+  testTenant,
+} from '../../../core/state/testing/tenant-store.testing';
 
 describe('ConversationDetailComponent', () => {
   const mockConversation: ConversationDetail = {
@@ -81,6 +87,8 @@ describe('ConversationDetailComponent', () => {
     setAiHandling: ReturnType<typeof vi.fn>;
     openConversation: ReturnType<typeof vi.fn>;
   };
+  let routeParams: Subject<ParamMap>;
+  let holdApi: { setHold: ReturnType<typeof vi.fn> };
 
   function createStoreMock() {
     return {
@@ -107,12 +115,22 @@ describe('ConversationDetailComponent', () => {
   beforeEach(() => {
     api = { listAssignableMembers: vi.fn() };
     storeMock = createStoreMock();
+    routeParams = new Subject<ParamMap>();
+    holdApi = { setHold: vi.fn() };
     api.listAssignableMembers.mockReturnValue(of({ data: [] }));
 
     TestBed.configureTestingModule({
       imports: [ConversationDetailComponent],
       providers: [
         provideRouter([]),
+        provideTenantStore(),
+        {
+          provide: ActivatedRoute,
+          useValue: {
+            paramMap: routeParams.asObservable(),
+            snapshot: { paramMap: convertToParamMap({ id: 'c1' }) },
+          },
+        },
         provideZonelessChangeDetection(),
         {
           provide: ConversationsApiService,
@@ -130,6 +148,7 @@ describe('ConversationDetailComponent', () => {
           provide: APP_CONFIG,
           useValue: { apiBaseUrl: '/api/v1', production: false },
         },
+        { provide: RetentionApiService, useValue: holdApi },
       ],
     });
     // The component provides its own ConversationDetailStore; swap in the mock there.
@@ -138,6 +157,7 @@ describe('ConversationDetailComponent', () => {
         providers: [
           provideTranslocoScope('conversations'),
           { provide: ConversationDetailStore, useValue: storeMock },
+          { provide: RetentionApiService, useValue: holdApi },
         ],
       },
     });
@@ -149,6 +169,76 @@ describe('ConversationDetailComponent', () => {
     const fixture = TestBed.createComponent(ConversationDetailComponent);
     fixture.detectChanges();
     expect(fixture.nativeElement.querySelector('app-loading-state')).toBeTruthy();
+  });
+
+  it('ignores a legal-hold response after the conversation route changes', async () => {
+    storeMock.conversation.mockReturnValue(mockConversation);
+    const response = new Subject<{
+      data: { held: boolean; subjectId: string; changedAt: string };
+    }>();
+    holdApi.setHold.mockReturnValue(response);
+    await TestBed.compileComponents();
+    const fixture = TestBed.createComponent(ConversationDetailComponent);
+    fixture.detectChanges();
+    routeParams.next(convertToParamMap({ id: 'c1' }));
+    const reason = (fixture.nativeElement as HTMLElement).querySelector<HTMLInputElement>(
+      '#legal-hold-reason',
+    );
+    if (!reason) throw new Error('Legal-hold reason field should render');
+    reason.value = 'old conversation reason';
+    reason.dispatchEvent(new Event('input'));
+    const instance = fixture.componentInstance as unknown as {
+      changeHold(event: { held: boolean; reason: string }, id: string): void;
+      holdCurrent(): { held: boolean; since: string | null } | null;
+      holdReason(): string;
+      holdBusy(): boolean | null;
+      holdStatusKey(): string | null;
+      holdErrorKey(): string | null;
+    };
+    expect(instance.holdReason()).toBe('old conversation reason');
+    instance.changeHold({ held: true, reason: 'case review' }, 'c1');
+    routeParams.next(convertToParamMap({ id: 'c2' }));
+    expect(instance.holdReason()).toBe('');
+    fixture.detectChanges();
+    await fixture.whenStable();
+    response.next({ data: { held: true, subjectId: 'c1', changedAt: '2026-01-01T00:00:00Z' } });
+
+    expect(instance.holdCurrent()).toBeNull();
+    expect(instance.holdBusy()).toBeNull();
+    expect(instance.holdStatusKey()).toBeNull();
+    expect(instance.holdErrorKey()).toBeNull();
+    expect(instance.holdReason()).toBe('');
+    expect(holdApi.setHold).toHaveBeenCalledWith('conversations', 'c1', true, 'case review');
+  });
+
+  it('clears conversation legal-hold state and ignores a late response on tenant switch', async () => {
+    const response = new Subject<{
+      data: { held: boolean; subjectId: string; changedAt: string };
+    }>();
+    holdApi.setHold.mockReturnValue(response);
+    await TestBed.compileComponents();
+    const tenants = tenantStore();
+    tenants.activate(testTenant('tenant-a'));
+    const fixture = TestBed.createComponent(ConversationDetailComponent);
+    fixture.detectChanges();
+    routeParams.next(convertToParamMap({ id: 'c1' }));
+    const instance = fixture.componentInstance as unknown as {
+      changeHold(event: { held: boolean; reason: string }, id: string): void;
+      holdCurrent(): { held: boolean; since: string | null } | null;
+      holdBusy(): boolean | null;
+      holdReason(): string;
+      holdStatusKey(): string | null;
+      holdErrorKey(): string | null;
+    };
+    instance.changeHold({ held: true, reason: 'case review' }, 'c1');
+    tenants.switchTo(testTenant('tenant-b'));
+    response.next({ data: { held: true, subjectId: 'c1', changedAt: '2026-01-01T00:00:00Z' } });
+
+    expect(instance.holdCurrent()).toBeNull();
+    expect(instance.holdBusy()).toBeNull();
+    expect(instance.holdReason()).toBe('');
+    expect(instance.holdStatusKey()).toBeNull();
+    expect(instance.holdErrorKey()).toBeNull();
   });
 
   it('renders error state when error is set', async () => {
