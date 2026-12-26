@@ -180,6 +180,39 @@ async fn rollback_does_not_consume_a_sequence() {
 }
 
 #[tokio::test]
+async fn forcing_constraints_immediate_links_a_new_chain_row() {
+    let Some(_pool) = pool().await else { return };
+    let tenant_id = tenant().await;
+    let seed = db::testing::seed_pool();
+    let mut tx = seed.begin().await.unwrap();
+    sqlx::query("SET CONSTRAINTS ALL IMMEDIATE")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let audit_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO audit_logs (action, resource_type, resource_id, tenant_id) \
+         VALUES ('immediate-chain-test','audit_chain_test','immediate-chain-test',$1) RETURNING id",
+    )
+    .bind(tenant_id)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    let linked: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM audit_chain_links WHERE chain_key=$1 AND audit_log_id=$2)",
+    )
+    .bind(tenant_id)
+    .bind(audit_id)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    assert!(
+        linked,
+        "the immediate deferred trigger must see its recorded chain key"
+    );
+    tx.rollback().await.unwrap();
+}
+
+#[tokio::test]
 async fn xtenant_sql_function_audit_is_chained() {
     let Some(_pool) = pool().await else { return };
     let marker = format!("audit-chain-{}", Uuid::new_v4());
@@ -211,14 +244,34 @@ async fn runtime_cannot_write_chain_metadata() {
         "SELECT count(*) FROM audit_chain_heads",
         "SELECT count(*) FROM audit_chain_links",
     ] {
-        assert!(sqlx::query(statement).execute(&pool).await.is_err());
+        let error = sqlx::query(statement)
+            .execute(&pool)
+            .await
+            .expect_err("runtime must not read chain metadata");
+        assert_eq!(
+            error
+                .as_database_error()
+                .and_then(|error| error.code())
+                .as_deref(),
+            Some("42501"),
+            "unexpected SQLSTATE for {statement}"
+        );
     }
     for statement in [
         "INSERT INTO audit_chain_heads (chain_key) VALUES ($1)",
         "INSERT INTO audit_chain_links (chain_key, seq, audit_log_id, hash, hash_version) \
          VALUES ($1, 900, '00000000-0000-0000-0000-000000000001', decode(repeat('00', 32), 'hex'), 1)",
     ] {
-        assert!(sqlx::query(statement).bind(tenant_id).execute(&pool).await.is_err());
+        let error = sqlx::query(statement)
+            .bind(tenant_id)
+            .execute(&pool)
+            .await
+            .expect_err("runtime must not write chain metadata");
+        assert_eq!(
+            error.as_database_error().and_then(|error| error.code()).as_deref(),
+            Some("42501"),
+            "unexpected SQLSTATE for {statement}"
+        );
     }
 }
 

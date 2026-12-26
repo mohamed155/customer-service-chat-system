@@ -109,7 +109,9 @@ REVOKE CREATE ON SCHEMA public FROM app_platform;
 
 REVOKE ALL ON FUNCTION audit_chain_canonical_v1(audit_logs, uuid, bigint) FROM PUBLIC, app_runtime;
 
-CREATE TRIGGER audit_logs_note_chain_key
+-- Keep this trigger name before audit_logs_append_chain: when constraints are set IMMEDIATE,
+-- PostgreSQL fires same-event triggers by name, and the key must be recorded before append runs.
+CREATE TRIGGER audit_logs_a_note_chain_key
     AFTER INSERT ON audit_logs
     FOR EACH ROW EXECUTE FUNCTION audit_chain_note_key();
 
