@@ -149,42 +149,34 @@ fn email_ranges(text: &str) -> Vec<(usize, usize, String)> {
     found
 }
 
-fn parsed_host(candidate: &str, prefix: &str) -> Option<String> {
-    let parsed = url::Url::parse(&format!("{prefix}{candidate}")).ok()?;
-    let host = parsed
-        .host_str()?
-        .trim_matches(['[', ']'])
-        .trim_end_matches('.')
-        .to_ascii_lowercase();
-    (!host.is_empty()).then_some(host)
-}
-
-/// The host of an explicit link for allowlist comparison. `None` when there is no authority at
-/// all; an empty host (never allowlisted) when it cannot be read safely, because a Markdown
-/// renderer and a URL parser can disagree about where such a link goes.
-fn explicit_host(candidate: &str, prefix: &str) -> Option<String> {
-    let after_scheme = candidate
-        .find("//")
-        .map_or(candidate, |at| &candidate[at + 2..]);
-    let authority = after_scheme
-        .split(['/', '?', '#', '\\'])
-        .next()
-        .unwrap_or_default();
-    if authority.is_empty() {
+/// The host of a link, for allowlist comparison. This is a positive rule: only a plain
+/// `[scheme://]host[:port]` followed by a path, query or fragment yields a host. Anything else
+/// (userinfo, backslashes, punctuation, non-ASCII) yields an empty host, which is never
+/// allowlisted, because renderers and parsers disagree about where such a link goes.
+/// `None` when nothing follows the scheme, so there is no link at all.
+fn link_host(candidate: &str) -> Option<String> {
+    let lower = candidate.to_ascii_lowercase();
+    let rest = ["https://", "http://", "//"]
+        .iter()
+        .find_map(|scheme| lower.strip_prefix(scheme))
+        .unwrap_or(&lower);
+    if rest.is_empty() {
         return None;
     }
-    let ipv6 = authority.starts_with('[') && authority.matches('[').count() == 1;
-    let unsafe_authority = authority.chars().any(|c| {
-        matches!(c, '(' | ')' | '{' | '}' | '|' | ',' | ';' | '*')
-            || (!ipv6 && matches!(c, '[' | ']'))
-    });
-    let host = parsed_host(candidate, prefix).filter(|host| {
-        !unsafe_authority
-            && host
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ':'))
-    });
-    Some(host.unwrap_or_default())
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let (host, port) = authority.split_once(':').unwrap_or((authority, ""));
+    let host = host.trim_end_matches('.');
+    let plain = !host.is_empty()
+        && !host.starts_with('.')
+        && host
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+        && port.chars().all(|c| c.is_ascii_digit());
+    Some(if plain {
+        host.to_string()
+    } else {
+        String::new()
+    })
 }
 
 fn is_common_tld(tld: &str) -> bool {
@@ -240,15 +232,10 @@ fn link_ranges(text: &str, emails: &[(usize, usize, String)]) -> Vec<(usize, usi
     let mut findings = Vec::new();
     for (start, _) in text.char_indices() {
         let tail = &lower[start..];
-        let (prefix, explicit) = if tail.starts_with("https://") || tail.starts_with("http://") {
-            ("", true)
-        } else if tail.starts_with("www.") {
-            ("https://", true)
-        } else if tail.starts_with("//") {
-            ("https:", true)
-        } else {
-            ("https://", false)
-        };
+        let explicit = tail.starts_with("https://")
+            || tail.starts_with("http://")
+            || tail.starts_with("www.")
+            || tail.starts_with("//");
 
         // "//" after "http:" was already judged; after any other scheme it is a link of its own.
         if tail.starts_with("//")
@@ -308,7 +295,7 @@ fn link_ranges(text: &str, emails: &[(usize, usize, String)]) -> Vec<(usize, usi
         }
         let candidate = &text[start..end];
         let host = if explicit {
-            explicit_host(candidate, prefix)
+            link_host(candidate)
         } else {
             // A bare name is only the leading run of host characters.
             let name = candidate
@@ -316,24 +303,35 @@ fn link_ranges(text: &str, emails: &[(usize, usize, String)]) -> Vec<(usize, usi
                 .next()
                 .unwrap_or_default()
                 .trim_end_matches('.');
-            let Some(host) = parsed_host(name, prefix) else {
-                continue;
-            };
-            let tld = host.rsplit('.').next().unwrap_or_default();
+            let tld = name
+                .rsplit('.')
+                .next()
+                .unwrap_or_default()
+                .to_ascii_lowercase();
             // An unlisted ending still counts when a path follows, as in "evil.example/pay".
             let has_path = candidate[name.len()..].starts_with('/')
                 && tld.len() >= 2
                 && tld.chars().all(|c| c.is_ascii_alphabetic());
-            if !host.contains('.') || !(is_common_tld(tld) || has_path) {
+            if !name.contains('.') || !(is_common_tld(&tld) || has_path) {
                 continue;
             }
-            Some(host)
+            link_host(name)
         };
         if let Some(host) = host {
             findings.push((start, end, host));
         }
     }
     findings
+}
+
+/// Unicode Default_Ignorable_Code_Point and format (Cf) characters.
+fn is_invisible(c: char) -> bool {
+    matches!(u32::from(c),
+        0xad | 0x34f | 0x600..=0x605 | 0x61c | 0x6dd | 0x70f | 0x890..=0x891 | 0x8e2
+        | 0x115f..=0x1160 | 0x17b4..=0x17b5 | 0x180b..=0x180f | 0x200b..=0x200f | 0x202a..=0x202e
+        | 0x2060..=0x206f | 0x3164 | 0xfe00..=0xfe0f | 0xfeff | 0xffa0 | 0xfff0..=0xfffb
+        | 0x110bd | 0x110cd | 0x13430..=0x1345f | 0x1bca0..=0x1bca3 | 0x1d173..=0x1d17a
+        | 0xe0000..=0xe0fff)
 }
 
 /// Drops invisible characters and folds Unicode dashes to "-", so neither can hide a value.
@@ -343,7 +341,7 @@ fn normalize(text: &str) -> (String, Vec<(usize, usize)>) {
     let mut offsets = Vec::with_capacity(text.len());
     for (idx, c) in text.char_indices() {
         let folded = match c {
-            '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{2060}'..='\u{2064}' | '\u{feff}' => continue,
+            c if is_invisible(c) => continue,
             '\u{2010}'..='\u{2015}' | '\u{2212}' | '\u{fe58}' | '\u{fe63}' | '\u{ff0d}' => '-',
             other => other,
         };
@@ -357,8 +355,12 @@ pub fn detect(text: &str) -> Vec<Finding> {
     let (normalized, offsets) = normalize(text);
     let mut findings = detect_normalized(&normalized);
     for finding in &mut findings {
+        let seen = &normalized[finding.start..finding.end];
         finding.start = offsets[finding.start].0;
         finding.end = offsets[finding.end - 1].1;
+        if finding.kind == SensitiveKind::Link && text[finding.start..finding.end] != *seen {
+            finding.normalized.clear();
+        }
     }
     findings
 }
@@ -420,7 +422,12 @@ fn detect_normalized(text: &str) -> Vec<Finding> {
         } else if digits.is_empty() && candidate_start.is_none() && matches!(c, '+' | '(') {
             candidate_start = Some(idx);
         } else if (run_start.is_some() || candidate_start.is_some())
-            && c != '\n'
+            && !(c == '\n'
+                && run_start.is_some_and(|start| {
+                    let raw = &text[start..last_digit_end];
+                    is_phone(raw, &digits) && (!raw.starts_with('+') || is_complete_plus_phone(raw))
+                        || valid_ssn(&digits) && is_ssn_grouped(raw)
+                }))
             && (c.is_whitespace() || "-().+".contains(c))
         {
             let next_is_digit = c.is_whitespace()
@@ -1069,6 +1076,61 @@ mod tests {
     }
 
     #[test]
+    fn only_a_plain_authority_can_be_allowlisted() {
+        for text in [
+            "www.evil.invalid//",
+            "www.evil.invalid///pay",
+            "www.evil.invalid)@allowed.invalid//x",
+            "https://\\evil.invalid",
+            "https://\\evil.invalid?x=1",
+            "https:///evil.invalid",
+            "https://allowed.invalid\u{2010}evil.invalid",
+            "https://allowed\u{200b}.invalid",
+            "https://user@allowed.invalid",
+            "https://allowed.invalid:x@evil.invalid",
+        ] {
+            let decision = guard_output(
+                text,
+                OutputMode::Off,
+                OutputMode::Redact,
+                &["allowed.invalid".into()],
+                &[],
+            );
+            assert!(
+                matches!(decision, OutputDecision::Redacted { .. }),
+                "{text:?}: {decision:?}"
+            );
+        }
+        let decision = guard_output(
+            "https://Docs.Allowed.invalid:443/a?b=(c)#d",
+            OutputMode::Off,
+            OutputMode::Redact,
+            &["allowed.invalid".into()],
+            &[],
+        );
+        assert!(
+            matches!(decision, OutputDecision::Allowed(_)),
+            "{decision:?}"
+        );
+    }
+
+    #[test]
+    fn invisible_characters_and_line_breaks_do_not_hide_numbers() {
+        for text in [
+            "4111\u{2066}1111\u{2069}1111\u{34f}1111",
+            "4111\u{fe0f}1111\u{202d}1111\u{e0020}1111",
+            "+1 202\n555 0147",
+            "123-45\n6789",
+        ] {
+            let decision = guard_output(text, OutputMode::Redact, OutputMode::Off, &[], &[]);
+            assert!(
+                matches!(&decision, OutputDecision::Redacted { text, .. } if text == "[redacted]"),
+                "{text:?}: {decision:?}"
+            );
+        }
+    }
+
+    #[test]
     fn listed_phone_numbers_do_not_hide_each_other() {
         for text in [
             "+20 100 123 4567 +1 202 555 0147",
@@ -1244,10 +1306,11 @@ mod tests {
             ("[click](//evil.example.invalid/x)", "evil.example.invalid"),
             ("<https://evil.example.invalid>", "evil.example.invalid"),
             ("**https://evil.example.invalid**", "evil.example.invalid"),
-            ("https://allowed.com@evil.com", "evil.com"),
-            ("https://evil.com\\@allowed.com", "evil.com"),
+            // Userinfo, backslashes and bracketed addresses have no allowlistable host.
+            ("https://allowed.com@evil.com", ""),
+            ("https://evil.com\\@allowed.com", ""),
             ("http://203.0.113.5/x", "203.0.113.5"),
-            ("http://[2001:db8::1]/x", "2001:db8::1"),
+            ("http://[2001:db8::1]/x", ""),
         ] {
             let findings = detect(input);
             assert!(

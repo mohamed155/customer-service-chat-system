@@ -60,8 +60,9 @@ order and ticket numbers, money amounts, and version strings are not treated as 
 While the personal-data setting is on, cards and national IDs are redacted even when the customer
 typed them. With it off, they are not redacted.
 Not detected: seven-digit local numbers, national IDs of other countries, and bare domains with no
-path outside the common top-level list. A link whose authority contains Markdown punctuation is
-treated as off the allowlist.
+path outside the common top-level list. A link can match the allowlist only when it is a plain
+`scheme://host[:port]` with an ASCII host (punycode for international names); userinfo, IP literals
+in brackets and anything else unusual are treated as off the list.
 
 The responder consumes `conversation.customer_message` and tool approval outcome events.
 It publishes `ai.tool_approval_requested` and `ai.response_failed` for Notifications.
