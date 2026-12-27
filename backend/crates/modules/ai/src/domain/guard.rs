@@ -320,7 +320,16 @@ fn link_ranges(text: &str, emails: &[(usize, usize, String)]) -> Vec<(usize, usi
             {
                 continue;
             }
-            link_host(name)
+            // "allowed.example:443@evil.example" goes to the second host, so it is off the list.
+            if candidate
+                .split(['/', '?', '#'])
+                .next()
+                .is_some_and(|authority| authority.contains('@'))
+            {
+                Some(String::new())
+            } else {
+                link_host(name)
+            }
         };
         if let Some(host) = host {
             findings.push((start, end, host));
@@ -457,9 +466,17 @@ fn detect_normalized(text: &str) -> Vec<Finding> {
     findings.retain(|f| {
         f.kind != SensitiveKind::PaymentCard
             && (matches!(f.kind, SensitiveKind::Link | SensitiveKind::Email)
-                || !cards
-                    .iter()
-                    .any(|card| f.start < card.end && card.start < f.end))
+                || !cards.iter().any(|card| {
+                    // A national ID reaching past the card is kept, so none of it stays visible.
+                    if matches!(
+                        f.kind,
+                        SensitiveKind::UsSsn | SensitiveKind::UkNationalInsurance
+                    ) {
+                        card.start <= f.start && f.end <= card.end
+                    } else {
+                        f.start < card.end && card.start < f.end
+                    }
+                }))
     });
     findings.extend(cards);
     findings.sort_by_key(|f| (f.start, f.end));
@@ -786,14 +803,19 @@ fn source_phone_digits(source: &str) -> Vec<String> {
     let mut values = Vec::new();
     for first in 0..groups.len() {
         let mut digits = String::new();
-        for last in first..groups.len().min(first + 5) {
+        for last in first..groups.len().min(first + 8) {
             if last > first && !groups[last].3 {
                 break;
             }
             digits.push_str(&groups[last].2);
             let start = groups[first].0;
             let end = groups[last].1;
-            let raw = &source[start..end];
+            // Keep a leading "+": it marks an international number in any grouping.
+            let raw = if source[..start].ends_with('+') {
+                &source[start - 1..end]
+            } else {
+                &source[start..end]
+            };
             if (8..=15).contains(&digits.len())
                 && !cards
                     .iter()
@@ -1317,6 +1339,48 @@ mod tests {
                 "{card:?}: {decision:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_bare_name_before_userinfo_is_not_allowlisted() {
+        let (decision, _) = guard_output_parts(
+            "allowed.example.com:443@evil.example.com/pay",
+            OutputMode::Off,
+            OutputMode::Block,
+            &["allowed.example.com".into()],
+            &[],
+        );
+        assert!(matches!(decision, OutputDecision::Blocked { .. }));
+    }
+
+    #[test]
+    fn a_card_reading_does_not_uncover_a_national_id() {
+        let (decision, _) = guard_output_parts(
+            "4000000000_006-12-3456",
+            OutputMode::Redact,
+            OutputMode::Off,
+            &[],
+            &[],
+        );
+        let OutputDecision::Redacted { text: content, .. } = decision else {
+            panic!("expected redaction");
+        };
+        assert!(!content.contains("3456"), "{content}");
+    }
+
+    #[test]
+    fn a_provided_international_number_may_be_repeated_in_any_grouping() {
+        let (decision, _) = guard_output_parts(
+            "We will call +33 1 23 45 67 89.",
+            OutputMode::Redact,
+            OutputMode::Off,
+            &[],
+            &["my number is +33 1 23 45 67 89".into()],
+        );
+        assert!(
+            matches!(decision, OutputDecision::Allowed(_)),
+            "{decision:?}"
+        );
     }
 
     #[test]

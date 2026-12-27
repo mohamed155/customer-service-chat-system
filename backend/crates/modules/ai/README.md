@@ -63,8 +63,8 @@ top-level domains; `invoice.pdf` is not treated as a link. Dates, times, order a
 money amounts, and version strings that do not match phone shapes are not treated as phone numbers.
 Block mode replaces the whole reply with a safe message. Streaming is available only when both
 output guards are off. With usage content capture on, the usage record retains the unguarded
-provider text. While the personal-data setting is on, cards and national IDs are redacted even when
-the customer typed them. With it off, they are not redacted.
+provider text. A card or national ID is acted on even when the customer typed it: `redact` replaces
+the value and `block` replaces the whole reply. With the personal-data setting off, neither happens.
 Not detected: seven-digit local numbers, national IDs of other countries, and bare domains with no
 path outside the common top-level list. A link can match the allowlist only when it is a plain
 `scheme://host[:port]` with an ASCII host (punycode for international names); userinfo, IP literals
