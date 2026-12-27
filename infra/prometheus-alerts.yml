@@ -107,6 +107,39 @@ groups:
             destination.
           runbook_url: "https://github.com/mohamed155/customer-service-chat-system/blob/master/docs/runbooks/backup-restore.md"
 
+  - name: audit_integrity
+    rules:
+      - alert: AuditChainBroken
+        expr: audit_chain_broken_chains > 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Audit hash-chain verification found broken chains"
+          description: >
+            Nightly verification found {{ $value | printf "%.0f" }} broken audit chain(s).
+            Preserve database state and follow the audit integrity runbook before repair.
+          runbook_url: "https://github.com/mohamed155/customer-service-chat-system/blob/master/docs/runbooks/audit-integrity.md"
+      - alert: AuditChainVerificationStale
+        expr: |
+          time() - audit_chain_verify_last_completed_timestamp_seconds > 93600
+            or
+          (absent(audit_chain_verify_last_completed_timestamp_seconds)
+            and on() (
+              up{job="node-exporter"} == 1
+                and on(instance) (time() - node_boot_time_seconds > 93600)
+            ))
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Audit hash-chain verification is stale"
+          description: >
+            No audit verification has completed in over 26 hours, or the host metric is missing
+            after the node has been up for 26 hours. Check the host cron, verifier logs and
+            node-exporter textfile collector.
+          runbook_url: "https://github.com/mohamed155/customer-service-chat-system/blob/master/docs/runbooks/audit-integrity.md"
+
   # Errors reported by users' browsers (MOH-168). `frontend_errors_total` counts what the dashboard
   # sends to POST /api/v1/client-errors, by kind and by the release of the backend that received it.
   # The two rules are the "something broke after a deploy" signal: a jump against yesterday, and a

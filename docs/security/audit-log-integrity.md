@@ -23,6 +23,11 @@ write chain state. The trigger and backfill functions are owned by `app_platform
 pinned search path. The historical backfill runs as `app_platform` because forced RLS also hides
 tenant and NULL-tenant rows from `app_owner`.
 
-PR 1 does not yet expose a verifier or alert; those are PR 2. Off-host head copies and backup
-comparison are PR 3. Until then, the stored links provide tamper evidence when checked against
-their canonical rows, but no scheduled check reports a mismatch.
+PR 2 adds `server audit verify`, which checks every chain in a separate repeatable-read, read-only
+transaction, reports the first broken item per chain, and runs nightly from the host. Prometheus
+alerts on broken chains and stale verification; see the [audit integrity runbook](../runbooks/audit-integrity.md).
+The verifier uses the app_owner migration connection and switches to `app_platform` inside each
+transaction. It does not load application secrets.
+
+PR 3 adds off-host head copies and backup comparison. Until that independent copy exists, a fully
+recomputed chain, or one whose audit rows, links, and head are all removed, passes verification.

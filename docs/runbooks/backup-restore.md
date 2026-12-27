@@ -6,7 +6,16 @@ A full backup runs nightly via `ops/backup.sh`, invoked from the host cron:
 
 ```cron
 0 2 * * * /opt/app/ops/backup.sh --target all >> /var/log/backup.log 2>&1
+15 2 * * * /opt/app/ops/verify-audit.sh >> /var/log/verify-audit.log 2>&1
 ```
+
+The audit verification job runs after the backup, inside the running backend container, so it uses
+the deployed release and the `MIGRATION_DATABASE_URL` that container already has from
+`.env.staging`. It writes
+`audit_chain_broken_chains` and `audit_chain_verify_last_completed_timestamp_seconds` atomically
+to the node-exporter textfile directory. If the verifier cannot run, the prior metric file is
+left untouched so the stale alert can fire. See the [audit integrity runbook](audit-integrity.md)
+for investigation steps.
 
 The backup captures:
 

@@ -49,6 +49,13 @@ async fn main() {
     if std::env::args().nth(1).as_deref() == Some("migrate") {
         std::process::exit(migrate().await);
     }
+    if std::env::args().nth(1).as_deref() == Some("audit") {
+        if std::env::args().nth(2).as_deref() == Some("verify") {
+            std::process::exit(verify_audit().await);
+        }
+        eprintln!("usage: server audit verify");
+        std::process::exit(2);
+    }
     // The container health check: asks this server's own `/ready`, reads no secrets (MOH-81).
     if std::env::args().nth(1).as_deref() == Some("healthcheck") {
         std::process::exit(server::healthcheck::run());
@@ -686,6 +693,62 @@ async fn migrate() -> i32 {
         Err(e) => {
             eprintln!("migration failed: {e}");
             1
+        }
+    }
+}
+
+/// `server audit verify`: read-only chain scan using the migration connection as app_owner,
+/// switching to app_platform inside each repeatable-read snapshot. It loads no application config.
+async fn verify_audit() -> i32 {
+    let url = match std::env::var("MIGRATION_DATABASE_URL") {
+        Ok(url) if !url.trim().is_empty() => url,
+        _ => {
+            eprintln!("audit verification could not run: MIGRATION_DATABASE_URL is not set");
+            return 2;
+        }
+    };
+    let pool = db::lazy_pool(&url, 1, Duration::from_secs(30));
+    match audit::verify::verify_chains(&pool).await {
+        Ok(broken) if broken.is_empty() => {
+            println!("audit chain verification passed");
+            audit::verify::exit_code(Some(0))
+        }
+        Ok(broken) => {
+            for issue in &broken {
+                println!(
+                    "chain={} seq={} audit_row_id={} reason={}",
+                    issue.chain_key,
+                    issue
+                        .seq
+                        .map_or_else(|| "none".to_owned(), |seq| seq.to_string()),
+                    issue
+                        .audit_row_id
+                        .map_or_else(|| "none".to_owned(), |id| id.to_string()),
+                    issue.reason,
+                );
+            }
+            audit::verify::exit_code(Some(broken.len()))
+        }
+        Err(error) => {
+            for issue in &error.broken {
+                println!(
+                    "chain={} seq={} audit_row_id={} reason={}",
+                    issue.chain_key,
+                    issue
+                        .seq
+                        .map_or_else(|| "none".to_owned(), |seq| seq.to_string()),
+                    issue
+                        .audit_row_id
+                        .map_or_else(|| "none".to_owned(), |id| id.to_string()),
+                    issue.reason,
+                );
+            }
+            eprintln!("audit verification could not run: {}", error.source);
+            if error.broken.is_empty() {
+                audit::verify::exit_code(None)
+            } else {
+                audit::verify::EXIT_BROKEN_INCOMPLETE
+            }
         }
     }
 }

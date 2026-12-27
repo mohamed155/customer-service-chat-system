@@ -14,9 +14,11 @@
 
 ## PR 2 — verification and alerting
 
-- [ ] Add a verifier that walks sequence/hash links and reports the first broken link.
-- [ ] Schedule nightly verification and alert on a broken chain.
-- [ ] Test first-link, middle-link, final-link, missing-link, and sequence-gap failures.
+- [x] Add a verifier that walks sequence/hash links and reports the first broken link per chain.
+- [x] Schedule nightly verification and alert on broken chains and stale or absent verification.
+- [x] Run the real-Postgres verifier cases for clean chains; hash, predecessor, sequence, head,
+  missing-row, missing-link and version failures; multiple chains; concurrent appends; and wrapper
+  exit codes.
 
 ## PR 3 — off-host head comparison
 

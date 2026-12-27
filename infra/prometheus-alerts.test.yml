@@ -151,3 +151,77 @@ tests:
       - eval_time: 290m
         alertname: FrontendErrorsAfterRelease
         exp_alerts: []
+
+  # Audit hash-chain verification (MOH-143).
+  - name: absent audit verification fires after an established host has been up for 26 hours
+    interval: 1m
+    input_series:
+      - series: 'up{job="node-exporter",instance="node:9100"}'
+        values: '1+0x6'
+      - series: 'node_boot_time_seconds{instance="node:9100"}'
+        values: '-100000+0x6'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: AuditChainVerificationStale
+        exp_alerts:
+          - exp_labels:
+              alertname: AuditChainVerificationStale
+              severity: warning
+            exp_annotations:
+              summary: Audit hash-chain verification is stale
+              description: >
+                No audit verification has completed in over 26 hours, or the host metric is missing
+                after the node has been up for 26 hours. Check the host cron, verifier logs and
+                node-exporter textfile collector.
+              runbook_url: https://github.com/mohamed155/customer-service-chat-system/blob/master/docs/runbooks/audit-integrity.md
+
+  - name: absent audit verification does not fire during the fresh host grace period
+    interval: 1m
+    input_series:
+      - series: 'up{job="node-exporter",instance="node:9100"}'
+        values: '1+0x6'
+      - series: 'node_boot_time_seconds{instance="node:9100"}'
+        values: '0+0x6'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: AuditChainVerificationStale
+        exp_alerts: []
+
+  - name: old completed audit verification fires stale alert
+    interval: 1m
+    input_series:
+      - series: audit_chain_verify_last_completed_timestamp_seconds
+        values: '-100000+0x6'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: AuditChainVerificationStale
+        exp_alerts:
+          - exp_labels:
+              alertname: AuditChainVerificationStale
+              severity: warning
+            exp_annotations:
+              summary: Audit hash-chain verification is stale
+              description: >
+                No audit verification has completed in over 26 hours, or the host metric is missing
+                after the node has been up for 26 hours. Check the host cron, verifier logs and
+                node-exporter textfile collector.
+              runbook_url: https://github.com/mohamed155/customer-service-chat-system/blob/master/docs/runbooks/audit-integrity.md
+
+  - name: broken audit chain count fires broken alert
+    interval: 1m
+    input_series:
+      - series: audit_chain_broken_chains
+        values: '1+0x6'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: AuditChainBroken
+        exp_alerts:
+          - exp_labels:
+              alertname: AuditChainBroken
+              severity: critical
+            exp_annotations:
+              summary: Audit hash-chain verification found broken chains
+              description: >
+                Nightly verification found 1 broken audit chain(s). Preserve database state and
+                follow the audit integrity runbook before repair.
+              runbook_url: https://github.com/mohamed155/customer-service-chat-system/blob/master/docs/runbooks/audit-integrity.md

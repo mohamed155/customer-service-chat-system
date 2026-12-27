@@ -247,7 +247,7 @@ Caddy, deploy scripts, Alertmanager) — not by the Rust backend.
 | `IMAGE_BASE` | Container image repository prefix. Read by deploy and rollback scripts. | `ghcr.io/mohamed155/customer-service-chat-system` | `ops/deploy.sh`, `ops/rollback.sh`, `infra/docker-compose.staging.yml` |
 | `K6_BASE_URL` | Base URL the k6 load-test scripts target. **No default — scripts exit 2 if unset** (prevents accidentally pointing at production). Used by `loadtest/dashboard-read.js`, `loadtest/widget-conversation.js`, `loadtest/webhook-ingest.js`. | — | k6 load-test scripts |
 | `LOADTEST_ALLOWED_HOSTS` | Comma-separated allowlist of hosts the load-test scripts may target. A `K6_BASE_URL` host outside it aborts the run. Used by the same three scripts. | — | k6 load-test scripts |
-| `NODE_EXPORTER_TEXTFILE_DIR` | Directory where `ops/backup.sh` writes the Prometheus textfile collector metric. Must exist on the host. | `/var/lib/node_exporter/textfile_collector` | `ops/backup.sh` |
+| `NODE_EXPORTER_TEXTFILE_DIR` | Directory where backup and audit verification write Prometheus textfile collector metrics. Must exist on the host. | `/var/lib/node_exporter/textfile_collector` | `ops/backup.sh`, `ops/verify-audit.sh` |
 | `OTEL_TAIL_SAMPLE_PERCENTAGE` | Percentage (0–100) of non-errored traces the collector retains; errored traces are always retained regardless of this value. | `100` | OpenTelemetry collector (`infra/otel-collector-config.yaml` via `infra/docker-compose.yml`) |
 
 ---
