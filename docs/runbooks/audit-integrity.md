@@ -50,7 +50,9 @@ After restoring the verifier, run `ops/verify-audit.sh` and confirm the timestam
 The local walk detects row, link, sequence, hash, and head inconsistencies. Off-host checkpoints
 also detect a fully recomputed chain, a removed tail whose live head was rewritten, and a chain
 whose rows, links, and head were all removed. Rows appended since the newest checkpoint are not
-covered until the next successful backup. An attacker who can change both the database and the
+covered until the next successful backup. Only tampering at or before the newest checkpoint is
+detected (or a wholly missing chain represented by a checkpoint); later history can be rewritten
+consistently until the next checkpoint. An attacker who can change both the database and the
 checkpoint bucket can replace the evidence; enable bucket versioning or object lock and restrict
 bucket credentials to reduce that risk.
 

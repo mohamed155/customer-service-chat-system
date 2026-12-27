@@ -817,7 +817,11 @@ fn parse_audit_checkpoint(line: &str) -> Option<audit::verify::ChainCheckpoint> 
     let chain_key = uuid::Uuid::parse_str(fields.next()?).ok()?;
     let last_seq = fields.next()?.parse::<i64>().ok()?;
     let hash_hex = fields.next()?;
-    if fields.next().is_some() || last_seq <= 0 || hash_hex.len() != 64 {
+    if fields.next().is_some()
+        || last_seq <= 0
+        || hash_hex.len() != 64
+        || !hash_hex.bytes().all(|byte| byte.is_ascii_hexdigit())
+    {
         return None;
     }
     let last_hash = hash_hex
@@ -947,6 +951,11 @@ mod tests {
         .is_none());
         assert!(parse_audit_checkpoint("00000000-0000-0000-0000-000000000001,0,0000000000000000000000000000000000000000000000000000000000000000").is_none());
         assert!(parse_audit_checkpoint("00000000-0000-0000-0000-000000000001,2,xyz").is_none());
+        assert!(parse_audit_checkpoint(&format!(
+            "00000000-0000-0000-0000-000000000001,2,+{}",
+            "0".repeat(63)
+        ))
+        .is_none());
     }
 
     #[test]

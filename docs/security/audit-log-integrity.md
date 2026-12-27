@@ -34,10 +34,11 @@ transaction. It does not load application secrets.
 PR 3 stores chain-head snapshots under `audit-heads/<UTC timestamp>` in the off-host backup
 bucket, before `pg_dump`, and compares every available snapshot with the live database. Checkpoint
 lines contain only chain UUIDs, sequence counts, and hashes. This detects a fully recomputed chain,
-a removed tail with a rewritten live head, and a wholly deleted chain. Rows appended since the
-latest checkpoint remain outside its coverage window. An attacker with both database access and
-bucket credentials can rewrite evidence; bucket versioning or object lock and restricted bucket
-credentials are recommended.
+a removed tail with a rewritten live head, and a wholly deleted chain. Only tampering at or before
+the newest checkpoint is detected (or a wholly missing chain represented by a checkpoint); later
+history can be rewritten consistently until the next checkpoint. An attacker with both database
+access and bucket credentials can rewrite evidence; bucket versioning or object lock and restricted
+bucket credentials are recommended.
 
 The verifier and the checkpoint copy assume the schema owner is hostile. The verifier resolves
 names from `pg_catalog` only and refuses to read through views; the checkpoint uses `COPY`, which

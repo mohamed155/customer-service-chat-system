@@ -23,7 +23,7 @@ elif ! mc alias set remote "$BACKUP_S3_ENDPOINT" "$BACKUP_S3_ACCESS_KEY" "$BACKU
   log 'ERROR: could not configure off-host checkpoint access; running local verification only' >&2
   checkpoint_incomplete=true
 else
-  if checkpoint_objects=$(mc find "remote/${BACKUP_S3_BUCKET}/audit-heads" --name '*'); then
+  if checkpoint_objects=$(mc find "remote/${BACKUP_S3_BUCKET}/audit-heads/" --name '*'); then
     if [[ -z "$checkpoint_objects" ]]; then
       log 'ERROR: no off-host audit-head checkpoints found; running local verification only' >&2
       checkpoint_incomplete=true

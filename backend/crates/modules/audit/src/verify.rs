@@ -5,6 +5,12 @@ use uuid::Uuid;
 
 const PAGE_SIZE: i64 = 500;
 
+/// Canonical hash-v1 JSON bytes, kept here so verification cannot call a replaceable SQL function.
+pub const CANONICAL_V1_SQL: &str = "convert_to(jsonb_build_array( \
+    a.id, a.actor_user_id, a.action, a.resource_type, a.resource_id, a.tenant_id, \
+    a.platform_access_session_id, a.details, \
+    (extract(epoch FROM a.created_at) * 1000000)::bigint, l.chain_key, l.seq)::text, 'UTF8')";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BrokenLink {
     pub chain_key: Uuid,
@@ -199,7 +205,7 @@ pub async fn verify_chain_connection_with_checkpoints(
         .fetch_optional(&mut *connection)
         .await?;
         let reason = match saved_link {
-            None if checkpoint.last_seq > 0 => Some(
+            None => Some(
                 if sqlx::query_scalar::<_, bool>(
                     "SELECT EXISTS(SELECT 1 FROM ONLY public.audit_chain_links WHERE chain_key=$1)",
                 )
@@ -308,25 +314,23 @@ pub async fn verify_chain_connection(
     let mut last_seq = 0_i64;
     let mut previous_hash: Option<Vec<u8>> = None;
     loop {
-        let rows = sqlx::query(
+        let query = format!(
             "SELECT l.seq, l.audit_log_id, l.prev_hash, l.hash, l.hash_version, \
                     a.id IS NOT NULL AS audit_row_exists, \
                     CASE WHEN a.id IS NOT NULL AND isfinite(a.created_at) THEN \
-                      sha256(COALESCE(l.prev_hash, ''::bytea) || convert_to( \
-                        jsonb_build_array(a.id, a.actor_user_id, a.action, a.resource_type, \
-                          a.resource_id, a.tenant_id, a.platform_access_session_id, a.details, \
-                          (extract(epoch FROM a.created_at) * 1000000)::bigint, \
-                          l.chain_key, l.seq)::text, 'UTF8')) IS DISTINCT FROM l.hash \
+                      sha256(COALESCE(l.prev_hash, ''::bytea) || {CANONICAL_V1_SQL}) \
+                        IS DISTINCT FROM l.hash \
                       ELSE false END AS hash_mismatch, \
                     a.id IS NOT NULL AND NOT isfinite(a.created_at) AS invalid_timestamp \
                FROM ONLY public.audit_chain_links l LEFT JOIN ONLY public.audit_logs a ON a.id=l.audit_log_id \
-              WHERE l.chain_key=$1 AND l.seq>$2 ORDER BY l.seq LIMIT $3",
-        )
-        .bind(chain_key)
-        .bind(last_seq)
-        .bind(PAGE_SIZE)
-        .fetch_all(&mut *connection)
-        .await?;
+              WHERE l.chain_key=$1 AND l.seq>$2 ORDER BY l.seq LIMIT $3"
+        );
+        let rows = sqlx::query(sqlx::AssertSqlSafe(query))
+            .bind(chain_key)
+            .bind(last_seq)
+            .bind(PAGE_SIZE)
+            .fetch_all(&mut *connection)
+            .await?;
         if rows.is_empty() {
             break;
         }

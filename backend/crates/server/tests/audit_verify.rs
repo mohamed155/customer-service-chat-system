@@ -6,6 +6,7 @@ use std::time::Duration;
 use audit::verify::{
     chain_schema_altered, pin_name_resolution, verify_chain_connection,
     verify_chain_connection_with_checkpoints, verify_chains, BrokenLink, ChainCheckpoint,
+    CANONICAL_V1_SQL,
 };
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -482,17 +483,15 @@ async fn inline_v1_canonical_expression_matches_the_database_function() {
     let id = seed_row(chain, "canonical-equivalence").await;
     let mut tx = db::testing::owner_pool().begin().await.unwrap();
     db::testing::become_platform(&mut tx).await;
-    let equal: bool = sqlx::query_scalar(
-        "SELECT audit_chain_canonical_v1(a,l.chain_key,l.seq) = convert_to( \
-           jsonb_build_array(a.id,a.actor_user_id,a.action,a.resource_type,a.resource_id, \
-             a.tenant_id,a.platform_access_session_id,a.details, \
-             (extract(epoch FROM a.created_at)*1000000)::bigint,l.chain_key,l.seq)::text,'UTF8') \
-         FROM audit_chain_links l JOIN audit_logs a ON a.id=l.audit_log_id WHERE a.id=$1",
-    )
-    .bind(id)
-    .fetch_one(&mut *tx)
-    .await
-    .unwrap();
+    let query = format!(
+        "SELECT audit_chain_canonical_v1(a,l.chain_key,l.seq) = {CANONICAL_V1_SQL} \
+         FROM audit_chain_links l JOIN audit_logs a ON a.id=l.audit_log_id WHERE a.id=$1"
+    );
+    let equal: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(query))
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
     tx.rollback().await.unwrap();
     assert!(equal);
 }
@@ -729,8 +728,24 @@ async fn off_host_checkpoint_catches_wholly_deleted_chain() {
         .await
         .unwrap()
         .unwrap();
+    let zero_sequence = ChainCheckpoint {
+        chain_key: chain,
+        last_seq: 0,
+        last_hash: Vec::new(),
+    };
+    let zero_issue = verify_chain_connection_with_checkpoints(&mut tx, chain, &[&zero_sequence])
+        .await
+        .unwrap()
+        .unwrap();
     tx.rollback().await.unwrap();
     assert_issue(issue, chain, Some(1), None, "checkpoint chain is missing");
+    assert_issue(
+        zero_issue,
+        chain,
+        Some(0),
+        None,
+        "checkpoint chain is missing",
+    );
 }
 
 #[tokio::test]

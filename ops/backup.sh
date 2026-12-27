@@ -189,7 +189,7 @@ fi
 # ===========================================================================
 # 4. Write Prometheus metric (textfile collector)
 # ===========================================================================
-if ! $DRY_RUN; then
+if ! $DRY_RUN && ! $CHECKPOINT_FAILED; then
   mkdir -p "$(dirname "$METRIC_FILE")"
   cat > "$METRIC_FILE" <<-PROM
 # HELP backup_last_success_timestamp_seconds Unix timestamp of last successful backup
@@ -234,9 +234,9 @@ if ! $DRY_RUN; then
   done
 fi
 
-log "Backup completed successfully"
 if $CHECKPOINT_FAILED; then
   error "Backup finished, but the audit-head checkpoint failed"
   exit 1
 fi
+log "Backup completed successfully"
 exit 0

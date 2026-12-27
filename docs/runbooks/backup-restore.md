@@ -62,12 +62,24 @@ either objective is missed.
 
 ## Restore Procedure
 
-Before verifying a restored database, compare it against the off-host checkpoints with
-`ops/verify-audit.sh`. A checkpoint newer than the restored database will correctly report a
-mismatch. Before running that comparison, move newer checkpoint objects out of the active
-`audit-heads/` prefix (for example, into `audit-heads-superseded/`) and record the restore
-timestamp, checkpoint timestamps moved, and reason in the incident record. Never delete the
-objects. Verify the restored copy against checkpoints at or before its restore point.
+`ops/verify-audit.sh` checks the database used by the running backend container. To verify a
+restored copy while its API is stopped, first move every checkpoint newer than the restore point
+out of `audit-heads/` (for example, into `audit-heads-superseded/`). Record the restore timestamp,
+checkpoint timestamps moved, and reason in the incident record. Never delete the objects. With
+`RESTORED_MIGRATION_DATABASE_URL` set to the restored database's owner connection and
+`DEPLOYED_SHA` to the release on the host, compare all remaining checkpoints directly:
+
+```bash
+set -euo pipefail
+: "${RESTORED_MIGRATION_DATABASE_URL:?Set the restored database owner connection string}"
+checkpoint_objects=$(mc find remote/BUCKET/audit-heads/ --name '*')
+while IFS= read -r checkpoint; do
+  if [[ -n "$checkpoint" ]]; then mc cat "$checkpoint"; fi
+done <<< "$checkpoint_objects" | sort -u | \
+  APP_RELEASE_SHA="$DEPLOYED_SHA" docker compose -f infra/docker-compose.yml -f infra/docker-compose.staging.yml \
+    run --rm -T --no-deps -e MIGRATION_DATABASE_URL="$RESTORED_MIGRATION_DATABASE_URL" \
+    backend audit verify --checkpoints -
+```
 
 Use `ops/restore.sh` to restore from a specific backup:
 
