@@ -78,17 +78,21 @@
   @if (activeGeneration(); as gen) {
     @if (gen.phase === 'thinking') {
       <app-ai-thinking-indicator />
-    } @else if (gen.phase === 'streaming' && gen.buffer) {
-      <article class="member ai-streaming">
-        <app-avatar initials="AI" size="sm" />
-        <div class="bubble">
-          <div class="bubble-header">
-            <span class="sender-name">{{ 'conversations.thread.aiAssistant' | transloco }}</span>
-            <span class="message-time">{{ 'conversations.thread.streaming' | transloco }}</span>
+    } @else if (gen.phase === 'streaming') {
+      @if (gen.buffer) {
+        <article class="member ai-streaming">
+          <app-avatar initials="AI" size="sm" />
+          <div class="bubble">
+            <div class="bubble-header">
+              <span class="sender-name">{{ 'conversations.thread.aiAssistant' | transloco }}</span>
+              <span class="message-time">{{ 'conversations.thread.streaming' | transloco }}</span>
+            </div>
+            <p>{{ gen.buffer }}</p>
           </div>
-          <p>{{ gen.buffer }}</p>
-        </div>
-      </article>
+        </article>
+      } @else {
+        <app-ai-thinking-indicator />
+      }
     }
   }
 

@@ -19,3 +19,6 @@ CREATE POLICY tenant_isolation ON ai_guardrail_settings
 ALTER TABLE ai_generations
     ADD COLUMN guard_decisions JSONB NOT NULL DEFAULT '[]'::jsonb
     CHECK (jsonb_typeof(guard_decisions) = 'array');
+
+ALTER TABLE ai_generations
+    DROP CONSTRAINT ai_generations_guard_decisions_check;

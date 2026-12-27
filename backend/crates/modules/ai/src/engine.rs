@@ -642,6 +642,9 @@ pub async fn run_generation(
         output_guard_enabled: guard_settings.output_guard_enabled(),
     };
 
+    let mut provided_values =
+        conversations::queries::output_guard_context(pool, tenant_id, conversation_id).await?;
+
     // 4. Tool chain generation loop
     let mut all_messages = input.messages.clone();
     let mut chain_index: i16 = 0;
@@ -1100,9 +1103,6 @@ pub async fn run_generation(
 
     match final_gen_result {
         Ok(output) if !superseded => {
-            let mut provided_values =
-                conversations::queries::output_guard_context(pool, tenant_id, conversation_id)
-                    .await?;
             provided_values.extend(trusted_sources);
             let guarded = crate::domain::guard::guarded_content_and_decisions(
                 &output.content,
@@ -1652,6 +1652,9 @@ pub async fn run_followup_generation(
             .iter()
             .map(|chunk| chunk.content.clone()),
     );
+    let mut provided_values =
+        conversations::queries::output_guard_context(pool, tenant_id, conversation_id).await?;
+    provided_values.extend(trusted_sources.iter().cloned());
 
     let mut all_messages = assembled.input.messages;
 
@@ -1728,9 +1731,6 @@ pub async fn run_followup_generation(
     };
 
     // Apply the same output guard after tool approval and before persistence or publication.
-    let mut provided_values =
-        conversations::queries::output_guard_context(pool, tenant_id, conversation_id).await?;
-    provided_values.extend(trusted_sources);
     let guarded = crate::domain::guard::guarded_content_and_decisions(
         &output.content,
         guard_settings.output_personal_data.output_mode(),

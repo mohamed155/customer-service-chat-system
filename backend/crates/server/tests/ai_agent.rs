@@ -3050,7 +3050,7 @@ async fn guardrail_settings_use_agent_permissions_audit_changes_and_reject_stale
         serde_json::json!({
             "outputPersonalData": "block",
             "outputLinks": "redact",
-            "linkAllowlist": ["shop.example.invalid"],
+            "linkAllowlist": [" Docs.Example.invalid. "],
             "version": version
         })
     };
@@ -3065,7 +3065,9 @@ async fn guardrail_settings_use_agent_permissions_audit_changes_and_reject_stale
     )
     .await;
     assert_eq!(first.status(), StatusCode::OK);
-    assert_eq!(body_json(first).await["version"], 1);
+    let first_body = body_json(first).await;
+    assert_eq!(first_body["version"], 1);
+    assert_eq!(first_body["linkAllowlist"][0], "docs.example.invalid");
     let second = send(
         &state,
         json_put(

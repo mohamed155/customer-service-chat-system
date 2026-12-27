@@ -52,6 +52,14 @@ impl GuardrailSettings {
     pub fn output_guard_enabled(&self) -> bool {
         self.output_personal_data != SettingMode::Off || self.output_links != SettingMode::Off
     }
+
+    pub fn normalize_allowlist(&mut self) {
+        self.link_allowlist = self
+            .link_allowlist
+            .iter()
+            .map(|host| host.trim().trim_matches('.').to_ascii_lowercase())
+            .collect();
+    }
 }
 
 pub fn validate_settings(settings: &GuardrailSettings) -> Result<(), &'static str> {
@@ -62,7 +70,6 @@ pub fn validate_settings(settings: &GuardrailSettings) -> Result<(), &'static st
         return Err("at most 100 link hosts are allowed");
     }
     for host in &settings.link_allowlist {
-        let host = host.trim().trim_start_matches('.');
         if host.is_empty()
             || host.contains('/')
             || host.contains(':')
@@ -100,5 +107,16 @@ mod tests {
             ..GuardrailSettings::default()
         };
         assert!(validate_settings(&invalid).is_err());
+    }
+
+    #[test]
+    fn allowlist_normalization_trims_folds_case_and_dots() {
+        let mut settings = GuardrailSettings {
+            link_allowlist: vec![" Docs.Example.invalid. ".into()],
+            ..GuardrailSettings::default()
+        };
+        settings.normalize_allowlist();
+        assert_eq!(settings.link_allowlist, ["docs.example.invalid"]);
+        assert!(validate_settings(&settings).is_ok());
     }
 }

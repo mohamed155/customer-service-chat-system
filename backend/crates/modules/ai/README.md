@@ -51,14 +51,20 @@ only a decision kind, action and match count in `ai_generations.guard_decisions`
 are not recorded. The default personal-data mode is `redact`, so guarded generations do not
 publish text deltas.
 
-The output detector recognizes Luhn-valid payment cards (including space, hyphen, dot, and
-no-break-space groupings), email addresses, links, US SSNs in `123-45-6789` or `123 45 6789`
-form, and UK National Insurance numbers. A phone needs a leading `+` and 8–15 digits, typical
-phone grouping with 9–15 digits, or an unbroken 10–15 digit run that starts with `0`. Bare links
-are limited to common top-level domains; `invoice.pdf` is not treated as a link. Dates, times,
-order and ticket numbers, money amounts, and version strings are not treated as phone numbers.
-While the personal-data setting is on, cards and national IDs are redacted even when the customer
-typed them. With it off, they are not redacted.
+The output detector recognizes Luhn-valid payment cards with supported card prefixes: Visa (`4`),
+Mastercard (`51`–`55` or `2221`–`2720`), American Express (`34` or `37`), Diners Club (`300`–`305`,
+`36`, `38`, or `39`), Discover (`6011`, `65`, or `644`–`649`), and JCB (`3528`–`3589`). Other
+Luhn-valid numbers are not detected as cards. Cards support space, hyphen, dot, and no-break-space
+groupings. The detector also recognizes email addresses, links, US SSNs in `123-45-6789` or
+`123 45 6789` form, and UK National Insurance numbers. A phone needs a leading `+` and 8–15 digits,
+typical phone grouping with 9–15 digits, or an unbroken 10–15 digit run that starts with `0`. Order
+numbers shaped like phone numbers can therefore be redacted. Bare links are limited to common
+top-level domains; `invoice.pdf` is not treated as a link. Dates, times, order and ticket numbers,
+money amounts, and version strings that do not match phone shapes are not treated as phone numbers.
+Block mode replaces the whole reply with a safe message. Streaming is available only when both
+output guards are off. With usage content capture on, the usage record retains the unguarded
+provider text. While the personal-data setting is on, cards and national IDs are redacted even when
+the customer typed them. With it off, they are not redacted.
 Not detected: seven-digit local numbers, national IDs of other countries, and bare domains with no
 path outside the common top-level list. A link can match the allowlist only when it is a plain
 `scheme://host[:port]` with an ASCII host (punycode for international names); userinfo, IP literals

@@ -86,7 +86,8 @@ pub async fn put_settings(
     Extension(principal): Extension<Principal>,
     ApiJson(payload): ApiJson<GuardrailSettingsPayload>,
 ) -> Response {
-    let settings = GuardrailSettings::from(payload);
+    let mut settings = GuardrailSettings::from(payload);
+    settings.normalize_allowlist();
     if let Err(message) = validate_settings(&settings) {
         return ApiError::unprocessable_entity(message)
             .with_request_id(&ctx.request_id)

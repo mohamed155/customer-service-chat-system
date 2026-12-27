@@ -349,6 +349,7 @@ fn normalize(text: &str) -> (String, Vec<(usize, usize)>) {
             c if is_invisible(c) => continue,
             '\u{3002}' | '\u{ff0e}' | '\u{ff61}' => '.',
             '\u{2010}'..='\u{2015}' | '\u{2212}' | '\u{fe58}' | '\u{fe63}' | '\u{ff0d}' => '-',
+            c if unicode_digit(c).is_some() => unicode_digit(c).unwrap_or(c),
             other => other,
         };
         normalized.push(folded);
@@ -508,14 +509,8 @@ fn numeric_ranges(text: &str, findings: &mut Vec<Finding>) {
                     .chars()
                     .find(|next| !next.is_whitespace())
                     .is_some_and(|next| unicode_digit(next).is_some());
-            let could_be_card = (12..=18).contains(&digits.len())
-                && digits
-                    .chars()
-                    .next()
-                    .is_some_and(|first| matches!(first, '3'..='6'));
             let current = run_start.map(|start| &text[start..last_digit_end]);
             if next_is_digit
-                && !could_be_card
                 && current.is_some_and(|raw| {
                     is_phone(raw, &digits) && (!raw.starts_with('+') || is_complete_plus_phone(raw))
                 })
@@ -644,7 +639,7 @@ fn card_ranges(text: &str) -> Vec<Finding> {
                     kind: SensitiveKind::PaymentCard,
                     normalized,
                 });
-                first = last + 1;
+                first += 1;
             }
             None => first += 1,
         }
@@ -659,20 +654,7 @@ fn add_numeric_findings(
     end: usize,
     digits: &str,
 ) {
-    let card_length = (13..=digits.len().min(19)).find(|length| luhn_valid(&digits[..*length]));
-    if let Some(card_length) = card_length {
-        let card_end = text[start..end]
-            .char_indices()
-            .filter_map(|(offset, c)| unicode_digit(c).map(|_| start + offset + c.len_utf8()))
-            .nth(card_length - 1)
-            .unwrap_or(end);
-        findings.push(Finding {
-            start,
-            end: card_end,
-            kind: SensitiveKind::PaymentCard,
-            normalized: digits[..card_length].to_string(),
-        });
-    } else if valid_ssn(digits) && is_ssn_grouped(&text[start..end]) {
+    if valid_ssn(digits) && is_ssn_grouped(&text[start..end]) {
         findings.push(Finding {
             start,
             end,
@@ -754,7 +736,7 @@ fn is_complete_plus_phone(raw: &str) -> bool {
         .collect();
     matches!(
         groups.as_slice(),
-        [1, 3, 3, 4] | [2, 3, 3, 4] | [1, 3, 4, 4] | [2, 2, 4, 4] | [1, 3, 3, 3, 4]
+        [1, 3, 3, 4] | [2, 3, 3, 4] | [1, 3, 4, 4] | [2, 2, 4, 4] | [3, 2, 4, 4] | [1, 3, 3, 3, 4]
     )
 }
 
@@ -776,38 +758,49 @@ fn source_phone_digits(source: &str) -> Vec<String> {
     let source = normalize(source).0;
     let source = source.as_str();
     let cards = card_ranges(source);
-    let mut values = Vec::new();
-    let mut start = None;
-    let mut end = 0;
-    let mut digits = String::new();
+    let mut groups = Vec::<(usize, usize, String, bool)>::new();
+    let mut in_group = false;
+    let mut joinable = false;
+    let mut gap = 0;
     for (idx, c) in source.char_indices() {
         if let Some(digit) = unicode_digit(c) {
-            start.get_or_insert(idx);
-            digits.push(digit);
-            end = idx + c.len_utf8();
-        } else if start.is_some() && phone_separator(c) {
-            continue;
-        } else if let Some(run_start) = start.take() {
-            if !cards
-                .iter()
-                .any(|card| run_start < card.end && card.start < end)
-            {
-                let normalized = normalize_phone_digits(&digits);
-                if normalized.len() >= 7 {
-                    values.push(normalized);
-                }
+            if !in_group {
+                groups.push((idx, idx, String::new(), joinable && gap <= 3));
             }
-            digits.clear();
+            if let Some(group) = groups.last_mut() {
+                group.1 = idx + c.len_utf8();
+                group.2.push(digit);
+            }
+            in_group = true;
+            joinable = true;
+            gap = 0;
+        } else {
+            in_group = false;
+            if phone_separator(c) {
+                gap += 1;
+            } else {
+                joinable = false;
+            }
         }
     }
-    if let Some(run_start) = start {
-        if !cards
-            .iter()
-            .any(|card| run_start < card.end && card.start < end)
-        {
-            let normalized = normalize_phone_digits(&digits);
-            if normalized.len() >= 7 {
-                values.push(normalized);
+    let mut values = Vec::new();
+    for first in 0..groups.len() {
+        let mut digits = String::new();
+        for last in first..groups.len().min(first + 5) {
+            if last > first && !groups[last].3 {
+                break;
+            }
+            digits.push_str(&groups[last].2);
+            let start = groups[first].0;
+            let end = groups[last].1;
+            let raw = &source[start..end];
+            if (8..=15).contains(&digits.len())
+                && !cards
+                    .iter()
+                    .any(|card| start < card.end && card.start < end)
+                && (last == first || is_phone(raw, &digits))
+            {
+                values.push(normalize_phone_digits(&digits));
             }
         }
     }
@@ -816,7 +809,7 @@ fn source_phone_digits(source: &str) -> Vec<String> {
 
 fn provided_phone(reply_digits: &str, sources: &[String]) -> bool {
     let reply = normalize_phone_digits(reply_digits);
-    if reply.len() < 7 {
+    if reply.len() < 8 {
         return false;
     }
     sources.iter().any(|source| {
@@ -826,7 +819,10 @@ fn provided_phone(reply_digits: &str, sources: &[String]) -> bool {
             .zip(source.chars().rev())
             .take_while(|(left, right)| left == right)
             .count();
-        (reply == *source && reply.len() >= 7) || suffix_len >= 9
+        let shorter = reply.len().min(source.len());
+        let longer = reply.len().max(source.len());
+        (reply == *source && reply.len() >= 8)
+            || (shorter >= 8 && (1..=3).contains(&(longer - shorter)) && suffix_len == shorter)
     })
 }
 
@@ -915,26 +911,21 @@ fn guard_output_parts(
     if actionable.is_empty() {
         return (OutputDecision::Allowed(text.to_string()), decisions);
     }
-    if actionable
-        .iter()
-        .any(|(_, mode)| *mode == OutputMode::Block)
-    {
-        return (
-            OutputDecision::Blocked {
-                count: actionable.len(),
-            },
-            decisions,
-        );
-    }
     actionable.sort_by_key(|(finding, _)| (finding.start, std::cmp::Reverse(finding.end)));
     let mut merged: Vec<(usize, usize)> = Vec::new();
-    for (finding, _) in actionable {
+    for (finding, _) in &actionable {
         match merged.last_mut() {
             Some((_, end)) if finding.start < *end => *end = (*end).max(finding.end),
             _ => merged.push((finding.start, finding.end)),
         }
     }
     let count = merged.len();
+    if actionable
+        .iter()
+        .any(|(_, mode)| *mode == OutputMode::Block)
+    {
+        return (OutputDecision::Blocked { count }, decisions);
+    }
     let mut redacted = text.to_string();
     for (start, end) in merged.iter().rev() {
         redacted.replace_range(*start..*end, "[redacted]");
@@ -1010,6 +1001,51 @@ mod tests {
         assert!(!detect("card: 0000000000000")
             .iter()
             .any(|f| f.kind == SensitiveKind::PaymentCard));
+    }
+
+    #[test]
+    fn unicode_decimal_digits_are_folded_before_all_detectors_run() {
+        for (text, kind) in [
+            (
+                "４１１１ １１１１ １１１１ １１１１",
+                SensitiveKind::PaymentCard,
+            ),
+            ("٤١١١ ١١١١ ١١١١ ١١١١", SensitiveKind::PaymentCard),
+            ("١٢٣-٤٥-٦٧٨٩", SensitiveKind::UsSsn),
+            ("AB١٢٣٤٥٦C", SensitiveKind::UkNationalInsurance),
+            ("+١ ٢٠٢ ٥٥٥ ٠١٤٧", SensitiveKind::Phone),
+        ] {
+            assert!(finding_kind(text, kind), "{text}: {:?}", detect(text));
+        }
+    }
+
+    #[test]
+    fn phone_after_a_long_number_is_not_hidden() {
+        let text = "+44 20 7946 0958 12345";
+        let mut numeric = Vec::new();
+        numeric_ranges(text, &mut numeric);
+        assert!(
+            finding_kind(text, SensitiveKind::Phone),
+            "detected={:?} numeric={numeric:?} phone={} complete={}",
+            detect(text),
+            is_phone("+44 20 7946 0958", "442079460958"),
+            is_complete_plus_phone("+44 20 7946 0958")
+        );
+    }
+
+    #[test]
+    fn overlapping_card_windows_are_both_redacted() {
+        let text = "4111 1111 1111 1111 409 000 000 000 0003";
+        let cards = detect(text)
+            .into_iter()
+            .filter(|finding| finding.kind == SensitiveKind::PaymentCard)
+            .collect::<Vec<_>>();
+        assert!(cards.len() >= 2, "{cards:?}");
+        let decision = guard_output(text, OutputMode::Redact, OutputMode::Off, &[], &[]);
+        assert!(
+            matches!(&decision, OutputDecision::Redacted { text, .. } if !text.chars().any(|c| c.is_ascii_digit())),
+            "{decision:?}"
+        );
     }
 
     #[test]
@@ -1483,6 +1519,76 @@ mod tests {
                 "source={source}, reply={reply}"
             );
         }
+    }
+
+    #[test]
+    fn provided_phone_matching_needs_bounded_suffix_with_at_least_eight_digits() {
+        let denied = " +1 302 555 0147";
+        assert_eq!(
+            guard_output(
+                denied,
+                OutputMode::Redact,
+                OutputMode::Off,
+                &[],
+                &["(202) 555-0147".into()]
+            ),
+            OutputDecision::Redacted {
+                text: " [redacted]".into(),
+                count: 1,
+            }
+        );
+        assert_eq!(
+            guard_output(
+                "+1 (202) 555-0147",
+                OutputMode::Redact,
+                OutputMode::Off,
+                &[],
+                &["(202) 555-0147".into()]
+            ),
+            OutputDecision::Allowed("+1 (202) 555-0147".into())
+        );
+    }
+
+    #[test]
+    fn source_phone_windows_do_not_join_distinct_numbers() {
+        for (source, reply) in [
+            ("Call 800-123-4567 24/7", "800-123-4567"),
+            ("800-123-4567\n415-555-0199", "+1 (415) 555-0199"),
+        ] {
+            assert_eq!(
+                guard_output(
+                    reply,
+                    OutputMode::Redact,
+                    OutputMode::Off,
+                    &[],
+                    &[source.into()]
+                ),
+                OutputDecision::Allowed(reply.into()),
+                "source={source}, reply={reply}"
+            );
+        }
+    }
+
+    #[test]
+    fn blocked_count_uses_merged_redaction_spans() {
+        assert_eq!(
+            guard_output(
+                "https://evil.invalid/4111111111111111",
+                OutputMode::Block,
+                OutputMode::Block,
+                &[],
+                &[]
+            ),
+            OutputDecision::Blocked { count: 1 }
+        );
+        let guarded = guard_output_parts(
+            "https://evil.invalid/4111111111111111",
+            OutputMode::Block,
+            OutputMode::Block,
+            &[],
+            &[],
+        );
+        assert_eq!(guarded.0, OutputDecision::Blocked { count: 1 });
     }
 
     #[test]

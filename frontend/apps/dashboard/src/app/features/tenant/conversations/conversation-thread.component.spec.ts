@@ -27,7 +27,7 @@ describe('ConversationThreadComponent', () => {
     });
   });
 
-  it('does not render a blank streaming bubble for an empty guard marker delta', () => {
+  it('shows the thinking indicator without a blank bubble for an empty guard marker delta', () => {
     const fixture = TestBed.createComponent(ConversationThreadComponent);
     fixture.componentRef.setInput('messages', []);
     fixture.componentRef.setInput('activeGeneration', {
@@ -38,6 +38,7 @@ describe('ConversationThreadComponent', () => {
     fixture.detectChanges();
 
     expect(fixture.nativeElement.querySelector('.ai-streaming')).toBeNull();
+    expect(fixture.nativeElement.querySelector('app-ai-thinking-indicator')).not.toBeNull();
   });
 
   it('renders a streaming bubble after non-empty reply text arrives', () => {
