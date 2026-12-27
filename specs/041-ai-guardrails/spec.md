@@ -41,6 +41,7 @@ Architecture §10.1 (pre- and post-guards) and §10.5 (output filters).
 | Output personal data | `off`, `redact`, `block` | `redact` |
 | Output links | `off`, `redact`, `block` | `off` |
 | Link allowlist | host names; subdomains match | empty, which with links on allows no link |
+| Mask provider input | boolean | `false` |
 Because output redaction is on by default, existing tenants lose token streaming until they turn it
 off.
 

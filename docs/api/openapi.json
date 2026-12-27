@@ -3052,6 +3052,9 @@
             },
             "type": "array"
           },
+          "maskProviderInput": {
+            "type": "boolean"
+          },
           "outputLinks": {
             "$ref": "#/components/schemas/SettingMode"
           },
@@ -3067,6 +3070,7 @@
           "outputPersonalData",
           "outputLinks",
           "linkAllowlist",
+          "maskProviderInput",
           "version"
         ],
         "type": "object"
@@ -3079,6 +3083,12 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "maskProviderInput": {
+            "type": [
+              "boolean",
+              "null"
+            ]
           },
           "outputLinks": {
             "$ref": "#/components/schemas/SettingMode"

@@ -90,6 +90,7 @@ pub mod audit;
 pub mod confidence;
 pub mod crypto;
 mod domain;
+pub use domain::mask::Masker;
 pub mod engine;
 pub mod generation_record;
 mod infrastructure;

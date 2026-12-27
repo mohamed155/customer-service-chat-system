@@ -3045,7 +3045,9 @@ async fn guardrail_settings_use_agent_permissions_audit_changes_and_reject_stale
     )
     .await;
     assert_eq!(owner_get.status(), StatusCode::OK);
-    assert_eq!(body_json(owner_get).await["outputPersonalData"], "redact");
+    let owner_defaults = body_json(owner_get).await;
+    assert_eq!(owner_defaults["outputPersonalData"], "redact");
+    assert_eq!(owner_defaults["maskProviderInput"], false);
     let payload = |version| {
         serde_json::json!({
             "outputPersonalData": "block",
@@ -3054,13 +3056,15 @@ async fn guardrail_settings_use_agent_permissions_audit_changes_and_reject_stale
             "version": version
         })
     };
+    let mut first_payload = payload(0);
+    first_payload["maskProviderInput"] = serde_json::json!(true);
     let first = send(
         &state,
         json_put(
             "/api/v1/tenant/ai/guardrails",
             owner_id,
             tenant_id,
-            payload(0),
+            first_payload,
         ),
     )
     .await;
@@ -3068,6 +3072,7 @@ async fn guardrail_settings_use_agent_permissions_audit_changes_and_reject_stale
     let first_body = body_json(first).await;
     assert_eq!(first_body["version"], 1);
     assert_eq!(first_body["linkAllowlist"][0], "docs.example.invalid");
+    assert_eq!(first_body["maskProviderInput"], true);
     let second = send(
         &state,
         json_put(
@@ -3079,7 +3084,9 @@ async fn guardrail_settings_use_agent_permissions_audit_changes_and_reject_stale
     )
     .await;
     assert_eq!(second.status(), StatusCode::OK);
-    assert_eq!(body_json(second).await["version"], 2);
+    let second_body = body_json(second).await;
+    assert_eq!(second_body["version"], 2);
+    assert_eq!(second_body["maskProviderInput"], true);
     let stale = send(
         &state,
         json_put(
@@ -3092,8 +3099,8 @@ async fn guardrail_settings_use_agent_permissions_audit_changes_and_reject_stale
     .await;
     assert_eq!(stale.status(), StatusCode::CONFLICT);
 
-    let (action, actor): (String, Option<Uuid>) = sqlx::query_as(
-        "SELECT action, actor_user_id FROM audit_logs WHERE tenant_id = $1 AND action = 'ai.guardrails.updated' ORDER BY created_at DESC LIMIT 1",
+    let (action, actor, details): (String, Option<Uuid>, serde_json::Value) = sqlx::query_as(
+        "SELECT action, actor_user_id, details FROM audit_logs WHERE tenant_id = $1 AND action = 'ai.guardrails.updated' ORDER BY created_at DESC LIMIT 1",
     )
     .bind(tenant_id)
     .fetch_one(&db::testing::seed_pool())
@@ -3101,6 +3108,7 @@ async fn guardrail_settings_use_agent_permissions_audit_changes_and_reject_stale
     .expect("guardrail settings audit entry");
     assert_eq!(action, "ai.guardrails.updated");
     assert_eq!(actor, Some(owner_id));
+    assert_eq!(details["mask_provider_input"], true);
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════

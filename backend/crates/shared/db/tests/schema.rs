@@ -188,6 +188,7 @@ async fn run_migrations_succeeds() {
         (144, "audit chain append"),
         (145, "audit chain backfill"),
         (146, "ai guardrail settings"),
+        (147, "ai guardrail masking"),
     ];
     assert_eq!(
         rows.len(),
