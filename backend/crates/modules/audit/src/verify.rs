@@ -68,12 +68,18 @@ pub async fn verify_with_checkpoints(
             broken: broken.clone(),
             source,
         })?;
+    pin_name_resolution(&mut discovery)
+        .await
+        .map_err(|source| VerificationError {
+            broken: broken.clone(),
+            source,
+        })?;
     let chain_keys: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT chain_key FROM audit_chain_heads \
-         UNION SELECT chain_key FROM audit_chain_links \
-         UNION SELECT tenant_id FROM audit_logs WHERE tenant_id IS NOT NULL \
+        "SELECT chain_key FROM public.audit_chain_heads \
+         UNION SELECT chain_key FROM public.audit_chain_links \
+         UNION SELECT tenant_id FROM public.audit_logs WHERE tenant_id IS NOT NULL \
          UNION SELECT '00000000-0000-0000-0000-000000000000'::uuid \
-           FROM audit_logs WHERE tenant_id IS NULL \
+           FROM public.audit_logs WHERE tenant_id IS NULL \
          UNION SELECT unnest($1::uuid[]) ORDER BY 1",
     )
     .bind(
@@ -110,6 +116,12 @@ pub async fn verify_with_checkpoints(
             })?;
         sqlx::query("SET LOCAL ROLE app_platform")
             .execute(&mut *tx)
+            .await
+            .map_err(|source| VerificationError {
+                broken: broken.clone(),
+                source,
+            })?;
+        pin_name_resolution(&mut tx)
             .await
             .map_err(|source| VerificationError {
                 broken: broken.clone(),
@@ -159,16 +171,17 @@ pub async fn verify_chain_connection_with_checkpoints(
         return Ok(local_issue);
     }
     for checkpoint in checkpoints {
-        let saved_link: Option<Vec<u8>> =
-            sqlx::query_scalar("SELECT hash FROM audit_chain_links WHERE chain_key=$1 AND seq=$2")
-                .bind(chain_key)
-                .bind(checkpoint.last_seq)
-                .fetch_optional(&mut *connection)
-                .await?;
+        let saved_link: Option<Vec<u8>> = sqlx::query_scalar(
+            "SELECT hash FROM public.audit_chain_links WHERE chain_key=$1 AND seq=$2",
+        )
+        .bind(chain_key)
+        .bind(checkpoint.last_seq)
+        .fetch_optional(&mut *connection)
+        .await?;
         let reason = match saved_link {
             None if checkpoint.last_seq > 0 => Some(
                 if sqlx::query_scalar::<_, bool>(
-                    "SELECT EXISTS(SELECT 1 FROM audit_chain_links WHERE chain_key=$1)",
+                    "SELECT EXISTS(SELECT 1 FROM public.audit_chain_links WHERE chain_key=$1)",
                 )
                 .bind(chain_key)
                 .fetch_one(&mut *connection)
@@ -204,6 +217,19 @@ fn is_chain_data_error(error: &sqlx::Error) -> bool {
     }
 }
 
+/// The verifier connects as `app_owner`, which can create functions, operators and views. Resolve
+/// every name from `pg_catalog` (tables are schema-qualified) and refuse to read through a view, so
+/// none of them can stand in for a built-in or a chain table.
+pub async fn pin_name_resolution(connection: &mut PgConnection) -> Result<(), sqlx::Error> {
+    sqlx::query("SET LOCAL search_path = pg_catalog, pg_temp")
+        .execute(&mut *connection)
+        .await?;
+    sqlx::query("SET LOCAL restrict_nonsystem_relation_kind = 'view, foreign-table'")
+        .execute(&mut *connection)
+        .await?;
+    Ok(())
+}
+
 pub async fn verify_chain_connection(
     connection: &mut PgConnection,
     chain_key: Uuid,
@@ -222,7 +248,7 @@ pub async fn verify_chain_connection(
                           l.chain_key, l.seq)::text, 'UTF8')) IS DISTINCT FROM l.hash \
                       ELSE false END AS hash_mismatch, \
                     a.id IS NOT NULL AND NOT isfinite(a.created_at) AS invalid_timestamp \
-               FROM audit_chain_links l LEFT JOIN audit_logs a ON a.id=l.audit_log_id \
+               FROM public.audit_chain_links l LEFT JOIN public.audit_logs a ON a.id=l.audit_log_id \
               WHERE l.chain_key=$1 AND l.seq>$2 ORDER BY l.seq LIMIT $3",
         )
         .bind(chain_key)
@@ -274,24 +300,25 @@ pub async fn verify_chain_connection(
         }
     }
 
-    let head = sqlx::query("SELECT last_seq, last_hash FROM audit_chain_heads WHERE chain_key=$1")
-        .bind(chain_key)
-        .fetch_optional(&mut *connection)
-        .await?;
+    let head =
+        sqlx::query("SELECT last_seq, last_hash FROM public.audit_chain_heads WHERE chain_key=$1")
+            .bind(chain_key)
+            .fetch_optional(&mut *connection)
+            .await?;
     // Audit rows without links are scanned through the tenant index predicates directly;
     // COALESCE is deliberately not applied to the tenant_id column.
     let unlinked = if chain_key.is_nil() {
         sqlx::query(
-            "SELECT a.id FROM audit_logs a WHERE a.tenant_id IS NULL \
-             AND NOT EXISTS (SELECT 1 FROM audit_chain_links l WHERE l.audit_log_id=a.id) \
+            "SELECT a.id FROM public.audit_logs a WHERE a.tenant_id IS NULL \
+             AND NOT EXISTS (SELECT 1 FROM public.audit_chain_links l WHERE l.audit_log_id=a.id) \
              ORDER BY a.id LIMIT 1",
         )
         .fetch_optional(&mut *connection)
         .await?
     } else {
         sqlx::query(
-            "SELECT a.id FROM audit_logs a WHERE a.tenant_id=$1 \
-             AND NOT EXISTS (SELECT 1 FROM audit_chain_links l WHERE l.audit_log_id=a.id) \
+            "SELECT a.id FROM public.audit_logs a WHERE a.tenant_id=$1 \
+             AND NOT EXISTS (SELECT 1 FROM public.audit_chain_links l WHERE l.audit_log_id=a.id) \
              ORDER BY a.id LIMIT 1",
         )
         .bind(chain_key)

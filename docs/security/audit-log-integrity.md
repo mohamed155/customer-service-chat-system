@@ -38,3 +38,9 @@ a removed tail with a rewritten live head, and a wholly deleted chain. Rows appe
 latest checkpoint remain outside its coverage window. An attacker with both database access and
 bucket credentials can rewrite evidence; bucket versioning or object lock and restricted bucket
 credentials are recommended.
+
+The verifier and the checkpoint copy assume the schema owner is hostile. The verifier resolves
+names from `pg_catalog` only and refuses to read through views; the checkpoint uses `COPY`, which
+runs no user-defined code under the superuser that takes backups. A schema owner can still replace
+a chain table with another table holding a copy of the original rows; the chain proves that what it
+reads is consistent, not that the application reads the same table.

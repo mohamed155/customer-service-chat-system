@@ -136,12 +136,15 @@ if [[ "$TARGET" =~ ^(db|all)$ ]]; then
   checkpoint_path="audit-heads/${TIMESTAMP}"
   log "Creating off-host audit-head checkpoint: ${BACKUP_S3_BUCKET}/${checkpoint_path}"
   if $DRY_RUN; then
-    echo "[DRY-RUN] psql -XAt -F, -v ON_ERROR_STOP=1 -c \"SELECT chain_key,last_seq,encode(last_hash,'hex') FROM audit_chain_heads ORDER BY chain_key\""
+    echo "[DRY-RUN] psql -c \"COPY public.audit_chain_heads (chain_key, last_seq, last_hash) TO STDOUT WITH (FORMAT csv)\""
     echo "[DRY-RUN] mc cp <checkpoint> remote/${BACKUP_S3_BUCKET}/${checkpoint_path}"
   else
-    if ! psql -XAt -F, -v ON_ERROR_STOP=1 \
-      -c "SELECT chain_key,last_seq,encode(last_hash,'hex') FROM audit_chain_heads ORDER BY chain_key" \
-      > "$WORK_DIR/audit-heads-${TIMESTAMP}"; then
+    # This runs as the superuser against a table app_owner controls, so it must not evaluate
+    # anything app_owner can define: COPY refuses views and calls no user functions (a SELECT
+    # would run a view's functions as the superuser). bytea prints as \x<hex>.
+    if ! PGOPTIONS='-c bytea_output=hex' psql -XAtq -v ON_ERROR_STOP=1 \
+      -c "COPY public.audit_chain_heads (chain_key, last_seq, last_hash) TO STDOUT WITH (FORMAT csv)" \
+      | sed 's/,\\x/,/' > "$WORK_DIR/audit-heads-${TIMESTAMP}"; then
       error "Could not read audit chain heads; continuing database backup without checkpoint"
       CHECKPOINT_FAILED=true
     elif ! mc cp "$WORK_DIR/audit-heads-${TIMESTAMP}" "remote/${BACKUP_S3_BUCKET}/${checkpoint_path}"; then

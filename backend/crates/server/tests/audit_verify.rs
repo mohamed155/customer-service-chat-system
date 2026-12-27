@@ -4,8 +4,8 @@ use chrono::{DateTime, Utc};
 use std::time::Duration;
 
 use audit::verify::{
-    verify_chain_connection, verify_chain_connection_with_checkpoints, verify_chains, BrokenLink,
-    ChainCheckpoint,
+    pin_name_resolution, verify_chain_connection, verify_chain_connection_with_checkpoints,
+    verify_chains, BrokenLink, ChainCheckpoint,
 };
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -515,6 +515,54 @@ async fn replacing_canonical_function_does_not_hide_a_tampered_row() {
         .execute(&mut *tx)
         .await
         .unwrap();
+    let issue = verify_chain_connection(&mut tx, chain)
+        .await
+        .unwrap()
+        .unwrap();
+    tx.rollback().await.unwrap();
+    assert_issue(issue, chain, Some(1), Some(id), "recomputed hash mismatch");
+}
+
+#[tokio::test]
+async fn shadowed_builtin_does_not_hide_a_tampered_row() {
+    let Some(_pool) = pool().await else { return };
+    let chain = seed_tenant().await;
+    let id = seed_row(chain, "shadowed-builtin").await;
+    let mut tx = db::testing::owner_pool().begin().await.unwrap();
+    db::testing::become_platform(&mut tx).await;
+    // The bytes the untouched row hashes to; a shadowing convert_to hands them back forever.
+    let original: String = sqlx::query_scalar(
+        "SELECT encode(audit_chain_canonical_v1(a,l.chain_key,l.seq),'hex') \
+         FROM audit_chain_links l JOIN audit_logs a ON a.id=l.audit_log_id WHERE a.id=$1",
+    )
+    .bind(id)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    db::testing::become_owner(&mut tx).await;
+    // `original` is hex read from the database, so it is safe to splice into the DDL.
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "CREATE FUNCTION public.convert_to(text, name) RETURNS bytea LANGUAGE sql \
+         AS $$ SELECT pg_catalog.decode('{original}', 'hex') $$"
+    )))
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    sqlx::query("ALTER TABLE audit_logs DISABLE TRIGGER audit_logs_append_only")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    db::testing::become_platform(&mut tx).await;
+    sqlx::query("UPDATE audit_logs SET action='changed-behind-a-shadow' WHERE id=$1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query("SET LOCAL search_path = public, pg_catalog")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    pin_name_resolution(&mut tx).await.unwrap();
     let issue = verify_chain_connection(&mut tx, chain)
         .await
         .unwrap()
