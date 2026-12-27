@@ -19,6 +19,13 @@ pub struct VerificationError {
     pub source: sqlx::Error,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChainCheckpoint {
+    pub chain_key: Uuid,
+    pub last_seq: i64,
+    pub last_hash: Vec<u8>,
+}
+
 /// Breaks were found but the scan stopped early, so it does not count as a completed run.
 pub const EXIT_BROKEN_INCOMPLETE: i32 = 3;
 
@@ -34,6 +41,14 @@ pub fn exit_code(broken_count: Option<usize>) -> i32 {
 /// Verifies every chain key present in any of the three chain data sets.
 /// Each chain uses its own repeatable-read, read-only snapshot and bounded pages.
 pub async fn verify_chains(pool: &PgPool) -> Result<Vec<BrokenLink>, VerificationError> {
+    verify_with_checkpoints(pool, &[]).await
+}
+
+/// Verifies current chains and compares them with off-host chain-head checkpoints.
+pub async fn verify_with_checkpoints(
+    pool: &PgPool,
+    checkpoints: &[ChainCheckpoint],
+) -> Result<Vec<BrokenLink>, VerificationError> {
     let mut broken = Vec::new();
     let mut discovery = pool.begin().await.map_err(|source| VerificationError {
         broken: broken.clone(),
@@ -58,7 +73,14 @@ pub async fn verify_chains(pool: &PgPool) -> Result<Vec<BrokenLink>, Verificatio
          UNION SELECT chain_key FROM audit_chain_links \
          UNION SELECT tenant_id FROM audit_logs WHERE tenant_id IS NOT NULL \
          UNION SELECT '00000000-0000-0000-0000-000000000000'::uuid \
-           FROM audit_logs WHERE tenant_id IS NULL ORDER BY 1",
+           FROM audit_logs WHERE tenant_id IS NULL \
+         UNION SELECT unnest($1::uuid[]) ORDER BY 1",
+    )
+    .bind(
+        checkpoints
+            .iter()
+            .map(|checkpoint| checkpoint.chain_key)
+            .collect::<Vec<_>>(),
     )
     .fetch_all(&mut *discovery)
     .await
@@ -93,7 +115,12 @@ pub async fn verify_chains(pool: &PgPool) -> Result<Vec<BrokenLink>, Verificatio
                 broken: broken.clone(),
                 source,
             })?;
-        match verify_chain_connection(&mut tx, chain_key).await {
+        let chain_checkpoints = checkpoints
+            .iter()
+            .filter(|entry| entry.chain_key == chain_key)
+            .collect::<Vec<_>>();
+        match verify_chain_connection_with_checkpoints(&mut tx, chain_key, &chain_checkpoints).await
+        {
             Ok(Some(issue)) => broken.push(issue),
             Ok(None) => {}
             Err(source) if is_chain_data_error(&source) => {
@@ -122,6 +149,51 @@ pub async fn verify_chains(pool: &PgPool) -> Result<Vec<BrokenLink>, Verificatio
     Ok(broken)
 }
 
+pub async fn verify_chain_connection_with_checkpoints(
+    connection: &mut PgConnection,
+    chain_key: Uuid,
+    checkpoints: &[&ChainCheckpoint],
+) -> Result<Option<BrokenLink>, sqlx::Error> {
+    let local_issue = verify_chain_connection(connection, chain_key).await?;
+    if local_issue.is_some() {
+        return Ok(local_issue);
+    }
+    for checkpoint in checkpoints {
+        let saved_link: Option<Vec<u8>> =
+            sqlx::query_scalar("SELECT hash FROM audit_chain_links WHERE chain_key=$1 AND seq=$2")
+                .bind(chain_key)
+                .bind(checkpoint.last_seq)
+                .fetch_optional(&mut *connection)
+                .await?;
+        let reason = match saved_link {
+            None if checkpoint.last_seq > 0 => Some(
+                if sqlx::query_scalar::<_, bool>(
+                    "SELECT EXISTS(SELECT 1 FROM audit_chain_links WHERE chain_key=$1)",
+                )
+                .bind(chain_key)
+                .fetch_one(&mut *connection)
+                .await?
+                {
+                    "checkpoint tail is missing"
+                } else {
+                    "checkpoint chain is missing"
+                },
+            ),
+            Some(hash) if hash != checkpoint.last_hash => Some("checkpoint hash mismatch"),
+            _ => None,
+        };
+        if let Some(reason) = reason {
+            return Ok(Some(BrokenLink {
+                chain_key,
+                seq: Some(checkpoint.last_seq),
+                audit_row_id: None,
+                reason,
+            }));
+        }
+    }
+    Ok(None)
+}
+
 fn is_chain_data_error(error: &sqlx::Error) -> bool {
     match error {
         sqlx::Error::Database(database_error) => database_error
@@ -143,8 +215,11 @@ pub async fn verify_chain_connection(
             "SELECT l.seq, l.audit_log_id, l.prev_hash, l.hash, l.hash_version, \
                     a.id IS NOT NULL AS audit_row_exists, \
                     CASE WHEN a.id IS NOT NULL AND isfinite(a.created_at) THEN \
-                      sha256(COALESCE(l.prev_hash, ''::bytea) || \
-                        audit_chain_canonical_v1(a, l.chain_key, l.seq)) IS DISTINCT FROM l.hash \
+                      sha256(COALESCE(l.prev_hash, ''::bytea) || convert_to( \
+                        jsonb_build_array(a.id, a.actor_user_id, a.action, a.resource_type, \
+                          a.resource_id, a.tenant_id, a.platform_access_session_id, a.details, \
+                          (extract(epoch FROM a.created_at) * 1000000)::bigint, \
+                          l.chain_key, l.seq)::text, 'UTF8')) IS DISTINCT FROM l.hash \
                       ELSE false END AS hash_mismatch, \
                     a.id IS NOT NULL AND NOT isfinite(a.created_at) AS invalid_timestamp \
                FROM audit_chain_links l LEFT JOIN audit_logs a ON a.id=l.audit_log_id \

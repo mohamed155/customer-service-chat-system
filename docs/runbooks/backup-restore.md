@@ -22,7 +22,13 @@ The backup captures:
 | What | Method | Destination |
 |------|--------|-------------|
 | Object storage (MinIO) | `mc mirror` | Off-host S3 bucket |
+| Audit chain heads | One PostgreSQL snapshot, before `pg_dump` | `audit-heads/<UTC timestamp>` in the off-host S3 bucket |
 | Database (PostgreSQL) | `pg_dump --format=custom` → `age` encryption | Off-host S3 bucket |
+
+The database backup writes one unencrypted CSV line per audit chain head containing only the
+chain UUID, sequence count, and hash. The checkpoint is independent of the database dump and is
+not pruned by backup retention. If checkpoint creation or upload fails, the database backup
+continues, but `backup.sh` exits non-zero after finishing.
 
 ## Which database role dumps
 
@@ -55,6 +61,13 @@ RPO/RTO are measured and reported by `ops/verify-backup.sh`, which exits non-zer
 either objective is missed.
 
 ## Restore Procedure
+
+Before verifying a restored database, compare it against the off-host checkpoints with
+`ops/verify-audit.sh`. A checkpoint newer than the restored database will correctly report a
+mismatch. Before running that comparison, move newer checkpoint objects out of the active
+`audit-heads/` prefix (for example, into `audit-heads-superseded/`) and record the restore
+timestamp, checkpoint timestamps moved, and reason in the incident record. Never delete the
+objects. Verify the restored copy against checkpoints at or before its restore point.
 
 Use `ops/restore.sh` to restore from a specific backup:
 

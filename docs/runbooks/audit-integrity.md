@@ -2,13 +2,16 @@
 
 ## Signals
 
-`AuditChainBroken` means the nightly verifier found a broken link, head, or audit row. The alert
+`AuditChainBroken` means the nightly verifier found a broken link, head, audit row, or off-host
+checkpoint mismatch. The alert
 includes no tenant labels. `AuditChainVerificationStale` means the last successful or broken
 verification is older than 26 hours, or the metric is absent while the node exporter host has
 been up for over 26 hours. A fresh host is allowed one initial run window before an absent metric
 alerts.
 
-The host cron entry is in [Backup and restore](backup-restore.md). Logs are written to
+The host cron entry is in [Backup and restore](backup-restore.md). The verifier downloads every
+checkpoint from `audit-heads/`, de-duplicates lines, and supplies them to the running backend
+container over stdin. The backend receives no backup credentials. Logs are written to
 `/var/log/verify-audit.log`; metrics are atomically published in
 `/var/lib/node_exporter/textfile_collector/audit-chain.prom`.
 
@@ -28,7 +31,12 @@ chain key and any row evidence, then check timestamp values and database errors 
 ## Investigate stale verification
 
 Check the host cron entry, `/var/log/verify-audit.log`, that a backend container is running
-and has `MIGRATION_DATABASE_URL`, and node-exporter textfile collection.
+and has `MIGRATION_DATABASE_URL`, that `BACKUP_S3_*` credentials are available to the host
+script, and node-exporter textfile collection. Missing credentials, failed listing/download,
+malformed checkpoint data, no checkpoints, or a newest checkpoint older than 26 hours make the
+run incomplete. The verifier still performs the local chain walk, but does not advance the
+completed timestamp. Exit 2 means the run was incomplete without a reported break; exit 3 means
+breaks were found during an incomplete run.
 An inability to run leaves both the last completion timestamp and last broken count unchanged.
 Exit code 3 means breaks were found but the scan stopped early: the broken count is updated, the
 completion timestamp is not, and unscanned chains may also be broken.
@@ -36,6 +44,13 @@ After restoring the verifier, run `ops/verify-audit.sh` and confirm the timestam
 
 ## Coverage limit
 
-PR 2 detects row, link, sequence, hash, and head inconsistencies against the current database.
-A fully recomputed chain, or a chain whose audit rows, links, and head are all removed, passes
-until PR 3 compares chain heads with an independently stored off-host copy.
+The local walk detects row, link, sequence, hash, and head inconsistencies. Off-host checkpoints
+also detect a fully recomputed chain, a removed tail whose live head was rewritten, and a chain
+whose rows, links, and head were all removed. Rows appended since the newest checkpoint are not
+covered until the next successful backup. An attacker who can change both the database and the
+checkpoint bucket can replace the evidence; enable bucket versioning or object lock and restrict
+bucket credentials to reduce that risk.
+
+When restoring an older backup, move newer checkpoints out of `audit-heads/` to a superseded
+prefix and record why and which timestamps were moved. Never delete them. See the restore
+procedure in [Backup and restore](backup-restore.md).

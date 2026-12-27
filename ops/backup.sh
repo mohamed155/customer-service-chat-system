@@ -110,6 +110,7 @@ if ! $DRY_RUN; then
 fi
 
 log "Starting backup [target=$TARGET, timestamp=$TIMESTAMP]"
+CHECKPOINT_FAILED=false
 
 # ===========================================================================
 # 1. Mirror objects FIRST (FR-029 consistency: objects before DB)
@@ -128,7 +129,32 @@ if [[ "$TARGET" =~ ^(objects|all)$ ]]; then
 fi
 
 # ===========================================================================
-# 2. Dump and encrypt database SECOND
+# 2. Copy audit chain heads before the database dump. The SELECT is one statement
+#    so each checkpoint represents a single PostgreSQL snapshot.
+# ===========================================================================
+if [[ "$TARGET" =~ ^(db|all)$ ]]; then
+  checkpoint_path="audit-heads/${TIMESTAMP}"
+  log "Creating off-host audit-head checkpoint: ${BACKUP_S3_BUCKET}/${checkpoint_path}"
+  if $DRY_RUN; then
+    echo "[DRY-RUN] psql -XAt -F, -v ON_ERROR_STOP=1 -c \"SELECT chain_key,last_seq,encode(last_hash,'hex') FROM audit_chain_heads ORDER BY chain_key\""
+    echo "[DRY-RUN] mc cp <checkpoint> remote/${BACKUP_S3_BUCKET}/${checkpoint_path}"
+  else
+    if ! psql -XAt -F, -v ON_ERROR_STOP=1 \
+      -c "SELECT chain_key,last_seq,encode(last_hash,'hex') FROM audit_chain_heads ORDER BY chain_key" \
+      > "$WORK_DIR/audit-heads-${TIMESTAMP}"; then
+      error "Could not read audit chain heads; continuing database backup without checkpoint"
+      CHECKPOINT_FAILED=true
+    elif ! mc cp "$WORK_DIR/audit-heads-${TIMESTAMP}" "remote/${BACKUP_S3_BUCKET}/${checkpoint_path}"; then
+      error "Could not upload audit-head checkpoint; continuing database backup"
+      CHECKPOINT_FAILED=true
+    else
+      log "Audit-head checkpoint uploaded"
+    fi
+  fi
+fi
+
+# ===========================================================================
+# 3. Dump and encrypt database
 # ===========================================================================
 if [[ "$TARGET" =~ ^(db|all)$ ]]; then
   log "Dumping database to encrypted backup: ${BACKUP_FILENAME}"
@@ -155,7 +181,7 @@ if [[ "$TARGET" =~ ^(db|all)$ ]]; then
 fi
 
 # ===========================================================================
-# 3. Write Prometheus metric (textfile collector)
+# 4. Write Prometheus metric (textfile collector)
 # ===========================================================================
 if ! $DRY_RUN; then
   mkdir -p "$(dirname "$METRIC_FILE")"
@@ -168,7 +194,7 @@ PROM
 fi
 
 # ===========================================================================
-# 4. Retention pruning (remove backups older than RETENTION_DAYS)
+# 5. Retention pruning (remove backups older than RETENTION_DAYS)
 # ===========================================================================
 if ! $DRY_RUN; then
   log "Pruning backups older than ${RETENTION_DAYS} days"
@@ -203,4 +229,8 @@ if ! $DRY_RUN; then
 fi
 
 log "Backup completed successfully"
+if $CHECKPOINT_FAILED; then
+  error "Backup finished, but the audit-head checkpoint failed"
+  exit 1
+fi
 exit 0

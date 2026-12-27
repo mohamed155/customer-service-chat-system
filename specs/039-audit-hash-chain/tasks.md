@@ -20,8 +20,8 @@
   missing-row, missing-link and version failures; multiple chains; concurrent appends; and wrapper
   exit codes.
 
-## PR 3 — off-host head comparison
+## PR 3 — compare the live database with off-host checkpoints
 
-- [ ] Include chain heads in off-host backups.
-- [ ] Compare restored chain heads to the independently stored copy.
-- [ ] Test missing, stale, and mismatched copied heads.
+- [x] Copy chain heads off-host with each database backup.
+- [x] Compare the live database with all available off-host checkpoints, including removed tails and deleted chains.
+- [x] Test missing, stale, incomplete, and mismatched off-host checkpoints.
