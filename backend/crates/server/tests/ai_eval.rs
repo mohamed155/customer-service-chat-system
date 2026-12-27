@@ -511,6 +511,18 @@ where
         )
         .await
         .expect("run real AI generation engine");
+        // The engine retrieves again while generating; take the degradation from that run. A
+        // missing record fails here rather than counting as healthy.
+        let generation_degraded: bool = sqlx::query_scalar(
+            "SELECT bool_or(retrieval_degraded) FROM ai_generations \
+             WHERE tenant_id = $1 AND conversation_id = $2 HAVING count(*) > 0",
+        )
+        .bind(tenant_id)
+        .bind(conversation_id)
+        .fetch_one(&db::testing::seed_pool())
+        .await
+        .expect("load the generation record");
+        retrieval_degraded |= generation_degraded;
         let citations: Vec<Uuid> = sqlx::query_scalar(
             "SELECT c.knowledge_item_id FROM message_citations c JOIN messages m ON m.id = c.message_id \
              WHERE c.tenant_id = $1 AND m.tenant_id = $1 AND m.conversation_id = $2 ORDER BY c.ordinal",
@@ -528,7 +540,11 @@ where
         let expected = question
             .expected_sources
             .iter()
-            .filter_map(|source| item_ids.get(source).copied())
+            .map(|source| {
+                *item_ids.get(source).unwrap_or_else(|| {
+                    panic!("{} expects an unknown source: {source}", question.id)
+                })
+            })
             .collect::<Vec<_>>();
         report_cases.push(serde_json::json!({
             "question_id": question.id,
@@ -607,6 +623,12 @@ fn golden_set_has_required_scope_and_baselines_are_valid() {
         .questions
         .iter()
         .all(|question| !question.id.is_empty()));
+    let document_ids: HashSet<_> = golden.documents.iter().map(|d| &d.id).collect();
+    for question in &golden.questions {
+        for source in &question.expected_sources {
+            assert!(document_ids.contains(source), "{}: {source}", question.id);
+        }
+    }
     assert!([
         baseline.recall_at_5,
         baseline.mean_reciprocal_rank,
