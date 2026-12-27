@@ -1,0 +1,100 @@
+name: AI evaluation
+on:
+  push:
+    branches:
+      - master
+    paths:
+      - "backend/crates/modules/ai/**"
+      - "backend/crates/modules/knowledge/**"
+      - "backend/crates/ai-providers/**"
+      - "backend/crates/server/src/ai_ports.rs"
+      - "backend/crates/server/src/main.rs"
+      - "backend/crates/shared/db/**"
+      - "infra/postgres/**"
+      - "backend/crates/server/tests/ai_eval.rs"
+      - "backend/crates/server/tests/ai_eval/**"
+      - "backend/crates/server/tests/support/**"
+      - "backend/eval/**"
+      - "backend/migrations/**"
+      - "backend/Cargo.lock"
+      - ".github/workflows/ai-eval.yml"
+  pull_request:
+    paths:
+      - "backend/crates/modules/ai/**"
+      - "backend/crates/modules/knowledge/**"
+      - "backend/crates/ai-providers/**"
+      - "backend/crates/server/src/ai_ports.rs"
+      - "backend/crates/server/src/main.rs"
+      - "backend/crates/shared/db/**"
+      - "infra/postgres/**"
+      - "backend/crates/server/tests/ai_eval.rs"
+      - "backend/crates/server/tests/ai_eval/**"
+      - "backend/crates/server/tests/support/**"
+      - "backend/eval/**"
+      - "backend/migrations/**"
+      - "backend/Cargo.lock"
+      - ".github/workflows/ai-eval.yml"
+permissions:
+  contents: read
+jobs:
+  offline-evaluation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_DB: customer_service
+          POSTGRES_USER: customer_service
+          POSTGRES_PASSWORD: customer_service
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U customer_service" --health-interval 5s
+          --health-timeout 5s --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping" --health-interval 5s
+          --health-timeout 5s --health-retries 10
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      MIGRATION_DATABASE_URL: postgres://app_owner:app_owner_ci@localhost:5432/customer_service
+      DATABASE_URL: postgres://app_runtime:app_runtime_ci@localhost:5432/customer_service
+      REQUIRE_DB_TESTS: "1"
+      REDIS_URL: redis://localhost:6379
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install toolchain from rust-toolchain.toml
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: backend
+      - name: Create database extensions and roles
+        working-directory: .
+        env:
+          PGHOST: localhost
+          PGPASSWORD: customer_service
+          POSTGRES_USER: customer_service
+          POSTGRES_DB: customer_service
+          APP_OWNER_PASSWORD: app_owner_ci
+          APP_RUNTIME_PASSWORD: app_runtime_ci
+          ROLES_REQUIRED: "1"
+        run: |
+          bash infra/postgres/init/01-extensions.sh
+          bash infra/postgres/init/02-roles.sh
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: cargo-nextest
+      - name: Run offline evaluation
+        run: |
+          cargo run -p server -- migrate
+          cargo nextest run -p server --test ai_eval
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: ai-evaluation-report
+          path: backend/target/ai-eval/report.json
+          if-no-files-found: warn

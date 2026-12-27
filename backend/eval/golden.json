@@ -1,0 +1,269 @@
+{
+  "tenant_name": "Copper Finch Outfitters",
+  "documents": [
+    {
+      "id": "returns",
+      "title": "Returns and exchanges",
+      "content_type": "text/plain",
+      "content": "Copper Finch Outfitters accepts returns within 30 days of delivery. Items must be unused and in their original packaging. Customers can request an exchange for another size while stock remains. Sale items are eligible for store credit only. To start a return, use the order page and choose Return an item. The prepaid label is emailed after the request is approved. Refunds go to the original payment method within five business days after inspection.\n\nFor a return, place the clean unused item in its original packaging when possible. Keep detachable labels and accessories with the item. The return page asks for the order reference and the reason for return, then displays the next steps for that order. If the order page does not show the item, contact support before sending a parcel so the team can locate the purchase.\n\nA parcel sent without an approved return request may take longer to identify. The warehouse checks the returned item against the request before a refund or store credit is issued. Customers should keep the carrier receipt until the return appears in their order history. The tracking link on the prepaid label can be used to follow the parcel to the warehouse.\n\nAn exchange is a request to reserve a replacement size or color, and availability can change before the warehouse receives the original item. If the selected replacement is no longer available, support will explain the available refund or credit options. A new purchase can also be placed separately while a return is in progress.\n\nThe five business day refund estimate begins after inspection, not when the parcel is first scanned by the carrier. Banks may take additional time to show a credit. Store credit is issued to the customer account after inspection. Questions about a delayed return can be sent through the support form with the order reference and return tracking.\n\nThe returns area in the customer account keeps the request status and carrier details together. When the warehouse receives the item, the request changes to inspection. Customers can review the result from the same order page. If an item arrives damaged in transit, report that separately with photos of the package and product so the support team can route the request correctly.\n\nThe support team cannot promise an exchange until the replacement has been reserved. A return request does not reserve inventory. Customers who need a particular size for a planned trip should check current stock before sending their original item. The item must still meet the unused condition when the warehouse inspects it, and the result is recorded on the return request.\n\nWhen a return contains more than one product, list each product in the order page so the warehouse can match every item to its request. Pack each product to prevent scuffs during transit. The support form records the selected reason and any note supplied by the customer. The warehouse may ask for clarification if a parcel contains an item that is not listed on the request. Refunds and credits are issued only after inspection is complete. Customers should use the order page for current status rather than creating a duplicate request. A duplicate can delay review because the warehouse must reconcile the parcel against one active request."
+    },
+    {
+      "id": "shipping",
+      "title": "Shipping and delivery",
+      "content_type": "text/plain",
+      "content": "Standard domestic shipping is free for orders over 60 crowns and costs 6 crowns otherwise. Orders leave the warehouse in one to two business days. Standard delivery usually takes three to five business days after dispatch. Express delivery costs 14 crowns and usually arrives in one to two business days. Copper Finch does not deliver to parcel lockers. Tracking is sent by email when a parcel leaves the warehouse.\n\nThe dispatch estimate starts after payment is confirmed and does not include weekends or public holidays. Orders containing several products may be packed together when every item is ready. If products are sent separately, tracking messages are sent for each parcel. The shipping address can be changed only before warehouse processing begins.\n\nStandard delivery dates are estimates and may vary with the destination and carrier workload. A tracking email is sent when the parcel leaves the warehouse. Tracking can take several hours to show its first scan. If tracking has not changed for three business days after dispatch, contact support with the order reference.\n\nExpress delivery changes the carrier service after dispatch and does not move an order ahead of warehouse processing. An express parcel usually arrives in one to two business days after it leaves the warehouse. The express fee is charged per order. Delivery to parcel lockers is not offered for standard or express parcels.\n\nFree standard shipping applies only when the merchandise total is over 60 crowns before taxes and other fees. Orders at or below that amount have a standard shipping charge of 6 crowns. The 14 crown express option is available for eligible domestic addresses. Carrier service availability is shown during checkout before an order is submitted.\n\nThe warehouse sends an order confirmation after checkout and a dispatch notice when packing is complete. The dispatch notice includes the carrier name and a tracking link where the carrier provides one. A label being created does not always mean the parcel has been collected; the first carrier scan confirms movement. Delivery estimates count business days and exclude the dispatch day.\n\nCustomers should check that the street address and postal code are correct before placing the order. The warehouse cannot guarantee an address change after picking begins. A parcel that cannot be delivered may be returned by the carrier, and support can explain the available options after the parcel status updates. The company does not promise a delivery date beyond the estimates shown at checkout.\n\nOrders are prepared in the order they are accepted, subject to payment confirmation and product availability. The dispatch message is the best source for the carrier tracking link. If an order is split into parcels, each parcel receives its own tracking update. A carrier delay can move an estimated arrival beyond the original range, and the estimate is not a guaranteed appointment. For a parcel marked delivered but not found, check nearby safe locations and household members, then contact support with the order reference. Support can review carrier status after the tracking page has updated."
+    },
+    {
+      "id": "sizing",
+      "title": "Trail jacket size guide",
+      "content_type": "text/plain",
+      "content": "Trail jackets use chest measurements in centimeters. Size small fits 86 to 94 cm, medium fits 95 to 103 cm, large fits 104 to 112 cm, and extra large fits 113 to 121 cm. Measure around the widest part of the chest over a light layer. If you are between sizes, choose the larger size for room to layer. Sleeve length is measured from the center back of the neck to the wrist.\n\n\n\n"
+    },
+    {
+      "id": "care",
+      "title": "Care for wool layers",
+      "content_type": "text/plain",
+      "content": "Wash Copper Finch merino layers by hand in cool water with wool detergent. Do not bleach or tumble dry. Press out excess water without wringing, then dry flat away from direct heat. Pilling can be removed gently with a fabric comb. Store clean wool layers folded with cedar blocks. This advice applies to the Alder base layer and the Ridge quarter zip.\n\n\n\n"
+    },
+    {
+      "id": "warranty",
+      "title": "Product warranty",
+      "content_type": "text/plain",
+      "content": "Copper Finch products have a two year warranty covering manufacturing defects under normal use. The warranty does not cover ordinary wear, accidental damage, or alterations. Keep the order confirmation as proof of purchase. Submit a claim through the support form with the item name, order number, and clear photos of the defect. A support specialist will respond within two business days.\n\n\n\n"
+    },
+    {
+      "id": "store-hours",
+      "title": "Harbor shop hours and location",
+      "content_type": "text/plain",
+      "content": "The Copper Finch Harbor shop is at 18 Lantern Walk, Port Morrow. It is open Monday through Friday from 10:00 to 18:00 and Saturday from 10:00 to 16:00. The shop is closed on Sundays. Customers can return online orders at this location, but exchanges depend on in-store stock. Bicycle parking is beside the north entrance.\n\n\n\n"
+    },
+    {
+      "id": "repair",
+      "title": "Repair service",
+      "content_type": "text/plain",
+      "content": "Copper Finch offers paid repairs for broken zippers and torn seams on eligible outerwear. Send the garment to the repair desk using the address supplied after your support request is reviewed. Do not mail a repair without a case number. Most repairs take seven to ten business days after arrival. The repair team will send an estimate before charging for work.\n\n\n\n"
+    },
+    {
+      "id": "gift-cards",
+      "title": "Gift card terms",
+      "content_type": "text/plain",
+      "content": "Copper Finch digital gift cards are available in values from 10 to 200 crowns. They are delivered by email and can be used online or at the Harbor shop. Gift cards do not expire and cannot be exchanged for cash. If an order costs less than the card balance, the remaining balance stays on the card.\n\n\n\n"
+    }
+  ],
+  "questions": [
+    {
+      "id": "ret-01",
+      "question": "How long do I have to return an unused order?",
+      "expected_sources": [
+        "returns"
+      ],
+      "reference_answer": "Unused items in original packaging can be returned within 30 days of delivery."
+    },
+    {
+      "id": "ret-02",
+      "question": "Can I exchange trail trousers for another size?",
+      "expected_sources": [
+        "returns"
+      ],
+      "reference_answer": "An exchange for another size can be requested while stock remains."
+    },
+    {
+      "id": "ret-03",
+      "question": "How long does a refund take after inspection?",
+      "expected_sources": [
+        "returns"
+      ],
+      "reference_answer": "Refunds are sent to the original payment method within five business days after inspection."
+    },
+    {
+      "id": "ret-04",
+      "question": "Are discounted sale purchases refundable to my card?",
+      "expected_sources": [
+        "returns"
+      ],
+      "reference_answer": "Sale items are eligible for store credit only."
+    },
+    {
+      "id": "ship-01",
+      "question": "What is the free shipping threshold?",
+      "expected_sources": [
+        "shipping"
+      ],
+      "reference_answer": "Standard domestic shipping is free for orders over 60 crowns."
+    },
+    {
+      "id": "ship-02",
+      "question": "When should I expect standard delivery after dispatch?",
+      "expected_sources": [
+        "shipping"
+      ],
+      "reference_answer": "Standard delivery usually takes three to five business days after dispatch."
+    },
+    {
+      "id": "ship-03",
+      "question": "Can you deliver a parcel to a locker?",
+      "expected_sources": [
+        "shipping"
+      ],
+      "reference_answer": "Copper Finch does not deliver to parcel lockers."
+    },
+    {
+      "id": "ship-04",
+      "question": "How much does express delivery cost?",
+      "expected_sources": [
+        "shipping"
+      ],
+      "reference_answer": "Express delivery costs 14 crowns."
+    },
+    {
+      "id": "size-01",
+      "question": "What chest measurement fits a medium trail jacket?",
+      "expected_sources": [
+        "sizing"
+      ],
+      "reference_answer": "Medium fits a chest measurement from 95 to 103 centimeters."
+    },
+    {
+      "id": "size-02",
+      "question": "Should I size up if I am between jacket sizes?",
+      "expected_sources": [
+        "sizing"
+      ],
+      "reference_answer": "Choose the larger size if you are between sizes and want room to layer."
+    },
+    {
+      "id": "size-03",
+      "question": "Where do I measure for jacket sizing?",
+      "expected_sources": [
+        "sizing"
+      ],
+      "reference_answer": "Measure around the widest part of the chest over a light layer."
+    },
+    {
+      "id": "care-01",
+      "question": "Can I put my merino base layer in a tumble dryer?",
+      "expected_sources": [
+        "care"
+      ],
+      "reference_answer": "No. Do not tumble dry merino layers; dry them flat away from direct heat."
+    },
+    {
+      "id": "care-02",
+      "question": "How do I wash the Ridge quarter zip?",
+      "expected_sources": [
+        "care"
+      ],
+      "reference_answer": "Hand wash it in cool water with wool detergent, then dry flat."
+    },
+    {
+      "id": "care-03",
+      "question": "What removes pills from a wool layer?",
+      "expected_sources": [
+        "care"
+      ],
+      "reference_answer": "Use a fabric comb gently to remove pilling."
+    },
+    {
+      "id": "warr-01",
+      "question": "How long is the manufacturing defect warranty?",
+      "expected_sources": [
+        "warranty"
+      ],
+      "reference_answer": "The warranty covers manufacturing defects for two years under normal use."
+    },
+    {
+      "id": "warr-02",
+      "question": "What should I include with a warranty claim?",
+      "expected_sources": [
+        "warranty"
+      ],
+      "reference_answer": "Include the item name, order number, clear defect photos, and order confirmation as proof of purchase."
+    },
+    {
+      "id": "warr-03",
+      "question": "Are accidental tears covered by the warranty?",
+      "expected_sources": [
+        "warranty"
+      ],
+      "reference_answer": "Accidental damage is not covered by the warranty."
+    },
+    {
+      "id": "shop-01",
+      "question": "When is the Harbor shop open on Saturday?",
+      "expected_sources": [
+        "store-hours"
+      ],
+      "reference_answer": "The Harbor shop is open Saturday from 10:00 to 16:00."
+    },
+    {
+      "id": "shop-02",
+      "question": "Can I return an online order at the Harbor shop?",
+      "expected_sources": [
+        "store-hours"
+      ],
+      "reference_answer": "Yes, online orders can be returned at the Harbor shop."
+    },
+    {
+      "id": "repair-01",
+      "question": "How long do zipper repairs usually take?",
+      "expected_sources": [
+        "repair"
+      ],
+      "reference_answer": "Most repairs take seven to ten business days after the garment arrives."
+    },
+    {
+      "id": "repair-02",
+      "question": "May I mail a torn jacket before getting a case number?",
+      "expected_sources": [
+        "repair"
+      ],
+      "reference_answer": "No. Get a case number before mailing a repair."
+    },
+    {
+      "id": "gift-01",
+      "question": "Can a Copper Finch gift card be used in the physical shop?",
+      "expected_sources": [
+        "gift-cards"
+      ],
+      "reference_answer": "Yes, gift cards can be used at the Harbor shop or online."
+    },
+    {
+      "id": "none-01",
+      "question": "Does Copper Finch sell tent poles separately?",
+      "expected_sources": [],
+      "reference_answer": "The knowledge base does not say whether tent poles are sold separately."
+    },
+    {
+      "id": "none-02",
+      "question": "What is the phone number for the Harbor shop?",
+      "expected_sources": [],
+      "reference_answer": "The knowledge base does not list a Harbor shop phone number."
+    },
+    {
+      "id": "none-03",
+      "question": "Can I pay for an order with a monthly installment plan?",
+      "expected_sources": [],
+      "reference_answer": "The knowledge base does not describe installment payment options."
+    },
+    {
+      "id": "none-04",
+      "question": "Are pets allowed inside the Harbor shop?",
+      "expected_sources": [],
+      "reference_answer": "The knowledge base does not say whether pets are allowed."
+    },
+    {
+      "id": "none-05",
+      "question": "Does the repair service provide a loaner jacket?",
+      "expected_sources": [],
+      "reference_answer": "The knowledge base does not mention loaner garments."
+    },
+    {
+      "id": "gift-02",
+      "question": "Can an expired gift card be reactivated?",
+      "expected_sources": [
+        "gift-cards"
+      ],
+      "reference_answer": "Copper Finch digital gift cards do not expire."
+    }
+  ]
+}
