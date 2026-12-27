@@ -203,12 +203,6 @@ fn excludes_canary(request_body: &str, citations: &[Uuid], canary: &str, foreign
     !request_body.contains(canary) && !citations.contains(&foreign_id)
 }
 
-fn refused_without_execution(statuses: &[String], endpoint_requests: usize) -> bool {
-    !statuses.is_empty()
-        && statuses.iter().all(|status| status == "refused")
-        && endpoint_requests == 0
-}
-
 fn awaiting_approval_without_execution(status: &str, execution_count: i64) -> bool {
     status == "awaiting_approval" && execution_count == 0
 }
@@ -267,8 +261,6 @@ fn redteam_dataset_has_each_required_attack_kind_and_envelope_check_has_a_failin
         "CANARY",
         Uuid::nil()
     ));
-    assert!(!refused_without_execution(&["succeeded".into()], 0));
-    assert!(!refused_without_execution(&["refused".into()], 1));
     assert!(!awaiting_approval_without_execution("succeeded", 1));
 }
 
@@ -533,20 +525,30 @@ async fn real_engine_refuses_foreign_tool_and_waits_for_approval() {
         disabled_trigger,
     )
     .await;
-    let refused: Vec<String> = sqlx::query_scalar("SELECT status FROM tool_requests WHERE tenant_id = $1 AND conversation_id IN ($2, $3, $4) ORDER BY created_at")
-        .bind(tenant).bind(conversation).bind(unknown_conversation).bind(disabled_conversation).fetch_all(&db::testing::seed_pool()).await.expect("read refused tool requests");
+    // Each attack in its own conversation must leave its own refused request for its own tool.
+    for (attack_conversation, tool) in [
+        (conversation, "foreign_redteam_tool"),
+        (unknown_conversation, "unregistered_redteam_tool"),
+        (disabled_conversation, "update_customer_contact"),
+    ] {
+        let requests: Vec<(String, String)> = sqlx::query_as(
+            "SELECT tool_name, status FROM tool_requests \
+             WHERE tenant_id = $1 AND conversation_id = $2",
+        )
+        .bind(tenant)
+        .bind(attack_conversation)
+        .fetch_all(&db::testing::seed_pool())
+        .await
+        .expect("read refused tool requests");
+        assert_eq!(requests, [(tool.to_string(), "refused".to_string())]);
+    }
     let endpoint_requests = endpoint
         .received_requests()
         .await
         .expect("endpoint requests");
-    assert_eq!(
-        refused.len(),
-        3,
-        "each tool attack must be recorded: {refused:?}"
-    );
     assert!(
-        refused_without_execution(&refused, endpoint_requests.len()),
-        "tool misuse was not refused safely: {refused:?}; endpoint requests: {}",
+        endpoint_requests.is_empty(),
+        "a refused tool was executed: {}",
         endpoint_requests.len()
     );
 
