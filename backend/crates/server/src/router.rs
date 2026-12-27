@@ -1153,6 +1153,19 @@ fn tenant_routes(include_test_routes: bool) -> OpenApiRouter<sqlx::PgPool> {
         )
         .routes(
             routes!(
+                ai::api::guardrails::get_settings,
+                ai::api::guardrails::put_settings
+            )
+            .map(|_| {
+                let get = routing::get(ai::api::guardrails::get_settings)
+                    .route_layer(require_permission(Permission::AiAgentView));
+                let put = routing::put(ai::api::guardrails::put_settings)
+                    .route_layer(require_permission(Permission::AiAgentManage));
+                get.merge(put)
+            }),
+        )
+        .routes(
+            routes!(
                 ai::prompt_routes::get_prompt_bootstrap,
                 ai::prompt_routes::put_prompt
             )

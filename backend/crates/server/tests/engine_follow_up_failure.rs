@@ -5,7 +5,7 @@
 #[path = "support/openai_mock.rs"]
 mod openai_mock;
 use std::sync::atomic::{AtomicU8, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ai::agent_responder::process_agent_responder_once;
@@ -14,6 +14,34 @@ use server::state::AppState;
 use tower::ServiceExt;
 use uuid::Uuid;
 use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
+
+#[derive(Clone, Default)]
+struct LogCapture(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for LogCapture {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for LogCapture {
+    type Writer = LogCapture;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        self.clone()
+    }
+}
+
+impl LogCapture {
+    fn contents(&self) -> String {
+        String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
+    }
+}
 
 const TEST_ENV: config::Environment = config::Environment::Test;
 
@@ -235,7 +263,9 @@ impl Respond for ToolCallThenFailure {
         if self.call_count.fetch_add(1, Ordering::SeqCst) == 0 {
             self.tool_call.clone()
         } else {
-            ResponseTemplate::new(500).set_body_string(r#"{"error":{"message":"upstream down"}}"#)
+            ResponseTemplate::new(500).set_body_string(
+                r#"{"error":{"message":"provider rejected card 4111111111111111"}}"#,
+            )
         }
     }
 }
@@ -450,6 +480,12 @@ async fn a_failed_follow_up_publishes_an_ai_response_failed_event() {
     }
 
     // Drive the responder again to consume the ai.tool_decision event
+    let captured = LogCapture::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(captured.clone())
+        .with_ansi(false)
+        .finish();
+    let _dispatch_guard = tracing::subscriber::set_default(subscriber);
     let mut follow_up_processed = false;
     for i in 0..20 {
         match process_agent_responder_once(&pool, &state.ai, &state.ai_ports()).await {
@@ -464,6 +500,16 @@ async fn a_failed_follow_up_publishes_an_ai_response_failed_event() {
     assert!(
         follow_up_processed,
         "follow-up generation should have been processed"
+    );
+    let logs = captured.contents();
+    assert!(logs.contains("follow-up generation failed"), "{logs}");
+    assert!(
+        logs.contains("unavailable"),
+        "provider category missing: {logs}"
+    );
+    assert!(
+        !logs.contains("4111111111111111"),
+        "provider echoed raw card data into logs: {logs}"
     );
 
     // ── The follow-up failed ─────────────────────────────────────────────────

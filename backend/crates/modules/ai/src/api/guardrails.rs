@@ -1,0 +1,153 @@
+use axum::extract::State;
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::Extension;
+use axum::Json;
+use identity::Principal;
+use kernel::{ApiError, ApiJson, ErrorEnvelope};
+use serde::Deserialize;
+use sqlx::PgPool;
+use utoipa::ToSchema;
+
+use tenancy::TenantContext;
+
+use crate::domain::guardrail_settings::{validate_settings, GuardrailSettings, SettingMode};
+use crate::infrastructure::guardrail_settings as store;
+
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GuardrailSettingsPayload {
+    pub output_personal_data: SettingMode,
+    pub output_links: SettingMode,
+    pub link_allowlist: Vec<String>,
+    pub version: i32,
+}
+
+impl From<GuardrailSettingsPayload> for GuardrailSettings {
+    fn from(value: GuardrailSettingsPayload) -> Self {
+        Self {
+            output_personal_data: value.output_personal_data,
+            output_links: value.output_links,
+            link_allowlist: value.link_allowlist,
+            version: value.version,
+        }
+    }
+}
+
+#[utoipa::path(
+    get,
+    path = "/tenant/ai/guardrails",
+    tag = "tenant-ai",
+    operation_id = "get_ai_guardrail_settings",
+    summary = "Get AI guardrail settings",
+    description = "Return tenant-specific AI guardrail settings, or safe defaults when no row exists. Requires permission: ai_agent.view",
+    responses(
+        (status = 200, description = "Guardrail settings.", body = GuardrailSettings),
+        (status = 401, description = "Authentication required.", body = ErrorEnvelope),
+        (status = 403, description = "Insufficient permissions.", body = ErrorEnvelope),
+        (status = 500, description = "Internal server error.", body = ErrorEnvelope),
+    ),
+    security(("session_cookie" = []))
+)]
+pub async fn get_settings(State(pool): State<PgPool>, ctx: TenantContext) -> Response {
+    match store::load(&pool, ctx.tenant_id).await {
+        Ok(settings) => (StatusCode::OK, Json(settings)).into_response(),
+        Err(error) => {
+            tracing::error!(%error, "get AI guardrail settings failed");
+            ApiError::internal_error("Failed to load AI guardrail settings")
+                .with_request_id(&ctx.request_id)
+                .into_response()
+        }
+    }
+}
+
+#[utoipa::path(
+    put,
+    path = "/tenant/ai/guardrails",
+    tag = "tenant-ai",
+    operation_id = "put_ai_guardrail_settings",
+    summary = "Update AI guardrail settings",
+    description = "Replace tenant AI guardrail settings using optimistic versioning. Requires permission: ai_agent.manage",
+    request_body = GuardrailSettingsPayload,
+    responses(
+        (status = 200, description = "Guardrail settings updated.", body = GuardrailSettings),
+        (status = 400, description = "Malformed request.", body = ErrorEnvelope),
+        (status = 401, description = "Authentication required.", body = ErrorEnvelope),
+        (status = 403, description = "Insufficient permissions.", body = ErrorEnvelope),
+        (status = 409, description = "Version conflict.", body = ErrorEnvelope),
+        (status = 422, description = "Settings are invalid.", body = ErrorEnvelope),
+        (status = 500, description = "Internal server error.", body = ErrorEnvelope),
+    ),
+    security(("session_cookie" = []))
+)]
+pub async fn put_settings(
+    State(pool): State<PgPool>,
+    ctx: TenantContext,
+    Extension(principal): Extension<Principal>,
+    ApiJson(payload): ApiJson<GuardrailSettingsPayload>,
+) -> Response {
+    let settings = GuardrailSettings::from(payload);
+    if let Err(message) = validate_settings(&settings) {
+        return ApiError::unprocessable_entity(message)
+            .with_request_id(&ctx.request_id)
+            .into_response();
+    }
+    let mut tx = match db::UnitOfWork::begin_for_tenant(&pool, ctx.tenant_id).await {
+        Ok(tx) => tx,
+        Err(error) => {
+            tracing::error!(%error, "begin guardrail settings update failed");
+            return ApiError::internal_error("Failed to save AI guardrail settings")
+                .with_request_id(&ctx.request_id)
+                .into_response();
+        }
+    };
+    let changed = match store::upsert(tx.conn(), ctx.tenant_id, &settings).await {
+        Ok(changed) => changed,
+        Err(error) => {
+            tracing::error!(%error, "guardrail settings update failed");
+            return ApiError::internal_error("Failed to save AI guardrail settings")
+                .with_request_id(&ctx.request_id)
+                .into_response();
+        }
+    };
+    if !changed {
+        return ApiError::conflict("Guardrail settings changed; reload and try again")
+            .with_request_id(&ctx.request_id)
+            .into_response();
+    }
+    let detail = serde_json::json!({
+        "output_personal_data": settings.output_personal_data,
+        "output_links": settings.output_links,
+        "link_allowlist_count": settings.link_allowlist.len(),
+    });
+    if let Err(error) = audit_log::record_in_tx(
+        &mut tx,
+        "ai.guardrails.updated",
+        Some(principal.user_id),
+        Some(ctx.tenant_id),
+        "ai_guardrail_settings",
+        Some(&ctx.tenant_id.to_string()),
+        &detail,
+    )
+    .await
+    {
+        tracing::error!(%error, "audit guardrail settings update failed");
+        return ApiError::internal_error("Failed to save AI guardrail settings")
+            .with_request_id(&ctx.request_id)
+            .into_response();
+    }
+    if let Err(error) = tx.commit().await {
+        tracing::error!(%error, "commit guardrail settings update failed");
+        return ApiError::internal_error("Failed to save AI guardrail settings")
+            .with_request_id(&ctx.request_id)
+            .into_response();
+    }
+    (
+        StatusCode::OK,
+        Json(GuardrailSettings {
+            version: settings.version + 1,
+            ..settings
+        }),
+    )
+        .into_response()
+}

@@ -14,8 +14,8 @@ pub use crate::infrastructure::messages::{
     conversation_ai_state, customer_display_name, customer_id_for_conversation, has_ai_reply_since,
     has_customer_message_after, has_system_message, insert_ai_reply_in_tx, insert_auto_ack_in_tx,
     insert_citations_in_tx, insert_fallback_in_tx, last_customer_message_at,
-    load_attachments_for_messages, load_citations_for_messages, message_body, recent_history,
-    set_ai_handling_in_tx, set_escalated_in_tx, summary_history,
+    load_attachments_for_messages, load_citations_for_messages, message_body, output_guard_context,
+    recent_history, set_ai_handling_in_tx, set_escalated_in_tx, summary_history,
 };
 
 use crate::application::model::{ConversationDetail, ConversationStatusRef, Message};

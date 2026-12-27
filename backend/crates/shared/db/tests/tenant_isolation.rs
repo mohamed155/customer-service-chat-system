@@ -84,6 +84,7 @@ struct Graph {
     billing_transaction: Uuid,
     billing_email: Uuid,
     rate_limit: Uuid,
+    guardrail_settings: Uuid,
     privacy_request: Uuid,
     privacy_step: Uuid,
 }
@@ -506,6 +507,12 @@ async fn seed_graph(seed: &PgPool) -> Graph {
     .execute(seed)
     .await
     .unwrap();
+    let guardrail_settings = scalar_uuid(
+        seed,
+        "INSERT INTO ai_guardrail_settings (tenant_id) VALUES ($1) RETURNING tenant_id",
+        &[tenant],
+    )
+    .await;
     Graph {
         tenant,
         customer,
@@ -555,6 +562,7 @@ async fn seed_graph(seed: &PgPool) -> Graph {
         billing_transaction,
         billing_email,
         rate_limit,
+        guardrail_settings,
         privacy_request,
         privacy_step,
     }
@@ -715,6 +723,13 @@ fn entries() -> Vec<Entry> {
             row: |g| g.generation,
             insert_sql: "INSERT INTO ai_generations (tenant_id, conversation_id, trigger_message_id, outcome, latency_ms) VALUES ($1, $2, $3, 'success', 1)",
             args: |g| vec![g.conversation, g.message],
+        },
+        Entry {
+            table: "ai_guardrail_settings",
+            id_column: "tenant_id",
+            row: |g| g.guardrail_settings,
+            insert_sql: "INSERT INTO ai_guardrail_settings (tenant_id) VALUES ($1)",
+            args: |_| vec![],
         },
         Entry {
             table: "agent_configurations",

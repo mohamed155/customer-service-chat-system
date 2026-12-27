@@ -84,12 +84,15 @@ pub mod agent_prompt;
 pub mod agent_responder;
 pub mod agent_routes;
 pub mod agent_rules;
+pub mod api;
 mod application;
 pub mod audit;
 pub mod confidence;
 pub mod crypto;
+mod domain;
 pub mod engine;
 pub mod generation_record;
+mod infrastructure;
 pub mod model;
 pub mod outbox;
 pub mod ports;
@@ -114,3 +117,14 @@ pub use ai_providers::{ErrorCategory, Message, Role, TokenUsage};
 
 /// Customer data operations for the tenant privacy workflow.
 pub mod customer_privacy;
+
+pub use api::guardrails::{
+    get_settings as get_guardrail_settings, put_settings as put_guardrail_settings,
+};
+pub use domain::guardrail_settings::{GuardrailSettings, SettingMode};
+pub async fn load_guardrail_settings(
+    pool: &sqlx::PgPool,
+    tenant_id: uuid::Uuid,
+) -> sqlx::Result<GuardrailSettings> {
+    infrastructure::guardrail_settings::load(pool, tenant_id).await
+}

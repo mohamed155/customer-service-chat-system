@@ -1110,6 +1110,30 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/tenant/ai/guardrails': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Get AI guardrail settings
+     * @description Return tenant-specific AI guardrail settings, or safe defaults when no row exists. Requires permission: ai_agent.view
+     */
+    get: operations['get_ai_guardrail_settings'];
+    /**
+     * Update AI guardrail settings
+     * @description Replace tenant AI guardrail settings using optimistic versioning. Requires permission: ai_agent.manage
+     */
+    put: operations['put_ai_guardrail_settings'];
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/tenant/ai/usage': {
     parameters: {
       query?: never;
@@ -3713,6 +3737,20 @@ export interface components {
     ForgotPasswordResponse: {
       message: string;
     };
+    GuardrailSettings: {
+      linkAllowlist: string[];
+      outputLinks: components['schemas']['SettingMode'];
+      outputPersonalData: components['schemas']['SettingMode'];
+      /** Format: int32 */
+      version: number;
+    };
+    GuardrailSettingsPayload: {
+      linkAllowlist: string[];
+      outputLinks: components['schemas']['SettingMode'];
+      outputPersonalData: components['schemas']['SettingMode'];
+      /** Format: int32 */
+      version: number;
+    };
     HealthReport: {
       checks: components['schemas']['CheckResult'][];
       status: components['schemas']['HealthStatus'];
@@ -4682,6 +4720,8 @@ export interface components {
       /** Format: date-time */
       updatedAt: string;
     };
+    /** @enum {string} */
+    SettingMode: 'off' | 'redact' | 'block';
     SignupRequest: {
       /** @description The signing-up user's display name. 1-200 characters. */
       displayName: string;
@@ -9336,6 +9376,140 @@ export interface operations {
       };
       /** @description No credential found for this provider. */
       404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorEnvelope'];
+          'application/problem+json': components['schemas']['ProblemDetails'];
+        };
+      };
+      /** @description Internal server error. */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorEnvelope'];
+          'application/problem+json': components['schemas']['ProblemDetails'];
+        };
+      };
+    };
+  };
+  get_ai_guardrail_settings: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Guardrail settings. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['GuardrailSettings'];
+        };
+      };
+      /** @description Authentication required. */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorEnvelope'];
+          'application/problem+json': components['schemas']['ProblemDetails'];
+        };
+      };
+      /** @description Insufficient permissions. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorEnvelope'];
+          'application/problem+json': components['schemas']['ProblemDetails'];
+        };
+      };
+      /** @description Internal server error. */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorEnvelope'];
+          'application/problem+json': components['schemas']['ProblemDetails'];
+        };
+      };
+    };
+  };
+  put_ai_guardrail_settings: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['GuardrailSettingsPayload'];
+      };
+    };
+    responses: {
+      /** @description Guardrail settings updated. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['GuardrailSettings'];
+        };
+      };
+      /** @description Malformed request. */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorEnvelope'];
+          'application/problem+json': components['schemas']['ProblemDetails'];
+        };
+      };
+      /** @description Authentication required. */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorEnvelope'];
+          'application/problem+json': components['schemas']['ProblemDetails'];
+        };
+      };
+      /** @description Insufficient permissions. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorEnvelope'];
+          'application/problem+json': components['schemas']['ProblemDetails'];
+        };
+      };
+      /** @description Version conflict. */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorEnvelope'];
+          'application/problem+json': components['schemas']['ProblemDetails'];
+        };
+      };
+      /** @description Settings are invalid. */
+      422: {
         headers: {
           [name: string]: unknown;
         };

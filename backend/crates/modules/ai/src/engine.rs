@@ -25,6 +25,7 @@ pub struct BroadcastCtx {
     pub conversation_id: Uuid,
     pub generation_id: Uuid,
     pub trigger_message_id: Uuid,
+    pub output_guard_enabled: bool,
 }
 
 /// Output of [`assemble_context`]: the prepared `AiInput` plus metadata about
@@ -268,6 +269,15 @@ pub enum GenerateError {
     Superseded { reason: String },
 }
 
+fn follow_up_failure_error_category(error: &GenerateError) -> &'static str {
+    match error {
+        GenerateError::Provider(AiCallError::NotConfigured) => "not_configured",
+        GenerateError::Provider(AiCallError::Provider { category, .. }) => category.as_str(),
+        GenerateError::Provider(AiCallError::Internal(_)) => "internal",
+        GenerateError::Superseded { .. } => "superseded",
+    }
+}
+
 impl From<AiCallError> for GenerateError {
     fn from(e: AiCallError) -> Self {
         GenerateError::Provider(e)
@@ -320,6 +330,7 @@ async fn generate(
     let mut continuation_used = false;
     let mut last_error_category: Option<ai_providers::ErrorCategory> = None;
     let mut tool_calls_accumulated: Vec<ai_providers::ToolCall> = Vec::new();
+    let mut guard_marker_published = false;
 
     // Broadcast started before the first provider attempt
     if let Some(bc) = broadcast_ctx {
@@ -395,7 +406,21 @@ async fn generate(
                     // Broadcast delta (throttled ~4/s) when context is provided
                     if let Some(bc) = broadcast_ctx {
                         let now = Instant::now();
-                        if now.duration_since(last_broadcast) >= Duration::from_millis(250) {
+                        if bc.output_guard_enabled && !guard_marker_published {
+                            guard_marker_published = true;
+                            bc.ports.realtime.publish(
+                                bc.tenant_id,
+                                crate::ports::AiRealtimeEvent::Delta(
+                                    crate::ports::GenerationDelta {
+                                        conversation_id: bc.conversation_id,
+                                        generation_id: bc.generation_id,
+                                        text: String::new(),
+                                    },
+                                ),
+                            );
+                        } else if !bc.output_guard_enabled
+                            && now.duration_since(last_broadcast) >= Duration::from_millis(250)
+                        {
                             last_broadcast = now;
                             let delta_ev = crate::ports::AiRealtimeEvent::Delta(
                                 crate::ports::GenerationDelta {
@@ -547,6 +572,8 @@ pub async fn run_generation(
     is_platform_persona: bool,
     channel: &str,
 ) -> sqlx::Result<()> {
+    // A failed settings read must fail the job before any provider response can be sent.
+    let guard_settings = crate::infrastructure::guardrail_settings::load(pool, tenant_id).await?;
     let generation_id = kernel::ids::new_id();
     let _span = tracing::info_span!(
         "engine.generate",
@@ -576,6 +603,14 @@ pub async fn run_generation(
     )
     .await?;
 
+    let mut trusted_sources = assembled.input.system.iter().cloned().collect::<Vec<_>>();
+    trusted_sources.extend(
+        assembled
+            .retrieved_chunks
+            .iter()
+            .map(|chunk| chunk.content.clone()),
+    );
+
     let mut input = assembled.input;
     input.tools = tool_specs;
 
@@ -604,6 +639,7 @@ pub async fn run_generation(
         conversation_id,
         generation_id,
         trigger_message_id,
+        output_guard_enabled: guard_settings.output_guard_enabled(),
     };
 
     // 4. Tool chain generation loop
@@ -1064,6 +1100,19 @@ pub async fn run_generation(
 
     match final_gen_result {
         Ok(output) if !superseded => {
+            let mut provided_values =
+                conversations::queries::output_guard_context(pool, tenant_id, conversation_id)
+                    .await?;
+            provided_values.extend(trusted_sources);
+            let guarded = crate::domain::guard::guarded_content_and_decisions(
+                &output.content,
+                guard_settings.output_personal_data.output_mode(),
+                guard_settings.output_links.output_mode(),
+                &guard_settings.link_allowlist,
+                &provided_values,
+            );
+            let guarded_content = guarded.content;
+            let guard_decisions = guarded.guard_decisions;
             let confidence_inputs = crate::confidence::ConfidenceInputs {
                 top_chunk_similarity: assembled
                     .retrieved_chunks
@@ -1083,7 +1132,7 @@ pub async fn run_generation(
                     &mut tx,
                     tenant_id,
                     conversation_id,
-                    &output.content,
+                    &guarded_content,
                     Some(confidence_score),
                 )
                 .await?;
@@ -1152,7 +1201,7 @@ pub async fn run_generation(
                 request_id: None,
                 created_at: Some(chrono::Utc::now()),
             };
-            let _ = generation_record::insert(pool, &rec).await;
+            let _ = generation_record::insert_with_decisions(pool, &rec, &guard_decisions).await;
 
             sqlx::query("SELECT xtenant.outbox_ack($1)")
                 .bind(event_id)
@@ -1160,7 +1209,7 @@ pub async fn run_generation(
                 .await?;
 
             let completed_msg = serde_json::json!({
-                "id": mid, "kind": "ai", "body": output.content,
+                "id": mid, "kind": "ai", "body": guarded_content,
                 "confidence": {
                     "score": confidence_score,
                     "band": confidence_band_label,
@@ -1442,6 +1491,7 @@ pub async fn run_followup_generation(
     tool_request_id: Uuid,
     outcome: &str,
 ) -> sqlx::Result<()> {
+    let guard_settings = crate::infrastructure::guardrail_settings::load(pool, tenant_id).await?;
     let mut uow = db::UnitOfWork::begin_for_tenant(pool, tenant_id).await?;
     let generation_id = kernel::ids::new_id();
     let start = Instant::now();
@@ -1595,6 +1645,14 @@ pub async fn run_followup_generation(
     )
     .await?;
 
+    let mut trusted_sources = assembled.input.system.iter().cloned().collect::<Vec<_>>();
+    trusted_sources.extend(
+        assembled
+            .retrieved_chunks
+            .iter()
+            .map(|chunk| chunk.content.clone()),
+    );
+
     let mut all_messages = assembled.input.messages;
 
     // Append the tool result message
@@ -1628,8 +1686,11 @@ pub async fn run_followup_generation(
 
     let output = match output {
         Ok(o) => o,
-        Err(e) => {
-            tracing::warn!(?e, "follow-up generation failed");
+        Err(_e) => {
+            tracing::warn!(
+                error_category = follow_up_failure_error_category(&_e),
+                "follow-up generation failed"
+            );
             // Write failed generation record
             let rec = GenerationRecord {
                 id: generation_id,
@@ -1666,6 +1727,20 @@ pub async fn run_followup_generation(
         }
     };
 
+    // Apply the same output guard after tool approval and before persistence or publication.
+    let mut provided_values =
+        conversations::queries::output_guard_context(pool, tenant_id, conversation_id).await?;
+    provided_values.extend(trusted_sources);
+    let guarded = crate::domain::guard::guarded_content_and_decisions(
+        &output.content,
+        guard_settings.output_personal_data.output_mode(),
+        guard_settings.output_links.output_mode(),
+        &guard_settings.link_allowlist,
+        &provided_values,
+    );
+    let guarded_content = guarded.content;
+    let guard_decisions = guarded.guard_decisions;
+
     // Store the reply and write generation record
     let mid = {
         let mut tx = db::UnitOfWork::begin_for_tenant(pool, tenant_id).await?;
@@ -1673,7 +1748,7 @@ pub async fn run_followup_generation(
             &mut tx,
             tenant_id,
             conversation_id,
-            &output.content,
+            &guarded_content,
             None,
         )
         .await?;
@@ -1719,11 +1794,11 @@ pub async fn run_followup_generation(
         request_id: None,
         created_at: Some(chrono::Utc::now()),
     };
-    let _ = generation_record::insert(pool, &rec).await;
+    let _ = generation_record::insert_with_decisions(pool, &rec, &guard_decisions).await;
 
     // Broadcast the follow-up reply
     let completed_msg = serde_json::json!({
-        "id": mid, "kind": "ai", "body": output.content,
+        "id": mid, "kind": "ai", "body": guarded_content,
         "confidence": {
             "score": 0,
             "band": "low",

@@ -3005,6 +3005,102 @@ async fn unauthorized_roles_get_403() {
     assert_eq!(put_admin.status(), StatusCode::CREATED);
 }
 
+#[tokio::test]
+async fn guardrail_settings_use_agent_permissions_audit_changes_and_reject_stale_versions() {
+    let Some(pool) = get_pool().await else { return };
+    setup(&pool).await;
+    let state = plain_state(pool.clone());
+    let tenant_id = seed_tenant(&pool).await;
+    let viewer_id = seed_user(&pool, "guard-viewer@test.invalid", "viewer").await;
+    seed_membership(&pool, tenant_id, viewer_id, "viewer").await;
+
+    let get = send(
+        &state,
+        auth_get("/api/v1/tenant/ai/guardrails", viewer_id, tenant_id),
+    )
+    .await;
+    assert_eq!(get.status(), StatusCode::FORBIDDEN);
+    let denied = send(
+        &state,
+        json_put(
+            "/api/v1/tenant/ai/guardrails",
+            viewer_id,
+            tenant_id,
+            serde_json::json!({
+                "outputPersonalData": "block",
+                "outputLinks": "redact",
+                "linkAllowlist": ["shop.example.invalid"],
+                "version": 0
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+
+    let owner_id = seed_user(&pool, "guard-owner@test.invalid", "owner").await;
+    seed_membership(&pool, tenant_id, owner_id, "owner").await;
+    let owner_get = send(
+        &state,
+        auth_get("/api/v1/tenant/ai/guardrails", owner_id, tenant_id),
+    )
+    .await;
+    assert_eq!(owner_get.status(), StatusCode::OK);
+    assert_eq!(body_json(owner_get).await["outputPersonalData"], "redact");
+    let payload = |version| {
+        serde_json::json!({
+            "outputPersonalData": "block",
+            "outputLinks": "redact",
+            "linkAllowlist": ["shop.example.invalid"],
+            "version": version
+        })
+    };
+    let first = send(
+        &state,
+        json_put(
+            "/api/v1/tenant/ai/guardrails",
+            owner_id,
+            tenant_id,
+            payload(0),
+        ),
+    )
+    .await;
+    assert_eq!(first.status(), StatusCode::OK);
+    assert_eq!(body_json(first).await["version"], 1);
+    let second = send(
+        &state,
+        json_put(
+            "/api/v1/tenant/ai/guardrails",
+            owner_id,
+            tenant_id,
+            payload(1),
+        ),
+    )
+    .await;
+    assert_eq!(second.status(), StatusCode::OK);
+    assert_eq!(body_json(second).await["version"], 2);
+    let stale = send(
+        &state,
+        json_put(
+            "/api/v1/tenant/ai/guardrails",
+            owner_id,
+            tenant_id,
+            payload(1),
+        ),
+    )
+    .await;
+    assert_eq!(stale.status(), StatusCode::CONFLICT);
+
+    let (action, actor): (String, Option<Uuid>) = sqlx::query_as(
+        "SELECT action, actor_user_id FROM audit_logs WHERE tenant_id = $1 AND action = 'ai.guardrails.updated' ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(tenant_id)
+    .fetch_one(&db::testing::seed_pool())
+    .await
+    .expect("guardrail settings audit entry");
+    assert_eq!(action, "ai.guardrails.updated");
+    assert_eq!(actor, Some(owner_id));
+}
+
 // ═══════════════════════════════════════════════════════════════════════════════
 // T072 — Platform actor attribution via tenant switch
 // ═══════════════════════════════════════════════════════════════════════════════

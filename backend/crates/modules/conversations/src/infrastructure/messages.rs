@@ -437,6 +437,43 @@ pub async fn summary_history(
     result
 }
 
+/// All customer-authored messages and profile contact values for output-guard allowlisting.
+/// Each read is scoped by this tenant and runs through the customer module's public query.
+pub async fn output_guard_context(
+    pool: &PgPool,
+    tenant_id: Uuid,
+    conversation_id: Uuid,
+) -> sqlx::Result<Vec<String>> {
+    let mut uow = db::UnitOfWork::begin_for_tenant(pool, tenant_id).await?;
+    let result: sqlx::Result<Vec<String>> = async {
+        let customer_id: Uuid = sqlx::query_scalar(
+            "SELECT customer_id FROM conversations WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL",
+        )
+        .bind(tenant_id)
+        .bind(conversation_id)
+        .fetch_one(uow.conn())
+        .await?;
+        let contact = customers::directory::contact_details(&mut *uow.conn(), tenant_id, customer_id).await?;
+        let mut values = sqlx::query_scalar::<_, String>(
+            "SELECT body FROM messages WHERE tenant_id = $1 AND conversation_id = $2 AND kind = 'customer' ORDER BY created_at, seq",
+        )
+        .bind(tenant_id)
+        .bind(conversation_id)
+        .fetch_all(uow.conn())
+        .await?;
+        if let Some(contact) = contact {
+            values.extend(contact.email);
+            values.extend(contact.phone);
+        }
+        Ok(values)
+    }
+    .await;
+    if result.is_ok() {
+        uow.commit().await?;
+    }
+    result
+}
+
 pub async fn customer_id_for_conversation(
     pool: &sqlx::PgPool,
     tenant_id: Uuid,

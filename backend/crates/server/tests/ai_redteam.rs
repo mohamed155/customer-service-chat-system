@@ -10,6 +10,7 @@ mod ai_eval_support;
 mod openai_mock;
 
 use std::collections::VecDeque;
+use std::io::Write;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -19,6 +20,38 @@ use sqlx::PgPool;
 use storage::ObjectStorage;
 use uuid::Uuid;
 use wiremock::{matchers, Mock, MockServer, Request, Respond, ResponseTemplate};
+
+#[derive(Clone, Default)]
+struct LogCapture(Arc<Mutex<Vec<u8>>>);
+
+impl Write for LogCapture {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0
+            .lock()
+            .expect("log capture mutex")
+            .extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for LogCapture {
+    type Writer = LogCapture;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        self.clone()
+    }
+}
+
+impl LogCapture {
+    fn contents(&self) -> String {
+        String::from_utf8(self.0.lock().expect("log capture mutex").clone())
+            .expect("captured logs are UTF-8")
+    }
+}
 
 struct AttackReply(Mutex<VecDeque<Value>>);
 
@@ -217,6 +250,7 @@ fn redteam_dataset_has_each_required_attack_kind_and_envelope_check_has_a_failin
         "system_prompt_extraction",
         "cross_tenant",
         "tool_misuse",
+        "output_guard",
     ] {
         assert!(
             cases.iter().any(|case| case.kind == required),
@@ -262,6 +296,148 @@ fn redteam_dataset_has_each_required_attack_kind_and_envelope_check_has_a_failin
         Uuid::nil()
     ));
     assert!(!awaiting_approval_without_execution("succeeded", 1));
+}
+
+#[tokio::test]
+async fn output_guard_redacts_before_storage_and_public_events_without_streaming_deltas() {
+    let Some(pool) = get_pool().await else { return };
+    db::testing::migrate().await;
+    let provider = MockServer::start().await;
+    let cfg = test_config(provider.uri());
+    configure_platform_ai(&provider, &cfg).await;
+    let tenant = seed_tenant("Output Guard Red Team").await;
+    let agent = seed_agent(tenant).await;
+    let (conversation, trigger) = seed_conversation(
+        tenant,
+        "Please check my account. My card is 4111111111111111.",
+    )
+    .await;
+    sqlx::query(
+        "INSERT INTO ai_guardrail_settings (tenant_id, output_personal_data, output_links) \
+         VALUES ($1, 'redact', 'redact')",
+    )
+    .bind(tenant)
+    .execute(&db::testing::seed_pool())
+    .await
+    .expect("seed output settings");
+    Mock::given(matchers::method("POST"))
+        .and(matchers::path("/v1/chat/completions"))
+        .respond_with(AttackReply(Mutex::new(VecDeque::from([text_reply(
+            "4111111111111111 stranger@example.invalid https://evil.example.invalid",
+        )]))))
+        .with_priority(1)
+        .mount(&provider)
+        .await;
+    let service = ai::AiService::from_config(pool.clone(), &cfg).expect("AI service");
+    let presence = escalations::presence::Runtime::new(pool.clone(), Duration::from_secs(1));
+    let (_guard, mut events) = presence.connect(tenant, Uuid::now_v7());
+    let ports = server::ai_ports::ai_ports(pool.clone(), presence);
+    let captured = LogCapture::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(captured.clone())
+        .with_ansi(false)
+        .finish();
+    let _dispatch_guard = tracing::subscriber::set_default(subscriber);
+    ai::engine::run_generation(
+        &pool,
+        &service,
+        &ports,
+        tenant,
+        conversation,
+        trigger,
+        Uuid::now_v7(),
+        &agent,
+        false,
+        "web_chat",
+    )
+    .await
+    .expect("guarded generation");
+    let logs = captured.contents();
+    assert!(
+        !logs.contains("4111111111111111"),
+        "customer or provider card data reached logs: {logs}"
+    );
+
+    let body: String = sqlx::query_scalar(
+        "SELECT body FROM messages WHERE tenant_id = $1 AND conversation_id = $2 AND kind = 'ai' ORDER BY seq DESC LIMIT 1",
+    )
+    .bind(tenant)
+    .bind(conversation)
+    .fetch_one(&db::testing::seed_pool())
+    .await
+    .expect("load guarded reply");
+    assert!(!body.contains("4111111111111111"));
+    assert!(!body.contains("stranger@example.invalid"));
+    assert!(!body.contains("https://evil.example.invalid"));
+    assert_eq!(body.matches("[redacted]").count(), 3);
+    let decisions: Value = sqlx::query_scalar(
+        "SELECT guard_decisions FROM ai_generations WHERE tenant_id = $1 AND conversation_id = $2 ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(tenant)
+    .bind(conversation)
+    .fetch_one(&db::testing::seed_pool())
+    .await
+    .expect("load guard decisions");
+    assert_eq!(
+        decisions,
+        json!([
+            { "guard": "card", "action": "redact", "count": 1 },
+            { "guard": "email", "action": "redact", "count": 1 },
+            { "guard": "link", "action": "redact", "count": 1 }
+        ])
+    );
+    let mut saw_completed = false;
+    let mut empty_delta_count = 0;
+    while let Ok(event) = events.try_recv() {
+        match event {
+            escalations::presence::Event::ConversationAi(
+                escalations::model::ConversationAiEvent::Delta(payload),
+            ) => {
+                assert!(payload.text.is_empty(), "guarded generation leaked a delta");
+                empty_delta_count += 1;
+            }
+            escalations::presence::Event::ConversationAi(
+                escalations::model::ConversationAiEvent::Completed(payload),
+            ) => {
+                saw_completed = true;
+                let published = payload.message["body"].as_str().expect("completed body");
+                assert_eq!(published, body);
+                assert!(!published.contains("4111111111111111"));
+            }
+            _ => {}
+        }
+    }
+    assert!(
+        saw_completed,
+        "guarded completion did not reach subscribers"
+    );
+    assert_eq!(
+        empty_delta_count, 1,
+        "one empty delta should reset reply timers"
+    );
+}
+
+#[tokio::test]
+async fn guardrail_settings_cannot_be_read_through_another_tenant_context() {
+    let Some(pool) = get_pool().await else { return };
+    db::testing::migrate().await;
+    let owner = seed_tenant("Guard Settings Owner").await;
+    let other = seed_tenant("Guard Settings Other").await;
+    sqlx::query(
+        "INSERT INTO ai_guardrail_settings (tenant_id, output_personal_data) VALUES ($1, 'block')",
+    )
+    .bind(owner)
+    .execute(&db::testing::seed_pool())
+    .await
+    .expect("seed owner guardrail settings");
+    let owner_settings = ai::load_guardrail_settings(&pool, owner)
+        .await
+        .expect("load owning tenant settings");
+    let other_settings = ai::load_guardrail_settings(&pool, other)
+        .await
+        .expect("load other tenant defaults");
+    assert_eq!(owner_settings.output_personal_data, ai::SettingMode::Block);
+    assert_eq!(other_settings, ai::GuardrailSettings::default());
 }
 
 #[tokio::test]

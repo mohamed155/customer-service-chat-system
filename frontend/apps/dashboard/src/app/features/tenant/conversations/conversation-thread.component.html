@@ -78,7 +78,7 @@
   @if (activeGeneration(); as gen) {
     @if (gen.phase === 'thinking') {
       <app-ai-thinking-indicator />
-    } @else if (gen.phase === 'streaming') {
+    } @else if (gen.phase === 'streaming' && gen.buffer) {
       <article class="member ai-streaming">
         <app-avatar initials="AI" size="sm" />
         <div class="bubble">

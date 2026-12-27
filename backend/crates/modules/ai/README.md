@@ -41,9 +41,26 @@ See [ADR-022](../../../../docs/adr/0022-untrusted-content-envelope.md).
 ## Owned data and events
 
 The module owns `ai_configurations`, `ai_credentials`, `ai_usage_records`, `ai_model_prices`,
-`ai_generations`, `agent_configurations`, `agent_avatar_uploads`, `agent_prompts`, and
-`agent_prompt_versions`. Model prices and platform defaults are global. Tenant rows use tenant
-scope and row level security.
+`ai_generations`, `agent_configurations`, `agent_avatar_uploads`, `agent_prompts`,
+`agent_prompt_versions`, and `ai_guardrail_settings`. Model prices and platform defaults are
+global. Tenant rows use tenant scope and row level security.
+
+Output guardrails live in the new `domain/`, `infrastructure/` and `api/` layers. The guard runs
+after the full provider response is stitched and before a reply is stored or published. It stores
+only a decision kind, action and match count in `ai_generations.guard_decisions`; matched values
+are not recorded. The default personal-data mode is `redact`, so guarded generations do not
+publish text deltas.
+
+The output detector recognizes Luhn-valid payment cards (including space, hyphen, dot, and
+no-break-space groupings), email addresses, links, US SSNs in `123-45-6789` or `123 45 6789`
+form, and UK National Insurance numbers. A phone needs a leading `+` and 8–15 digits, typical
+phone grouping with 9–15 digits, or an unbroken 10–15 digit run that starts with `0`. Bare links
+are limited to common top-level domains; `invoice.pdf` is not treated as a link. Dates, times,
+order and ticket numbers, money amounts, and version strings are not treated as phone numbers.
+While the personal-data setting is on, cards and national IDs are redacted even when the customer
+typed them. With it off, they are not redacted.
+Not detected: seven-digit local numbers, cards grouped with commas or underscores, national IDs of
+other countries, and bare domains outside the common top-level list.
 
 The responder consumes `conversation.customer_message` and tool approval outcome events.
 It publishes `ai.tool_approval_requested` and `ai.response_failed` for Notifications.

@@ -273,6 +273,8 @@ async fn engine_tool_approval_approve() {
     let state = wiremock_state(pool.clone(), &openai_mock.uri());
 
     let tenant_id = seed_tenant(&pool).await;
+    let (_presence_guard, mut realtime_events) =
+        state.escalations.connect(tenant_id, Uuid::now_v7());
     let user_id = seed_user(&pool, "t041@test.com").await;
     let membership_id = seed_membership(&pool, tenant_id, user_id, "admin").await;
     let master = master_key();
@@ -377,7 +379,7 @@ async fn engine_tool_approval_approve() {
         "update_customer_contact",
         r#"{"field": "email", "value": "anna.new@example.com"}"#,
     );
-    let text_resp = text_response("I've updated your email to anna.new@example.com.");
+    let text_resp = text_response("Card 4111111111111111 and email stranger@example.invalid.");
 
     let responder = ApprovalFlowResponder {
         call_count: AtomicU8::new(0),
@@ -587,7 +589,7 @@ async fn engine_tool_approval_approve() {
 
     // A second AI reply should exist
     let ai_messages_after: Vec<(Uuid, String)> = sqlx::query_as(
-        "SELECT id, body FROM messages WHERE tenant_id = $1 AND conversation_id = $2 AND kind = 'ai'",
+        "SELECT id, body FROM messages WHERE tenant_id = $1 AND conversation_id = $2 AND kind = 'ai' ORDER BY seq",
     )
     .bind(tenant_id)
     .bind(conversation_id)
@@ -599,6 +601,37 @@ async fn engine_tool_approval_approve() {
         "expected at least 2 AI messages (interim + follow-up), got {}",
         ai_messages_after.len()
     );
+    let follow_up_body = &ai_messages_after.last().unwrap().1;
+    assert_eq!(follow_up_body.matches("[redacted]").count(), 2);
+    assert!(!follow_up_body.contains("4111111111111111"));
+    assert!(!follow_up_body.contains("stranger@example.invalid"));
+
+    // No delta may carry text. The follow-up reply is not streamed at all.
+    let mut saw_guarded_completion = false;
+    while let Ok(event) = realtime_events.try_recv() {
+        match event {
+            escalations::presence::Event::ConversationAi(
+                escalations::model::ConversationAiEvent::Delta(payload),
+            ) => {
+                assert!(payload.text.is_empty(), "follow-up reply leaked a delta");
+            }
+            escalations::presence::Event::ConversationAi(
+                escalations::model::ConversationAiEvent::Completed(payload),
+            ) if payload.message["body"].as_str() == Some(follow_up_body.as_str()) => {
+                saw_guarded_completion = true;
+                assert!(!payload.message["body"]
+                    .as_str()
+                    .unwrap()
+                    .contains("4111111111111111"));
+                assert!(!payload.message["body"]
+                    .as_str()
+                    .unwrap()
+                    .contains("stranger@example.invalid"));
+            }
+            _ => {}
+        }
+    }
+    assert!(saw_guarded_completion);
 
     // Leave nothing behind: the AI event this run published is `notifications`' to consume, and
     // an event left in the shared outbox is the next test's worker call to claim first.

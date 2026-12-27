@@ -83,6 +83,14 @@ pub async fn ensure_provisional(
 /// Insert the generation record, or complete the provisional row written by
 /// [`ensure_provisional`] for the same id.
 pub async fn insert(pool: &PgPool, rec: &GenerationRecord) -> sqlx::Result<Uuid> {
+    insert_with_decisions(pool, rec, &serde_json::json!([])).await
+}
+
+pub async fn insert_with_decisions(
+    pool: &PgPool,
+    rec: &GenerationRecord,
+    guard_decisions: &serde_json::Value,
+) -> sqlx::Result<Uuid> {
     let mut uow = db::UnitOfWork::begin_for_tenant(pool, rec.tenant_id).await?;
     let result: sqlx::Result<Uuid> = async {
         let id = sqlx::query_scalar::<_, Uuid>(
@@ -90,8 +98,8 @@ pub async fn insert(pool: &PgPool, rec: &GenerationRecord) -> sqlx::Result<Uuid>
            (id, tenant_id, conversation_id, trigger_message_id, response_message_id,
             usage_record_id, provider, model, outcome, error_category, attempts,
             continuation_used, retrieval_chunk_count, retrieval_top_similarity,
-            retrieval_degraded, confidence_score, latency_ms, request_id, created_at)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
+            retrieval_degraded, confidence_score, latency_ms, request_id, created_at, guard_decisions)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)
            ON CONFLICT (id) DO UPDATE SET
              response_message_id = EXCLUDED.response_message_id,
              usage_record_id = EXCLUDED.usage_record_id,
@@ -106,7 +114,8 @@ pub async fn insert(pool: &PgPool, rec: &GenerationRecord) -> sqlx::Result<Uuid>
              retrieval_degraded = EXCLUDED.retrieval_degraded,
              confidence_score = EXCLUDED.confidence_score,
              latency_ms = EXCLUDED.latency_ms,
-             request_id = EXCLUDED.request_id
+             request_id = EXCLUDED.request_id,
+             guard_decisions = EXCLUDED.guard_decisions
            RETURNING id"#,
         )
         .bind(rec.id)
@@ -128,6 +137,7 @@ pub async fn insert(pool: &PgPool, rec: &GenerationRecord) -> sqlx::Result<Uuid>
         .bind(rec.latency_ms)
         .bind(&rec.request_id)
         .bind(rec.created_at)
+        .bind(guard_decisions)
         .fetch_one(uow.conn())
         .await?;
         Ok(id)
