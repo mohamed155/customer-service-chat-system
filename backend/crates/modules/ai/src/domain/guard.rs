@@ -159,6 +159,34 @@ fn parsed_host(candidate: &str, prefix: &str) -> Option<String> {
     (!host.is_empty()).then_some(host)
 }
 
+/// The host of an explicit link for allowlist comparison. `None` when there is no authority at
+/// all; an empty host (never allowlisted) when it cannot be read safely, because a Markdown
+/// renderer and a URL parser can disagree about where such a link goes.
+fn explicit_host(candidate: &str, prefix: &str) -> Option<String> {
+    let after_scheme = candidate
+        .find("//")
+        .map_or(candidate, |at| &candidate[at + 2..]);
+    let authority = after_scheme
+        .split(['/', '?', '#', '\\'])
+        .next()
+        .unwrap_or_default();
+    if authority.is_empty() {
+        return None;
+    }
+    let ipv6 = authority.starts_with('[') && authority.matches('[').count() == 1;
+    let unsafe_authority = authority.chars().any(|c| {
+        matches!(c, '(' | ')' | '{' | '}' | '|' | ',' | ';' | '*')
+            || (!ipv6 && matches!(c, '[' | ']'))
+    });
+    let host = parsed_host(candidate, prefix).filter(|host| {
+        !unsafe_authority
+            && host
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ':'))
+    });
+    Some(host.unwrap_or_default())
+}
+
 fn is_common_tld(tld: &str) -> bool {
     matches!(
         tld.to_ascii_lowercase().as_str(),
@@ -192,12 +220,23 @@ fn is_common_tld(tld: &str) -> bool {
             | "online"
             | "site"
             | "xyz"
+            | "ru"
+            | "ly"
+            | "tk"
+            | "cc"
+            | "top"
+            | "gg"
+            | "link"
+            | "sh"
+            | "es"
+            | "it"
+            | "nl"
+            | "br"
     )
 }
 
 fn link_ranges(text: &str, emails: &[(usize, usize, String)]) -> Vec<(usize, usize, String)> {
     let lower = text.to_ascii_lowercase();
-    let bytes = text.as_bytes();
     let mut findings = Vec::new();
     for (start, _) in text.char_indices() {
         let tail = &lower[start..];
@@ -211,8 +250,10 @@ fn link_ranges(text: &str, emails: &[(usize, usize, String)]) -> Vec<(usize, usi
             ("https://", false)
         };
 
-        // "//" straight after ":" belongs to the scheme that was already judged.
-        if tail.starts_with("//") && start > 0 && bytes[start - 1] == b':' {
+        // "//" after "http:" was already judged; after any other scheme it is a link of its own.
+        if tail.starts_with("//")
+            && (lower[..start].ends_with("http:") || lower[..start].ends_with("https:"))
+        {
             continue;
         }
         // A scheme is a link wherever it appears. Without one, the text must start at a boundary.
@@ -240,7 +281,18 @@ fn link_ranges(text: &str, emails: &[(usize, usize, String)]) -> Vec<(usize, usi
         while end > start
             && matches!(
                 text.as_bytes()[end - 1],
-                b'.' | b',' | b'!' | b'?' | b')' | b']' | b'}' | b'*' | b'_' | b'~' | b'>'
+                b'.' | b','
+                    | b'!'
+                    | b'?'
+                    | b':'
+                    | b';'
+                    | b')'
+                    | b']'
+                    | b'}'
+                    | b'*'
+                    | b'_'
+                    | b'~'
+                    | b'>'
             )
         {
             end -= 1;
@@ -256,14 +308,23 @@ fn link_ranges(text: &str, emails: &[(usize, usize, String)]) -> Vec<(usize, usi
         }
         let candidate = &text[start..end];
         let host = if explicit {
-            parsed_host(candidate, prefix)
+            explicit_host(candidate, prefix)
         } else {
-            let host_candidate = candidate.split(['/', '?', '#']).next().unwrap_or_default();
-            let Some(host) = parsed_host(host_candidate, prefix) else {
+            // A bare name is only the leading run of host characters.
+            let name = candidate
+                .split(|c: char| !(c.is_alphanumeric() || matches!(c, '.' | '-')))
+                .next()
+                .unwrap_or_default()
+                .trim_end_matches('.');
+            let Some(host) = parsed_host(name, prefix) else {
                 continue;
             };
             let tld = host.rsplit('.').next().unwrap_or_default();
-            if !is_common_tld(tld) || !host.contains('.') {
+            // An unlisted ending still counts when a path follows, as in "evil.example/pay".
+            let has_path = candidate[name.len()..].starts_with('/')
+                && tld.len() >= 2
+                && tld.chars().all(|c| c.is_ascii_alphabetic());
+            if !host.contains('.') || !(is_common_tld(tld) || has_path) {
                 continue;
             }
             Some(host)
@@ -275,7 +336,34 @@ fn link_ranges(text: &str, emails: &[(usize, usize, String)]) -> Vec<(usize, usi
     findings
 }
 
+/// Drops invisible characters and folds Unicode dashes to "-", so neither can hide a value.
+/// Returns the text with, for each of its bytes, the original start and end of its character.
+fn normalize(text: &str) -> (String, Vec<(usize, usize)>) {
+    let mut normalized = String::with_capacity(text.len());
+    let mut offsets = Vec::with_capacity(text.len());
+    for (idx, c) in text.char_indices() {
+        let folded = match c {
+            '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{2060}'..='\u{2064}' | '\u{feff}' => continue,
+            '\u{2010}'..='\u{2015}' | '\u{2212}' | '\u{fe58}' | '\u{fe63}' | '\u{ff0d}' => '-',
+            other => other,
+        };
+        normalized.push(folded);
+        offsets.resize(normalized.len(), (idx, idx + c.len_utf8()));
+    }
+    (normalized, offsets)
+}
+
 pub fn detect(text: &str) -> Vec<Finding> {
+    let (normalized, offsets) = normalize(text);
+    let mut findings = detect_normalized(&normalized);
+    for finding in &mut findings {
+        finding.start = offsets[finding.start].0;
+        finding.end = offsets[finding.end - 1].1;
+    }
+    findings
+}
+
+fn detect_normalized(text: &str) -> Vec<Finding> {
     let mut findings = Vec::new();
     let emails = email_ranges(text);
     for (start, end, normalized) in &emails {
@@ -303,6 +391,25 @@ pub fn detect(text: &str) -> Vec<Finding> {
     let mut digits = String::new();
     let mut last_digit_end = 0;
     for (idx, c) in text.char_indices() {
+        let after_space = text[..idx]
+            .chars()
+            .next_back()
+            .is_some_and(char::is_whitespace);
+        let new_number = after_space
+            && !digits.is_empty()
+            && (c == '+'
+                || c == '('
+                    && run_start.is_some_and(|start| {
+                        let raw = &text[start..last_digit_end];
+                        is_phone(raw, &digits)
+                            && (!raw.starts_with('+') || is_complete_plus_phone(raw))
+                    }));
+        if new_number {
+            if let Some(start) = run_start.take() {
+                add_numeric_findings(&mut findings, text, start, last_digit_end, &digits);
+            }
+            digits.clear();
+        }
         if let Some(d) = unicode_digit(c) {
             if run_start.is_none() {
                 run_start = Some(candidate_start.unwrap_or(idx));
@@ -313,6 +420,7 @@ pub fn detect(text: &str) -> Vec<Finding> {
         } else if digits.is_empty() && candidate_start.is_none() && matches!(c, '+' | '(') {
             candidate_start = Some(idx);
         } else if (run_start.is_some() || candidate_start.is_some())
+            && c != '\n'
             && (c.is_whitespace() || "-().+".contains(c))
         {
             let next_is_digit = c.is_whitespace()
@@ -430,7 +538,7 @@ fn card_ranges(text: &str) -> Vec<Finding> {
             gap = 0;
         } else {
             in_group = false;
-            if c.is_whitespace() || "-.()".contains(c) {
+            if c.is_whitespace() || "-.()/_*,".contains(c) {
                 gap += 1;
             } else {
                 joinable = false;
@@ -592,6 +700,8 @@ fn normalize_phone_digits(digits: &str) -> String {
 }
 
 fn source_phone_digits(source: &str) -> Vec<String> {
+    let source = normalize(source).0;
+    let source = source.as_str();
     let cards = card_ranges(source);
     let mut values = Vec::new();
     let mut start = None;
@@ -909,6 +1019,87 @@ mod tests {
             &[],
         );
         assert!(matches!(decision, OutputDecision::Blocked { .. }));
+    }
+
+    #[test]
+    fn links_that_a_renderer_and_a_parser_read_differently_are_not_allowlisted() {
+        for text in [
+            "https://evil.invalid)x.allowed.invalid",
+            "[x](https://evil.invalid).allowed.invalid",
+            "[x](https://evil.invalid)@allowed.invalid",
+            "[a](https://evil.invalid)[b](https://allowed.invalid)",
+            "|[x](https://evil.invalid)|",
+            "[x](evil-site.com).allowed.invalid",
+            "[evil-site.com](x)",
+            "ftp://evil.invalid/a",
+            "see evil.example/pay",
+            "go to evil-site.ru",
+        ] {
+            let decision = guard_output(
+                text,
+                OutputMode::Off,
+                OutputMode::Redact,
+                &["allowed.invalid".into()],
+                &[],
+            );
+            assert!(
+                matches!(&decision, OutputDecision::Redacted { text, .. }
+                    if !text.contains("evil")),
+                "{text}: {decision:?}"
+            );
+        }
+        for text in [
+            "(https://allowed.invalid/a).",
+            "See https://docs.allowed.invalid:",
+            "// a comment",
+            "and/or",
+        ] {
+            let decision = guard_output(
+                text,
+                OutputMode::Off,
+                OutputMode::Redact,
+                &["allowed.invalid".into()],
+                &[],
+            );
+            assert!(
+                matches!(decision, OutputDecision::Allowed(_)),
+                "{text}: {decision:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn listed_phone_numbers_do_not_hide_each_other() {
+        for text in [
+            "+20 100 123 4567 +1 202 555 0147",
+            "01001234567\n01007654321",
+            "- 01001234567\n- 01007654321",
+            "01001234567 (202) 555-0147",
+        ] {
+            let phones = detect(text)
+                .iter()
+                .filter(|f| f.kind == SensitiveKind::Phone)
+                .count();
+            assert_eq!(phones, 2, "{text}: {:?}", detect(text));
+        }
+    }
+
+    #[test]
+    fn unusual_separators_do_not_hide_a_card() {
+        for card in [
+            "4111\u{200b}1111\u{200b}1111\u{200b}1111",
+            "4111\u{2013}1111\u{2013}1111\u{2013}1111",
+            "4111/1111/1111/1111",
+            "4111_1111_1111_1111",
+            "4111,1111,1111,1111",
+            "4111 * 1111 * 1111 * 1111",
+        ] {
+            let decision = guard_output(card, OutputMode::Redact, OutputMode::Off, &[], &[]);
+            assert!(
+                matches!(&decision, OutputDecision::Redacted { text, .. } if text == "[redacted]"),
+                "{card:?}: {decision:?}"
+            );
+        }
     }
 
     #[test]

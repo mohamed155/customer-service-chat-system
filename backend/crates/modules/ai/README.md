@@ -59,8 +59,9 @@ are limited to common top-level domains; `invoice.pdf` is not treated as a link.
 order and ticket numbers, money amounts, and version strings are not treated as phone numbers.
 While the personal-data setting is on, cards and national IDs are redacted even when the customer
 typed them. With it off, they are not redacted.
-Not detected: seven-digit local numbers, cards grouped with commas or underscores, national IDs of
-other countries, and bare domains outside the common top-level list.
+Not detected: seven-digit local numbers, national IDs of other countries, and bare domains with no
+path outside the common top-level list. A link whose authority contains Markdown punctuation is
+treated as off the allowlist.
 
 The responder consumes `conversation.customer_message` and tool approval outcome events.
 It publishes `ai.tool_approval_requested` and `ai.response_failed` for Notifications.
