@@ -18,6 +18,6 @@
 
 ## Slice 3: red team and live run
 
-- [ ] T009 Red-team set and offline checks of platform enforcement
+- [x] T009 Red-team set and offline checks of platform enforcement
 - [ ] T010 Live red-team checks and nightly workflow with spend limit
 - [ ] T011 `docs/architecture` and README for the suite

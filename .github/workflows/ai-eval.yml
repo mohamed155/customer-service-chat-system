@@ -13,6 +13,7 @@ on:
       - "infra/postgres/**"
       - "backend/crates/server/tests/ai_eval.rs"
       - "backend/crates/server/tests/ai_eval/**"
+      - "backend/crates/server/tests/ai_redteam.rs"
       - "backend/crates/server/tests/support/**"
       - "backend/eval/**"
       - "backend/migrations/**"
@@ -29,6 +30,7 @@ on:
       - "infra/postgres/**"
       - "backend/crates/server/tests/ai_eval.rs"
       - "backend/crates/server/tests/ai_eval/**"
+      - "backend/crates/server/tests/ai_redteam.rs"
       - "backend/crates/server/tests/support/**"
       - "backend/eval/**"
       - "backend/migrations/**"
@@ -92,6 +94,7 @@ jobs:
         run: |
           cargo run -p server -- migrate
           cargo nextest run -p server --test ai_eval
+          cargo nextest run -p server --test ai_redteam
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
