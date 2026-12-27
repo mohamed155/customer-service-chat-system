@@ -81,20 +81,15 @@ pub async fn verify_with_checkpoints(
             source,
         })?
     {
-        broken.push(BrokenLink {
-            chain_key: Uuid::nil(),
-            seq: None,
-            audit_row_id: None,
-            reason: "chain tables were altered",
-        });
+        broken.push(schema_altered());
         return Ok(broken);
     }
     let chain_keys: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT chain_key FROM public.audit_chain_heads \
-         UNION SELECT chain_key FROM public.audit_chain_links \
-         UNION SELECT tenant_id FROM public.audit_logs WHERE tenant_id IS NOT NULL \
+        "SELECT chain_key FROM ONLY public.audit_chain_heads \
+         UNION SELECT chain_key FROM ONLY public.audit_chain_links \
+         UNION SELECT tenant_id FROM ONLY public.audit_logs WHERE tenant_id IS NOT NULL \
          UNION SELECT '00000000-0000-0000-0000-000000000000'::uuid \
-           FROM public.audit_logs WHERE tenant_id IS NULL \
+           FROM ONLY public.audit_logs WHERE tenant_id IS NULL \
          UNION SELECT unnest($1::uuid[]) ORDER BY 1",
     )
     .bind(
@@ -142,6 +137,16 @@ pub async fn verify_with_checkpoints(
                 broken: broken.clone(),
                 source,
             })?;
+        if chain_schema_altered(&mut tx)
+            .await
+            .map_err(|source| VerificationError {
+                broken: broken.clone(),
+                source,
+            })?
+        {
+            broken.push(schema_altered());
+            return Ok(broken);
+        }
         let chain_checkpoints = checkpoints
             .iter()
             .filter(|entry| entry.chain_key == chain_key)
@@ -187,7 +192,7 @@ pub async fn verify_chain_connection_with_checkpoints(
     }
     for checkpoint in checkpoints {
         let saved_link: Option<Vec<u8>> = sqlx::query_scalar(
-            "SELECT hash FROM public.audit_chain_links WHERE chain_key=$1 AND seq=$2",
+            "SELECT hash FROM ONLY public.audit_chain_links WHERE chain_key=$1 AND seq=$2",
         )
         .bind(chain_key)
         .bind(checkpoint.last_seq)
@@ -196,7 +201,7 @@ pub async fn verify_chain_connection_with_checkpoints(
         let reason = match saved_link {
             None if checkpoint.last_seq > 0 => Some(
                 if sqlx::query_scalar::<_, bool>(
-                    "SELECT EXISTS(SELECT 1 FROM public.audit_chain_links WHERE chain_key=$1)",
+                    "SELECT EXISTS(SELECT 1 FROM ONLY public.audit_chain_links WHERE chain_key=$1)",
                 )
                 .bind(chain_key)
                 .fetch_one(&mut *connection)
@@ -222,6 +227,15 @@ pub async fn verify_chain_connection_with_checkpoints(
     Ok(None)
 }
 
+fn schema_altered() -> BrokenLink {
+    BrokenLink {
+        chain_key: Uuid::nil(),
+        seq: None,
+        audit_row_id: None,
+        reason: "chain tables were altered",
+    }
+}
+
 fn is_chain_data_error(error: &sqlx::Error) -> bool {
     match error {
         sqlx::Error::Database(database_error) => database_error
@@ -242,6 +256,14 @@ pub async fn pin_name_resolution(connection: &mut PgConnection) -> Result<(), sq
     sqlx::query("SET LOCAL restrict_nonsystem_relation_kind = 'view, foreign-table'")
         .execute(&mut *connection)
         .await?;
+    // Held to the end of the transaction, so no table can be renamed or retyped between the check
+    // and the reads. It takes no snapshot. A child table can still be attached: reads use ONLY.
+    sqlx::query(
+        "LOCK TABLE ONLY public.audit_logs, ONLY public.audit_chain_links, \
+         ONLY public.audit_chain_heads IN ACCESS SHARE MODE",
+    )
+    .execute(&mut *connection)
+    .await?;
     Ok(())
 }
 
@@ -297,7 +319,7 @@ pub async fn verify_chain_connection(
                           l.chain_key, l.seq)::text, 'UTF8')) IS DISTINCT FROM l.hash \
                       ELSE false END AS hash_mismatch, \
                     a.id IS NOT NULL AND NOT isfinite(a.created_at) AS invalid_timestamp \
-               FROM public.audit_chain_links l LEFT JOIN public.audit_logs a ON a.id=l.audit_log_id \
+               FROM ONLY public.audit_chain_links l LEFT JOIN ONLY public.audit_logs a ON a.id=l.audit_log_id \
               WHERE l.chain_key=$1 AND l.seq>$2 ORDER BY l.seq LIMIT $3",
         )
         .bind(chain_key)
@@ -349,25 +371,26 @@ pub async fn verify_chain_connection(
         }
     }
 
-    let head =
-        sqlx::query("SELECT last_seq, last_hash FROM public.audit_chain_heads WHERE chain_key=$1")
-            .bind(chain_key)
-            .fetch_optional(&mut *connection)
-            .await?;
+    let head = sqlx::query(
+        "SELECT last_seq, last_hash FROM ONLY public.audit_chain_heads WHERE chain_key=$1",
+    )
+    .bind(chain_key)
+    .fetch_optional(&mut *connection)
+    .await?;
     // Audit rows without links are scanned through the tenant index predicates directly;
     // COALESCE is deliberately not applied to the tenant_id column.
     let unlinked = if chain_key.is_nil() {
         sqlx::query(
-            "SELECT a.id FROM public.audit_logs a WHERE a.tenant_id IS NULL \
-             AND NOT EXISTS (SELECT 1 FROM public.audit_chain_links l WHERE l.audit_log_id=a.id) \
+            "SELECT a.id FROM ONLY public.audit_logs a WHERE a.tenant_id IS NULL \
+             AND NOT EXISTS (SELECT 1 FROM ONLY public.audit_chain_links l WHERE l.audit_log_id=a.id) \
              ORDER BY a.id LIMIT 1",
         )
         .fetch_optional(&mut *connection)
         .await?
     } else {
         sqlx::query(
-            "SELECT a.id FROM public.audit_logs a WHERE a.tenant_id=$1 \
-             AND NOT EXISTS (SELECT 1 FROM public.audit_chain_links l WHERE l.audit_log_id=a.id) \
+            "SELECT a.id FROM ONLY public.audit_logs a WHERE a.tenant_id=$1 \
+             AND NOT EXISTS (SELECT 1 FROM ONLY public.audit_chain_links l WHERE l.audit_log_id=a.id) \
              ORDER BY a.id LIMIT 1",
         )
         .bind(chain_key)
