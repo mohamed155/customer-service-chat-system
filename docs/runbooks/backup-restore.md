@@ -62,24 +62,37 @@ either objective is missed.
 
 ## Restore Procedure
 
-`ops/verify-audit.sh` checks the database used by the running backend container. To verify a
-restored copy while its API is stopped, first move every checkpoint newer than the restore point
-out of `audit-heads/` (for example, into `audit-heads-superseded/`). Record the restore timestamp,
-checkpoint timestamps moved, and reason in the incident record. Never delete the objects. With
-`RESTORED_MIGRATION_DATABASE_URL` set to the restored database's owner connection and
-`DEPLOYED_SHA` to the release on the host, compare all remaining checkpoints directly:
+`ops/verify-audit.sh` checks the database used by the running backend container, not a restored
+copy. To verify a restored copy while its API is stopped, compare it with the checkpoints taken up to
+its restore point. This moves nothing, so the live database keeps all its evidence. Set:
+
+- `RESTORE_POINT`: the timestamp of the restored backup, as in its object name;
+- `RESTORED_MIGRATION_DATABASE_URL`: the restored database's owner connection;
+- `DEPLOYED_SHA`: the release on the host;
+- `APP_DOMAIN`: in the shell or `infra/.env`, which Compose requires to read the staging file.
 
 ```bash
 set -euo pipefail
-: "${RESTORED_MIGRATION_DATABASE_URL:?Set the restored database owner connection string}"
-checkpoint_objects=$(mc find remote/BUCKET/audit-heads/ --name '*')
-while IFS= read -r checkpoint; do
-  if [[ -n "$checkpoint" ]]; then mc cat "$checkpoint"; fi
-done <<< "$checkpoint_objects" | sort -u | \
+: "${RESTORE_POINT:?}" "${RESTORED_MIGRATION_DATABASE_URL:?}" "${DEPLOYED_SHA:?}"
+objects=$(mc find remote/BUCKET/audit-heads/ --name '*')
+selected=()
+while IFS= read -r object; do
+  if [[ -n "$object" && ! "${object##*/}" > "$RESTORE_POINT" ]]; then selected+=("$object"); fi
+done <<< "$objects"
+if (( ${#selected[@]} == 0 )); then
+  echo "No checkpoint at or before $RESTORE_POINT: the copy cannot be verified" >&2
+  exit 1
+fi
+for object in "${selected[@]}"; do mc cat "$object"; done | sort -u | \
   APP_RELEASE_SHA="$DEPLOYED_SHA" docker compose -f infra/docker-compose.yml -f infra/docker-compose.staging.yml \
     run --rm -T --no-deps -e MIGRATION_DATABASE_URL="$RESTORED_MIGRATION_DATABASE_URL" \
     backend audit verify --checkpoints -
 ```
+
+When the restored database replaces the live one, and only then, move every checkpoint newer than
+`RESTORE_POINT` out of `audit-heads/` (for example, into `audit-heads-superseded/`), or the nightly
+check will report the rows the restore dropped. Record the restore timestamp, the checkpoints moved
+and the reason in the incident record. Never delete them.
 
 Use `ops/restore.sh` to restore from a specific backup:
 

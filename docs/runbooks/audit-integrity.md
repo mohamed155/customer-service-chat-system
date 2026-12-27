@@ -56,6 +56,6 @@ consistently until the next checkpoint. An attacker who can change both the data
 checkpoint bucket can replace the evidence; enable bucket versioning or object lock and restrict
 bucket credentials to reduce that risk.
 
-When restoring an older backup, move newer checkpoints out of `audit-heads/` to a superseded
+When a restore of an older backup replaces the live database, move newer checkpoints out of `audit-heads/` to a superseded
 prefix and record why and which timestamps were moved. Never delete them. See the restore
 procedure in [Backup and restore](backup-restore.md).
