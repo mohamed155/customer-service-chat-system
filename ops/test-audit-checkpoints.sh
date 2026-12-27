@@ -7,8 +7,9 @@ TEMP=$(mktemp -d)
 trap 'rm -rf "$TEMP"' EXIT
 BIN="$TEMP/bin"
 mkdir -p "$BIN"
-if ! date --version 2>/dev/null | grep -q 'GNU coreutils'; then
-  printf 'ops/test-audit-checkpoints.sh requires GNU coreutils date\n' >&2
+# verify-audit.sh reads checkpoint ages with `date -d`; BSD date has no such form.
+if ! date -u -d '20260101 00:00:00' +%s >/dev/null 2>&1; then
+  printf 'ops/test-audit-checkpoints.sh requires a date that supports -d\n' >&2
   exit 2
 fi
 
