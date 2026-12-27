@@ -142,8 +142,11 @@ if [[ "$TARGET" =~ ^(db|all)$ ]]; then
     # This runs as the superuser against a table app_owner controls, so it must not evaluate
     # anything app_owner can define: COPY refuses views and calls no user functions (a SELECT
     # would run a view's functions as the superuser). bytea prints as \x<hex>.
+    # The same query message is one transaction: the check holds for the rows COPY reads. A child
+    # table would be left out by COPY but read by the verifier, so it fails the checkpoint too.
+    heads_check="DO \$\$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_class c WHERE c.oid = 'public.audit_chain_heads'::pg_catalog.regclass AND c.relkind = 'r') OR EXISTS (SELECT 1 FROM pg_catalog.pg_inherits i WHERE i.inhparent = 'public.audit_chain_heads'::pg_catalog.regclass) OR (SELECT pg_catalog.count(*) FROM pg_catalog.pg_attribute a WHERE a.attrelid = 'public.audit_chain_heads'::pg_catalog.regclass AND (a.attname, a.atttypid) IN (('chain_key', 'pg_catalog.uuid'::pg_catalog.regtype), ('last_seq', 'pg_catalog.int8'::pg_catalog.regtype), ('last_hash', 'pg_catalog.bytea'::pg_catalog.regtype))) <> 3 THEN RAISE EXCEPTION 'audit_chain_heads was altered'; END IF; END \$\$"
     if ! PGOPTIONS='-c bytea_output=hex' psql -XAtq -v ON_ERROR_STOP=1 \
-      -c "COPY public.audit_chain_heads (chain_key, last_seq, last_hash) TO STDOUT WITH (FORMAT csv)" \
+      -c "SET LOCAL search_path = pg_catalog, pg_temp; LOCK TABLE public.audit_chain_heads IN ACCESS SHARE MODE; ${heads_check}; COPY public.audit_chain_heads (chain_key, last_seq, last_hash) TO STDOUT WITH (FORMAT csv)" \
       | sed 's/,\\x/,/' > "$WORK_DIR/audit-heads-${TIMESTAMP}"; then
       error "Could not read audit chain heads; continuing database backup without checkpoint"
       CHECKPOINT_FAILED=true

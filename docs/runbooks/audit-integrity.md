@@ -25,6 +25,9 @@ container over stdin. The backend receives no backup credentials. Logs are writt
 4. Escalate to the security and database owners before attempting a repair. Repair procedures are
    not part of this release; normal append operations must continue to use the database trigger.
 
+For `chain tables were altered` (reported under the all-zero chain key), a chain table or column was
+replaced, retyped or given a child table: treat it as tampering. No chain is checked in that run.
+
 For `audit row has an invalid timestamp` or `chain could not be verified`, preserve the reported
 chain key and any row evidence, then check timestamp values and database errors with the database owner.
 

@@ -41,6 +41,7 @@ credentials are recommended.
 
 The verifier and the checkpoint copy assume the schema owner is hostile. The verifier resolves
 names from `pg_catalog` only and refuses to read through views; the checkpoint uses `COPY`, which
-runs no user-defined code under the superuser that takes backups. A schema owner can still replace
+runs no user-defined code under the superuser that takes backups. Both refuse to proceed if a chain
+table is not a plain table with built-in column types and no child tables. A schema owner can still replace
 a chain table with another table holding a copy of the original rows; the chain proves that what it
 reads is consistent, not that the application reads the same table.

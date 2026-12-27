@@ -74,6 +74,21 @@ pub async fn verify_with_checkpoints(
             broken: broken.clone(),
             source,
         })?;
+    if chain_schema_altered(&mut discovery)
+        .await
+        .map_err(|source| VerificationError {
+            broken: broken.clone(),
+            source,
+        })?
+    {
+        broken.push(BrokenLink {
+            chain_key: Uuid::nil(),
+            seq: None,
+            audit_row_id: None,
+            reason: "chain tables were altered",
+        });
+        return Ok(broken);
+    }
     let chain_keys: Vec<Uuid> = sqlx::query_scalar(
         "SELECT chain_key FROM public.audit_chain_heads \
          UNION SELECT chain_key FROM public.audit_chain_links \
@@ -228,6 +243,40 @@ pub async fn pin_name_resolution(connection: &mut PgConnection) -> Result<(), sq
         .execute(&mut *connection)
         .await?;
     Ok(())
+}
+
+/// Columns the verifier reads, with the built-in type each must have.
+const CHAIN_COLUMNS: &str = "\
+    ('audit_logs','id','uuid'), ('audit_logs','actor_user_id','uuid'), \
+    ('audit_logs','action','text'), ('audit_logs','resource_type','text'), \
+    ('audit_logs','resource_id','text'), ('audit_logs','tenant_id','uuid'), \
+    ('audit_logs','details','jsonb'), ('audit_logs','created_at','timestamptz'), \
+    ('audit_logs','platform_access_session_id','uuid'), \
+    ('audit_chain_links','chain_key','uuid'), ('audit_chain_links','seq','int8'), \
+    ('audit_chain_links','audit_log_id','uuid'), ('audit_chain_links','prev_hash','bytea'), \
+    ('audit_chain_links','hash','bytea'), ('audit_chain_links','hash_version','int2'), \
+    ('audit_chain_heads','chain_key','uuid'), ('audit_chain_heads','last_seq','int8'), \
+    ('audit_chain_heads','last_hash','bytea')";
+
+/// The schema owner can swap a chain table for a view, give a column a type of its own (with its own
+/// casts and output), or attach a child table that some readers include and others do not. Any of
+/// these makes what is read untrustworthy, so it is reported as tampering.
+pub async fn chain_schema_altered(connection: &mut PgConnection) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT EXISTS ( \
+           SELECT 1 FROM (VALUES {CHAIN_COLUMNS}) AS expected(table_name, column_name, type_name) \
+           LEFT JOIN pg_catalog.pg_class c \
+             ON c.relnamespace = 'public'::pg_catalog.regnamespace \
+            AND c.relname = expected.table_name AND c.relkind = 'r' \
+           LEFT JOIN pg_catalog.pg_attribute a \
+             ON a.attrelid = c.oid AND a.attname = expected.column_name AND NOT a.attisdropped \
+           LEFT JOIN pg_catalog.pg_type t \
+             ON t.oid = a.atttypid AND t.typnamespace = 'pg_catalog'::pg_catalog.regnamespace \
+           WHERE t.typname IS DISTINCT FROM expected.type_name \
+              OR EXISTS (SELECT 1 FROM pg_catalog.pg_inherits i WHERE i.inhparent = c.oid))"
+    )))
+    .fetch_one(connection)
+    .await
 }
 
 pub async fn verify_chain_connection(

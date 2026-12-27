@@ -4,8 +4,8 @@ use chrono::{DateTime, Utc};
 use std::time::Duration;
 
 use audit::verify::{
-    pin_name_resolution, verify_chain_connection, verify_chain_connection_with_checkpoints,
-    verify_chains, BrokenLink, ChainCheckpoint,
+    chain_schema_altered, pin_name_resolution, verify_chain_connection,
+    verify_chain_connection_with_checkpoints, verify_chains, BrokenLink, ChainCheckpoint,
 };
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -569,6 +569,33 @@ async fn shadowed_builtin_does_not_hide_a_tampered_row() {
         .unwrap();
     tx.rollback().await.unwrap();
     assert_issue(issue, chain, Some(1), Some(id), "recomputed hash mismatch");
+}
+
+#[tokio::test]
+async fn altered_chain_tables_are_reported() {
+    let Some(_pool) = pool().await else { return };
+    for statements in [
+        &["CREATE TABLE public.heads_child () INHERITS (public.audit_chain_heads)"][..],
+        &[
+            "CREATE DOMAIN public.sneaky_text AS text",
+            "ALTER TABLE audit_logs ALTER COLUMN action TYPE public.sneaky_text",
+        ][..],
+        &[
+            "ALTER TABLE audit_chain_heads RENAME TO heads_real",
+            "CREATE VIEW audit_chain_heads AS SELECT * FROM heads_real",
+        ][..],
+    ] {
+        let mut tx = db::testing::owner_pool().begin().await.unwrap();
+        assert!(!chain_schema_altered(&mut tx).await.unwrap());
+        for statement in statements {
+            sqlx::query(*statement).execute(&mut *tx).await.unwrap();
+        }
+        assert!(
+            chain_schema_altered(&mut tx).await.unwrap(),
+            "{statements:?}"
+        );
+        tx.rollback().await.unwrap();
+    }
 }
 
 #[tokio::test]
