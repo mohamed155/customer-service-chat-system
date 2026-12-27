@@ -71,6 +71,10 @@ path outside the common top-level list. A link can match the allowlist only when
 in brackets and anything else unusual are treated as off the list.
 
 The responder consumes `conversation.customer_message` and tool approval outcome events.
+
+When tenant masking is enabled, one per-turn `Masker` protects conversation data at chat and
+embedding provider boundaries, restores email and phone placeholders in model replies and tool
+arguments, and records category counts without values. Summary requests use the same masking policy.
 It publishes `ai.tool_approval_requested` and `ai.response_failed` for Notifications.
 
 ## Permissions and configuration

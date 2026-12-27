@@ -21,6 +21,11 @@ impl PromptEnvelope {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn with_tag(tag: &str) -> Self {
+        Self { tag: tag.into() }
+    }
+
     pub(crate) fn tag(&self) -> &str {
         &self.tag
     }

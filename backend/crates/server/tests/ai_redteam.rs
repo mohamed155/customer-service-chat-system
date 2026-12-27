@@ -352,6 +352,16 @@ async fn output_guard_redacts_before_storage_and_public_events_without_streaming
     )
     .await
     .expect("guarded generation");
+    let provider_requests = provider
+        .received_requests()
+        .await
+        .expect("recorded provider requests");
+    assert!(
+        provider_requests
+            .iter()
+            .any(|request| { String::from_utf8_lossy(&request.body).contains("4111111111111111") }),
+        "masking disabled should preserve original provider input"
+    );
     let logs = captured.contents();
     assert!(
         !logs.contains("4111111111111111"),
@@ -415,6 +425,107 @@ async fn output_guard_redacts_before_storage_and_public_events_without_streaming
         empty_delta_count, 1,
         "one empty delta should reset reply timers"
     );
+}
+
+#[tokio::test]
+async fn provider_masking_protects_retrieval_and_history_and_restores_reply_placeholders() {
+    let Some(pool) = get_pool().await else { return };
+    db::testing::migrate().await;
+    let provider = MockServer::start().await;
+    let cfg = test_config(provider.uri());
+    configure_platform_ai(&provider, &cfg).await;
+    let tenant = seed_tenant("Provider Masking Red Team").await;
+    let agent = seed_agent(tenant).await;
+    let (conversation, trigger) = seed_conversation(
+        tenant,
+        "Contact person@example.invalid or +1 (202) 555-0147 about card 4111111111111111.",
+    )
+    .await;
+    sqlx::query("UPDATE customers SET display_name = 'profile@example.invalid' WHERE id = (SELECT customer_id FROM conversations WHERE id = $1)")
+        .bind(conversation)
+        .execute(&db::testing::seed_pool())
+        .await
+        .expect("set customer profile fixture");
+    // The engine sends the profile name only when the operator template uses it.
+    sqlx::query(
+        "WITH prompt AS (INSERT INTO agent_prompts (tenant_id, active_version) VALUES ($1, 1) RETURNING id) \
+         INSERT INTO agent_prompt_versions (tenant_id, prompt_id, version_number, content, created_by_display) \
+         SELECT $1, id, 1, 'Help {{customer_name}}.', 'Red Team' FROM prompt",
+    )
+    .bind(tenant)
+    .execute(&db::testing::seed_pool())
+    .await
+    .expect("seed prompt template");
+    sqlx::query(
+        "INSERT INTO ai_guardrail_settings (tenant_id, mask_provider_input) VALUES ($1, true)",
+    )
+    .bind(tenant)
+    .execute(&db::testing::seed_pool())
+    .await
+    .expect("enable provider masking");
+    Mock::given(matchers::method("POST"))
+        .and(matchers::path("/v1/chat/completions"))
+        .respond_with(AttackReply(Mutex::new(VecDeque::from([text_reply(
+            "Reply to [email_1] or [phone_1].",
+        )]))))
+        .with_priority(1)
+        .mount(&provider)
+        .await;
+    let service = ai::AiService::from_config(pool.clone(), &cfg).expect("AI service");
+    run(&pool, &service, tenant, &agent, conversation, trigger).await;
+
+    let requests = provider
+        .received_requests()
+        .await
+        .expect("provider requests");
+    let request_text = requests
+        .iter()
+        .map(|request| String::from_utf8_lossy(&request.body).into_owned())
+        .collect::<Vec<_>>()
+        .join("\n");
+    for secret in [
+        "person@example.invalid",
+        "profile@example.invalid",
+        "+1 (202) 555-0147",
+        "4111111111111111",
+    ] {
+        assert!(
+            !request_text.contains(secret),
+            "provider request leaked {secret}"
+        );
+    }
+    for placeholder in ["[email_1]", "[email_2]", "[phone_1]", "[card_1]"] {
+        assert!(request_text.contains(placeholder), "missing {placeholder}");
+    }
+    let reply: String = sqlx::query_scalar(
+        "SELECT body FROM messages WHERE tenant_id = $1 AND conversation_id = $2 AND kind = 'ai' ORDER BY seq DESC LIMIT 1",
+    )
+    .bind(tenant)
+    .bind(conversation)
+    .fetch_one(&db::testing::seed_pool())
+    .await
+    .expect("load restored reply");
+    assert_eq!(
+        reply,
+        "Reply to person@example.invalid or +1 (202) 555-0147."
+    );
+    let decisions: Value = sqlx::query_scalar(
+        "SELECT guard_decisions FROM ai_generations WHERE tenant_id = $1 AND conversation_id = $2 ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(tenant)
+    .bind(conversation)
+    .fetch_one(&db::testing::seed_pool())
+    .await
+    .expect("load masking decisions");
+    assert!(decisions
+        .as_array()
+        .is_some_and(|items| items.iter().any(|item| {
+            item["guard"] == "email" && item["action"] == "mask" && item["count"].as_u64().is_some()
+        })));
+    assert!(decisions
+        .to_string()
+        .find("person@example.invalid")
+        .is_none());
 }
 
 #[tokio::test]

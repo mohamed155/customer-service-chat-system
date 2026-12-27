@@ -11,7 +11,7 @@
 
 ## Slice 2: masking
 
-- [ ] T007 Mask every provider call path; typed placeholders; restore email/phone in tool arguments
+- [x] T007 Mask every provider call path; typed placeholders; restore email/phone in tool arguments
 
 ## Slice 3: abuse guard
 

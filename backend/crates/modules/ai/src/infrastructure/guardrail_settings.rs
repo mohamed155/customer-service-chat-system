@@ -65,7 +65,7 @@ pub async fn upsert(
                 "UPDATE ai_guardrail_settings SET output_personal_data = $2, output_links = $3, \
                  link_allowlist = $4, mask_provider_input = COALESCE($5, mask_provider_input), \
                  version = version + 1, updated_at = now() \
-                 WHERE tenant_id = $1 AND version = $6",
+                 WHERE tenant_id = $1 AND version = $6 RETURNING mask_provider_input",
             )
             .bind(tenant_id)
             .bind(settings.output_personal_data.as_str())

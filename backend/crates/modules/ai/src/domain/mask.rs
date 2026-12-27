@@ -1,6 +1,6 @@
 //! Per-turn masking for untrusted text sent to AI providers.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde_json::Value;
 
@@ -45,7 +45,8 @@ pub struct Masker {
     placeholders: HashMap<(PlaceholderKind, String), String>,
     restorable: HashMap<String, String>,
     next_index: BTreeMap<PlaceholderKind, usize>,
-    reserved_index: BTreeMap<PlaceholderKind, usize>,
+    /// Placeholder-shaped text seen in the input, which is never handed out.
+    reserved: HashSet<String>,
 }
 
 impl Masker {
@@ -98,6 +99,18 @@ impl Masker {
         }
         masked.push_str(&self.escape_colliding_placeholders(&text[cursor..]));
         masked
+    }
+
+    /// How many distinct values were masked in this turn, grouped by data category.
+    pub fn decision_counts(&self) -> Vec<(&'static str, usize)> {
+        let mut counts = BTreeMap::<PlaceholderKind, usize>::new();
+        for (kind, _) in self.placeholders.keys() {
+            *counts.entry(*kind).or_default() += 1;
+        }
+        counts
+            .into_iter()
+            .map(|(kind, count)| (kind.label(), count))
+            .collect()
     }
 
     /// Mask string values and numeric values whose decimal text contains a finding.
@@ -155,10 +168,13 @@ impl Masker {
         }
 
         let next = self.next_index.entry(kind).or_default();
-        *next = (*next)
-            .max(*self.reserved_index.get(&kind).unwrap_or(&0))
-            .saturating_add(1);
-        let placeholder = format!("[{}_{}]", kind.label(), *next);
+        let placeholder = loop {
+            *next += 1;
+            let candidate = format!("[{}_{}]", kind.label(), *next);
+            if !self.reserved.contains(&candidate) {
+                break candidate;
+            }
+        };
         self.placeholders.insert(key, placeholder.clone());
         if kind.restorable() {
             self.restorable
@@ -189,12 +205,13 @@ impl Masker {
     fn reserve_placeholders(&mut self, text: &str) {
         let mut cursor = 0;
         while let Some((start, end)) = next_token(text, cursor) {
-            if let Some((label, index)) = text[start + 1..end - 1].rsplit_once('_') {
-                if let (Some(kind), Ok(index)) = (PlaceholderKind::from_label(label), index.parse())
-                {
-                    let reserved = self.reserved_index.entry(kind).or_default();
-                    *reserved = (*reserved).max(index);
-                }
+            let token = &text[start..end];
+            let is_placeholder = token[1..token.len() - 1]
+                .rsplit_once('_')
+                .is_some_and(|(label, _)| PlaceholderKind::from_label(label).is_some());
+            // A token this turn already handed out is escaped instead.
+            if is_placeholder && !self.restorable.contains_key(token) {
+                self.reserved.insert(token.to_string());
             }
             cursor = end;
         }
@@ -329,9 +346,9 @@ mod tests {
     fn an_outer_bracket_does_not_hide_a_placeholder() {
         let mut masker = Masker::default();
         assert_eq!(masker.mask("[note [email_7]]"), "[note [email_7]]");
-        assert_eq!(masker.mask("person@example.invalid"), "[email_8]");
+        assert_eq!(masker.mask("person@example.invalid"), "[email_1]");
         assert_eq!(
-            masker.restore("[to: [email_8] [x]"),
+            masker.restore("[to: [email_1] [x]"),
             "[to: person@example.invalid [x]"
         );
     }
@@ -369,5 +386,23 @@ mod tests {
         let mut masker = Masker::default();
         let masked = masker.mask("123-45-6789");
         assert_eq!(masked, "[national_id_1]");
+    }
+
+    #[test]
+    fn a_huge_typed_index_cannot_make_two_values_share_a_placeholder() {
+        let mut masker = Masker::default();
+        let input = "[email_18446744073709551615] a@example.invalid b@example.invalid";
+        let masked = masker.mask(input);
+        assert_eq!(masked, "[email_18446744073709551615] [email_1] [email_2]");
+        assert_eq!(masker.restore(&masked), input);
+    }
+
+    #[test]
+    fn decision_counts_count_each_value_once() {
+        let mut masker = Masker::default();
+        let _ = masker.mask("person@example.invalid");
+        let mut masker = Masker::default();
+        let _ = masker.mask("person@example.invalid +1 (202) 555-0147");
+        assert_eq!(masker.decision_counts(), vec![("email", 1), ("phone", 1)]);
     }
 }
