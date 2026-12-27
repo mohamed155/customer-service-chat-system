@@ -312,7 +312,9 @@ fn link_ranges(text: &str, emails: &[(usize, usize, String)]) -> Vec<(usize, usi
             let has_path = candidate[name.len()..].starts_with('/')
                 && tld.len() >= 2
                 && tld.chars().all(|c| c.is_ascii_alphabetic());
-            if !name.contains('.') || !(is_common_tld(&tld) || has_path || !tld.is_ascii()) {
+            if !name.contains('.')
+                || !(is_common_tld(&tld) || has_path || !tld.is_ascii() || tld.starts_with("xn--"))
+            {
                 continue;
             }
             link_host(name)
@@ -342,6 +344,7 @@ fn normalize(text: &str) -> (String, Vec<(usize, usize)>) {
     for (idx, c) in text.char_indices() {
         let folded = match c {
             c if is_invisible(c) => continue,
+            '\u{3002}' | '\u{ff0e}' | '\u{ff61}' => '.',
             '\u{2010}'..='\u{2015}' | '\u{2212}' | '\u{fe58}' | '\u{fe63}' | '\u{ff0d}' => '-',
             other => other,
         };
@@ -391,6 +394,7 @@ fn detect_normalized(text: &str) -> Vec<Finding> {
     // Numbers are read twice, joined across line breaks and line by line: a number split over two
     // lines is still found, and one on its own line is not swallowed by the line above.
     numeric_ranges(text, &mut findings);
+    findings.extend(ssn_ranges(text));
     let mut offset = 0;
     for line in text.split_inclusive('\n') {
         let mut found = Vec::new();
@@ -532,6 +536,50 @@ fn numeric_ranges(text: &str, findings: &mut Vec<Finding>) {
     if let Some(start) = run_start {
         add_numeric_findings(findings, text, start, last_digit_end, &digits);
     }
+}
+
+/// US Social Security numbers written as 3-2-4 groups, matched wherever that shape appears, so
+/// that numbers before or after cannot hide one.
+fn ssn_ranges(text: &str) -> Vec<Finding> {
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let mut found = Vec::new();
+    for first in 0..chars.len() {
+        if first > 0 && unicode_digit(chars[first - 1].1).is_some() {
+            continue;
+        }
+        let mut at = first;
+        let mut digits = String::new();
+        for (group, length) in [3, 2, 4].into_iter().enumerate() {
+            if group > 0 {
+                match chars.get(at) {
+                    Some((_, c)) if c.is_whitespace() || *c == '-' => at += 1,
+                    _ => break,
+                }
+            }
+            for _ in 0..length {
+                let Some(digit) = chars.get(at).and_then(|(_, c)| unicode_digit(*c)) else {
+                    break;
+                };
+                digits.push(digit);
+                at += 1;
+            }
+            if digits.len() != [3, 5, 9][group] {
+                break;
+            }
+        }
+        let ends = chars
+            .get(at)
+            .is_none_or(|(_, c)| unicode_digit(*c).is_none());
+        if ends && valid_ssn(&digits) {
+            found.push(Finding {
+                start: chars[first].0,
+                end: chars.get(at).map_or(text.len(), |(index, _)| *index),
+                kind: SensitiveKind::UsSsn,
+                normalized: digits,
+            });
+        }
+    }
+    found
 }
 
 /// Payment cards, found separately from other numbers: every window of adjacent digit groups is
@@ -1152,8 +1200,25 @@ mod tests {
     }
 
     #[test]
+    fn a_national_id_between_other_numbers_is_found() {
+        for text in ["123-45\n6789\n12", "12 123 45 6789 12"] {
+            assert!(
+                finding_kind(text, SensitiveKind::UsSsn),
+                "{text:?}: {:?}",
+                detect(text)
+            );
+        }
+    }
+
+    #[test]
     fn a_look_alike_domain_ending_is_a_link() {
-        for text in ["evil.\u{ff43}\u{ff4f}\u{ff4d}", "evil.\u{441}om"] {
+        for text in [
+            "evil.\u{ff43}\u{ff4f}\u{ff4d}",
+            "evil.\u{441}om",
+            "evil.xn--p1ai",
+            "evil.xn--p1ai/pay",
+            "evil\u{3002}com",
+        ] {
             let decision = guard_output(
                 text,
                 OutputMode::Off,
