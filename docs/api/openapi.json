@@ -3044,6 +3044,61 @@
         ],
         "type": "object"
       },
+      "GuardrailSettings": {
+        "properties": {
+          "linkAllowlist": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "outputLinks": {
+            "$ref": "#/components/schemas/SettingMode"
+          },
+          "outputPersonalData": {
+            "$ref": "#/components/schemas/SettingMode"
+          },
+          "version": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "outputPersonalData",
+          "outputLinks",
+          "linkAllowlist",
+          "version"
+        ],
+        "type": "object"
+      },
+      "GuardrailSettingsPayload": {
+        "additionalProperties": false,
+        "properties": {
+          "linkAllowlist": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "outputLinks": {
+            "$ref": "#/components/schemas/SettingMode"
+          },
+          "outputPersonalData": {
+            "$ref": "#/components/schemas/SettingMode"
+          },
+          "version": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "outputPersonalData",
+          "outputLinks",
+          "linkAllowlist",
+          "version"
+        ],
+        "type": "object"
+      },
       "HealthReport": {
         "properties": {
           "checks": {
@@ -6349,6 +6404,14 @@
           "updatedAt"
         ],
         "type": "object"
+      },
+      "SettingMode": {
+        "enum": [
+          "off",
+          "redact",
+          "block"
+        ],
+        "type": "string"
       },
       "SignupRequest": {
         "additionalProperties": false,
@@ -14188,6 +14251,212 @@
           }
         ],
         "summary": "Set the tenant AI credential for a provider",
+        "tags": [
+          "tenant-ai"
+        ]
+      }
+    },
+    "/tenant/ai/guardrails": {
+      "get": {
+        "description": "Return tenant-specific AI guardrail settings, or safe defaults when no row exists. Requires permission: ai_agent.view",
+        "operationId": "get_ai_guardrail_settings",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GuardrailSettings"
+                }
+              }
+            },
+            "description": "Guardrail settings."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                },
+                "x-deprecated": true
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Authentication required."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                },
+                "x-deprecated": true
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Insufficient permissions."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                },
+                "x-deprecated": true
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Internal server error."
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ],
+        "summary": "Get AI guardrail settings",
+        "tags": [
+          "tenant-ai"
+        ]
+      },
+      "put": {
+        "description": "Replace tenant AI guardrail settings using optimistic versioning. Requires permission: ai_agent.manage",
+        "operationId": "put_ai_guardrail_settings",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GuardrailSettingsPayload"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GuardrailSettings"
+                }
+              }
+            },
+            "description": "Guardrail settings updated."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                },
+                "x-deprecated": true
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Malformed request."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                },
+                "x-deprecated": true
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Authentication required."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                },
+                "x-deprecated": true
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Insufficient permissions."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                },
+                "x-deprecated": true
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Version conflict."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                },
+                "x-deprecated": true
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Settings are invalid."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                },
+                "x-deprecated": true
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Internal server error."
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ],
+        "summary": "Update AI guardrail settings",
         "tags": [
           "tenant-ai"
         ]

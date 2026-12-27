@@ -125,6 +125,29 @@ describe('WidgetStore', () => {
     expect(store.uiState()).toBe('error');
   });
 
+  it('an empty guard delta cancels the timeout without creating streaming text', () => {
+    store.setConfig(makeConfig());
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    (store as any).conversationSignal.set({
+      id: 'conv1',
+      handling: 'ai',
+      teamOnline: true,
+      endedNote: false,
+      messages: [],
+    });
+    vi.spyOn(TestBed.inject(WidgetApiService), 'sendMessage').mockReturnValue(
+      of({ id: 'm1', sender: 'visitor', body: 'hello', createdAt: '' }),
+    );
+    store.sendMessage('hello', 'conv1');
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    (store as any).handleSseEvent({ type: 'ai.delta', text: '', messageId: null });
+    vi.advanceTimersByTime(REPLY_TIMEOUT_MS + 1000);
+
+    expect(store.uiState()).toBe('responding');
+    expect(store.streamingText()).toBe('');
+  });
+
   describe('feedbackState', () => {
     it('returns "none" when no pending feedback', () => {
       expect(store.feedbackState()).toBe('none');

@@ -10,8 +10,8 @@ writes nothing. MOH-47: `customers`, `customer_channel_identifiers`, `conversati
 `knowledge_documents`, `knowledge_item_tags`, `knowledge_chunks` with its pgvector embeddings,
 `knowledge_index_state`), the AI tables (`ai_configurations`, `ai_credentials`, `ai_usage_records`,
 `ai_generations`, `agent_configurations`, `agent_prompts`, `agent_prompt_versions`,
-`agent_avatar_uploads`) and the tools tables (`tenant_tools`, `tenant_tool_policies`,
-`tool_requests`). MOH-49: `skills`, `agent_skills`, `agent_availability`, `tenant_memberships`,
+`agent_avatar_uploads`, `ai_guardrail_settings`) and the tools tables (`tenant_tools`,
+`tenant_tool_policies`, `tool_requests`). MOH-49: `skills`, `agent_skills`, `agent_availability`, `tenant_memberships`,
 `tenant_invitations`, `audit_logs`, `outbox_events`, `widget_instances`, `widget_sessions`,
 `notifications`, `integration_connections`, `integration_secrets`,
 `integration_webhook_deliveries`, `integration_events`, `tenant_subscriptions` and

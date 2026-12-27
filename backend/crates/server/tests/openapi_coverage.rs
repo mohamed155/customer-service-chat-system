@@ -151,6 +151,8 @@ const EXPECTED: &[(&str, &str)] = &[
     // Tenant AI Agent
     ("GET", "/tenant/ai/agent"),
     ("PUT", "/tenant/ai/agent"),
+    ("GET", "/tenant/ai/guardrails"),
+    ("PUT", "/tenant/ai/guardrails"),
     ("GET", "/tenant/ai/agent/avatar"),
     ("PUT", "/tenant/ai/agent/avatar"),
     ("GET", "/tenant/ai/agent/options"),

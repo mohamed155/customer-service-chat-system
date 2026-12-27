@@ -10,6 +10,27 @@ use std::collections::HashMap;
 use sqlx::PgExecutor;
 use uuid::Uuid;
 
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct ContactDetails {
+    pub email: Option<String>,
+    pub phone: Option<String>,
+}
+
+/// The customer's own email and phone, scoped to the current tenant.
+pub async fn contact_details<'e>(
+    executor: impl PgExecutor<'e>,
+    tenant_id: Uuid,
+    customer_id: Uuid,
+) -> sqlx::Result<Option<ContactDetails>> {
+    sqlx::query_as::<_, ContactDetails>(
+        "SELECT email::text AS email, phone FROM customers WHERE tenant_id = $1 AND id = $2",
+    )
+    .bind(tenant_id)
+    .bind(customer_id)
+    .fetch_optional(executor)
+    .await
+}
+
 /// The customer's identifier on `channel` (a phone number for `whatsapp`), when they have one that
 /// has not been removed.
 pub async fn channel_identifier<'e>(

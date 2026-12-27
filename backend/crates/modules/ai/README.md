@@ -41,9 +41,34 @@ See [ADR-022](../../../../docs/adr/0022-untrusted-content-envelope.md).
 ## Owned data and events
 
 The module owns `ai_configurations`, `ai_credentials`, `ai_usage_records`, `ai_model_prices`,
-`ai_generations`, `agent_configurations`, `agent_avatar_uploads`, `agent_prompts`, and
-`agent_prompt_versions`. Model prices and platform defaults are global. Tenant rows use tenant
-scope and row level security.
+`ai_generations`, `agent_configurations`, `agent_avatar_uploads`, `agent_prompts`,
+`agent_prompt_versions`, and `ai_guardrail_settings`. Model prices and platform defaults are
+global. Tenant rows use tenant scope and row level security.
+
+Output guardrails live in the new `domain/`, `infrastructure/` and `api/` layers. The guard runs
+after the full provider response is stitched and before a reply is stored or published. It stores
+only a decision kind, action and match count in `ai_generations.guard_decisions`; matched values
+are not recorded. The default personal-data mode is `redact`, so guarded generations do not
+publish text deltas.
+
+The output detector recognizes Luhn-valid payment cards with supported card prefixes: Visa (`4`),
+Mastercard (`51`–`55` or `2221`–`2720`), American Express (`34` or `37`), Diners Club (`300`–`305`,
+`36`, `38`, or `39`), Discover (`6011`, `65`, or `644`–`649`), and JCB (`3528`–`3589`). Other
+Luhn-valid numbers are not detected as cards. Cards support space, hyphen, dot, and no-break-space
+groupings. The detector also recognizes email addresses, links, US SSNs in `123-45-6789` or
+`123 45 6789` form, and UK National Insurance numbers. A phone needs a leading `+` and 8–15 digits,
+typical phone grouping with 9–15 digits, or an unbroken 10–15 digit run that starts with `0`. Order
+numbers shaped like phone numbers can therefore be redacted. Bare links are limited to common
+top-level domains; `invoice.pdf` is not treated as a link. Dates, times, order and ticket numbers,
+money amounts, and version strings that do not match phone shapes are not treated as phone numbers.
+Block mode replaces the whole reply with a safe message. Streaming is available only when both
+output guards are off. With usage content capture on, the usage record retains the unguarded
+provider text. A card or national ID is acted on even when the customer typed it: `redact` replaces
+the value and `block` replaces the whole reply. With the personal-data setting off, neither happens.
+Not detected: seven-digit local numbers, national IDs of other countries, and bare domains with no
+path outside the common top-level list. A link can match the allowlist only when it is a plain
+`scheme://host[:port]` with an ASCII host (punycode for international names); userinfo, IP literals
+in brackets and anything else unusual are treated as off the list.
 
 The responder consumes `conversation.customer_message` and tool approval outcome events.
 It publishes `ai.tool_approval_requested` and `ai.response_failed` for Notifications.
