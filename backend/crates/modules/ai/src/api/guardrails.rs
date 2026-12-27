@@ -20,6 +20,8 @@ pub struct GuardrailSettingsPayload {
     pub output_personal_data: SettingMode,
     pub output_links: SettingMode,
     pub link_allowlist: Vec<String>,
+    #[serde(default)]
+    pub mask_provider_input: Option<bool>,
     pub version: i32,
 }
 
@@ -29,6 +31,7 @@ impl From<GuardrailSettingsPayload> for GuardrailSettings {
             output_personal_data: value.output_personal_data,
             output_links: value.output_links,
             link_allowlist: value.link_allowlist,
+            mask_provider_input: value.mask_provider_input.unwrap_or_default(),
             version: value.version,
         }
     }
@@ -86,6 +89,7 @@ pub async fn put_settings(
     Extension(principal): Extension<Principal>,
     ApiJson(payload): ApiJson<GuardrailSettingsPayload>,
 ) -> Response {
+    let requested_mask_provider_input = payload.mask_provider_input;
     let mut settings = GuardrailSettings::from(payload);
     settings.normalize_allowlist();
     if let Err(message) = validate_settings(&settings) {
@@ -102,8 +106,15 @@ pub async fn put_settings(
                 .into_response();
         }
     };
-    let changed = match store::upsert(tx.conn(), ctx.tenant_id, &settings).await {
-        Ok(changed) => changed,
+    let stored_mask_provider_input = match store::upsert(
+        tx.conn(),
+        ctx.tenant_id,
+        &settings,
+        requested_mask_provider_input,
+    )
+    .await
+    {
+        Ok(mask_provider_input) => mask_provider_input,
         Err(error) => {
             tracing::error!(%error, "guardrail settings update failed");
             return ApiError::internal_error("Failed to save AI guardrail settings")
@@ -111,15 +122,17 @@ pub async fn put_settings(
                 .into_response();
         }
     };
-    if !changed {
+    let Some(mask_provider_input) = stored_mask_provider_input else {
         return ApiError::conflict("Guardrail settings changed; reload and try again")
             .with_request_id(&ctx.request_id)
             .into_response();
-    }
+    };
+    settings.mask_provider_input = mask_provider_input;
     let detail = serde_json::json!({
         "output_personal_data": settings.output_personal_data,
         "output_links": settings.output_links,
         "link_allowlist_count": settings.link_allowlist.len(),
+        "mask_provider_input": settings.mask_provider_input,
     });
     if let Err(error) = audit_log::record_in_tx(
         &mut tx,

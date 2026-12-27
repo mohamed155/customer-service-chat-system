@@ -105,6 +105,20 @@ pub async fn handle_summary(
         );
     }
 
+    let guard_settings =
+        match crate::infrastructure::guardrail_settings::load(&pool, tenant_id).await {
+            Ok(settings) => settings,
+            Err(error) => {
+                tracing::error!(%error, "summary: guardrail settings load failed");
+                return err(
+                    axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                    "internal_error",
+                    "AI settings unavailable",
+                );
+            }
+        };
+    let mut masker = crate::Masker::default();
+
     let envelope = PromptEnvelope::new();
     let input = AiInput {
         system: Some(agent_prompt::with_data_policy(
@@ -113,7 +127,17 @@ pub async fn handle_summary(
         )),
         messages: vec![ai_providers::Message {
             role: ai_providers::Role::User,
-            content: envelope.transcript(&history),
+            content: {
+                if guard_settings.mask_provider_input {
+                    let masked: Vec<(String, String)> = history
+                        .iter()
+                        .map(|(kind, body)| (kind.clone(), masker.mask(body)))
+                        .collect();
+                    envelope.transcript(&masked)
+                } else {
+                    envelope.transcript(&history)
+                }
+            },
             tool_calls: vec![],
             tool_call_id: None,
         }],
@@ -131,7 +155,11 @@ pub async fn handle_summary(
     match result {
         Ok(completion) => {
             let response = SummaryResponse {
-                summary: completion.content,
+                summary: if guard_settings.mask_provider_input {
+                    masker.restore(&completion.content)
+                } else {
+                    completion.content
+                },
                 generated_at: chrono::Utc::now(),
                 message_count: history.len(),
             };

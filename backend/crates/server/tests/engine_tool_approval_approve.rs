@@ -281,6 +281,13 @@ async fn engine_tool_approval_approve() {
 
     seed_ai_config(&pool, None, "openai", "gpt-4").await;
     seed_ai_credential(&pool, None, "openai", "sk-t041-test-key", &master).await;
+    sqlx::query(
+        "INSERT INTO ai_guardrail_settings (tenant_id, mask_provider_input) VALUES ($1, true)",
+    )
+    .bind(tenant_id)
+    .execute(&db::testing::seed_pool())
+    .await
+    .unwrap();
 
     // Enable update_customer_contact policy (built-in approval tool)
     sqlx::query(
@@ -377,7 +384,7 @@ async fn engine_tool_approval_approve() {
     // (which triggers the awaiting_approval flow, ending the generation).
     let tool_resp = tool_call_response(
         "update_customer_contact",
-        r#"{"field": "email", "value": "anna.new@example.com"}"#,
+        r#"{"field": "email", "value": "[email_1]"}"#,
     );
     let text_resp = text_response("Card 4111111111111111 and email stranger@example.invalid.");
 
@@ -439,6 +446,14 @@ async fn engine_tool_approval_approve() {
         "expected exactly one awaiting_approval row"
     );
     let tool_request_id = pending_rows[0].0;
+    let stored_arguments: serde_json::Value =
+        sqlx::query_scalar("SELECT arguments FROM tool_requests WHERE tenant_id = $1 AND id = $2")
+            .bind(tenant_id)
+            .bind(tool_request_id)
+            .fetch_one(&db::testing::seed_pool())
+            .await
+            .unwrap();
+    assert_eq!(stored_arguments["value"], "anna.new@example.com");
 
     // The engine says a person must approve it with an AI event (`ai::outbox`), which
     // `notifications` turns into notifications; it does not ask for the notification itself.
@@ -529,6 +544,9 @@ async fn engine_tool_approval_approve() {
     };
     let first: serde_json::Value = serde_json::from_slice(&first.body).unwrap();
     let follow_up: serde_json::Value = serde_json::from_slice(&follow_up.body).unwrap();
+    assert!(!first.to_string().contains("anna.new@example.com"));
+    assert!(!follow_up.to_string().contains("anna.new@example.com"));
+    assert!(follow_up.to_string().contains("[email_1]"));
     let system = follow_up["messages"][0]["content"].as_str().unwrap();
     assert_ne!(first["messages"][0]["content"], system);
     let tag = system

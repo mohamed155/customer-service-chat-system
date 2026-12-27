@@ -3739,6 +3739,7 @@ export interface components {
     };
     GuardrailSettings: {
       linkAllowlist: string[];
+      maskProviderInput: boolean;
       outputLinks: components['schemas']['SettingMode'];
       outputPersonalData: components['schemas']['SettingMode'];
       /** Format: int32 */
@@ -3746,6 +3747,7 @@ export interface components {
     };
     GuardrailSettingsPayload: {
       linkAllowlist: string[];
+      maskProviderInput?: boolean | null;
       outputLinks: components['schemas']['SettingMode'];
       outputPersonalData: components['schemas']['SettingMode'];
       /** Format: int32 */

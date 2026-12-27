@@ -25,7 +25,8 @@ pub struct BroadcastCtx {
     pub conversation_id: Uuid,
     pub generation_id: Uuid,
     pub trigger_message_id: Uuid,
-    pub output_guard_enabled: bool,
+    /// Set when the reply is checked or restored before anyone may see it.
+    pub hold_deltas: bool,
 }
 
 /// Output of [`assemble_context`]: the prepared `AiInput` plus metadata about
@@ -36,6 +37,8 @@ pub struct AssembledContext {
     pub retrieved_chunks: Vec<RetrievedChunk>,
     pub retrieval_degraded: bool,
     envelope: PromptEnvelope,
+    masker: crate::Masker,
+    masking_enabled: bool,
 }
 
 /// Build the operator instructions and the separate tagged data for a generation.
@@ -50,6 +53,36 @@ pub async fn assemble_context(
     row: &AgentConfigurationRow,
     is_platform_persona: bool,
     channel: &str,
+) -> sqlx::Result<AssembledContext> {
+    let settings = crate::infrastructure::guardrail_settings::load(pool, tenant_id).await?;
+    let mut masker = crate::Masker::default();
+    assemble_context_with_masker(
+        pool,
+        ai,
+        ports,
+        tenant_id,
+        conversation_id,
+        row,
+        is_platform_persona,
+        channel,
+        settings.mask_provider_input,
+        &mut masker,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn assemble_context_with_masker(
+    pool: &PgPool,
+    ai: &AiService,
+    ports: &AiPorts,
+    tenant_id: Uuid,
+    conversation_id: Uuid,
+    row: &AgentConfigurationRow,
+    is_platform_persona: bool,
+    channel: &str,
+    masking_enabled: bool,
+    masker: &mut crate::Masker,
 ) -> sqlx::Result<AssembledContext> {
     let prompt_bootstrap = prompt_store::load_bootstrap(pool, tenant_id).await?;
     let (prompt_content, _prompt_version) = match &prompt_bootstrap {
@@ -120,10 +153,15 @@ pub async fn assemble_context(
             conversation_id: Some(conversation_id),
         };
         let query_len = query_string.len();
+        let provider_query = if masking_enabled {
+            masker.mask(&query_string)
+        } else {
+            query_string
+        };
 
         let retrieval_result =
             tokio::time::timeout(std::time::Duration::from_millis(800), async move {
-                let embeddings = ai.embed_platform(embed_ctx, vec![query_string]).await?;
+                let embeddings = ai.embed_platform(embed_ctx, vec![provider_query]).await?;
                 let embedding = embeddings
                     .into_iter()
                     .next()
@@ -172,6 +210,7 @@ pub async fn assemble_context(
         &retrieved_chunks,
         customer_display_name.as_deref(),
         &envelope,
+        masking_enabled.then_some(&mut *masker),
     );
 
     Ok(AssembledContext {
@@ -179,6 +218,8 @@ pub async fn assemble_context(
         retrieved_chunks,
         retrieval_degraded: degraded,
         envelope,
+        masker: std::mem::take(masker),
+        masking_enabled,
     })
 }
 
@@ -194,6 +235,7 @@ pub fn assemble_prompt_input(
         retrieved_chunks,
         None,
         &envelope,
+        None,
     )
 }
 
@@ -203,22 +245,32 @@ fn assemble_enveloped_input(
     retrieved_chunks: &[RetrievedChunk],
     customer_display_name: Option<&str>,
     envelope: &PromptEnvelope,
+    mut masker: Option<&mut crate::Masker>,
 ) -> AiInput {
     let mut messages = Vec::with_capacity(history.len() + 2);
     if !retrieved_chunks.is_empty() {
         messages.push(user_message(envelope.knowledge(retrieved_chunks)));
     }
     if let Some(name) = customer_display_name {
-        messages.push(user_message(envelope.customer_profile(name)));
+        // Mask the value, never the wrapped block: its delimiter could read as a number.
+        let name = masker
+            .as_deref_mut()
+            .map_or_else(|| name.to_string(), |m| m.mask(name));
+        messages.push(user_message(envelope.customer_profile(&name)));
     }
     messages.extend(history.into_iter().map(|(kind, body)| {
         let role = match kind.as_str() {
             "customer" => ai_providers::Role::User,
             _ => ai_providers::Role::Assistant,
         };
+        let body = match masker.as_deref_mut() {
+            Some(m) => m.mask(&body),
+            None => body,
+        };
+        let content = envelope.conversation_message(&body);
         ai_providers::Message {
             role,
-            content: envelope.conversation_message(&body),
+            content,
             tool_calls: vec![],
             tool_call_id: None,
         }
@@ -240,18 +292,48 @@ fn user_message(content: String) -> ai_providers::Message {
     }
 }
 
+/// Mask a JSON result value by value: in serialized form an escape such as `\n` runs into the
+/// text beside it and hides or distorts what the detector should see.
+fn mask_tool_body(masker: &mut crate::Masker, body: &str) -> String {
+    match serde_json::from_str::<serde_json::Value>(body) {
+        Ok(value) => masker.mask_json(&value).to_string(),
+        Err(_) => masker.mask(body),
+    }
+}
+
 fn tool_result_message(
     envelope: &PromptEnvelope,
     name: &str,
     body: &str,
     call_id: String,
+    masker: Option<&mut crate::Masker>,
 ) -> ai_providers::Message {
+    let content = match masker {
+        Some(m) => envelope.tool_result(name, &mask_tool_body(m, body)),
+        None => envelope.tool_result(name, body),
+    };
     ai_providers::Message {
         role: ai_providers::Role::Tool,
-        content: envelope.tool_result(name, body),
+        content,
         tool_calls: vec![],
         tool_call_id: Some(call_id),
     }
+}
+
+fn with_mask_decisions(
+    mut decisions: serde_json::Value,
+    masker: &crate::Masker,
+    enabled: bool,
+) -> serde_json::Value {
+    let Some(items) = decisions.as_array_mut() else {
+        return decisions;
+    };
+    if enabled {
+        items.extend(masker.decision_counts().into_iter().map(|(guard, count)| {
+            serde_json::json!({ "guard": guard, "action": "mask", "count": count })
+        }));
+    }
+    decisions
 }
 
 const RETRY_BASE_MS: &[u64] = &[200, 1000];
@@ -309,6 +391,7 @@ pub struct GenerationOutput {
 ///
 /// When `broadcast_ctx` is provided, deltas are broadcast to the tenant SSE
 /// stream (throttled to ~4/s) for real-time streaming UI.
+#[allow(clippy::too_many_arguments)]
 async fn generate(
     ai: &AiService,
     ctx: AiCallContext,
@@ -316,6 +399,8 @@ async fn generate(
     provider_override: Option<(&str, &str)>,
     broadcast_ctx: Option<&BroadcastCtx>,
     envelope: &PromptEnvelope,
+    masker: &mut crate::Masker,
+    masking_enabled: bool,
 ) -> Result<GenerationOutput, GenerateError> {
     use futures::StreamExt;
     let system = input.system.clone();
@@ -353,7 +438,7 @@ async fn generate(
         }
 
         // Build messages — add continuation context if we have partial content
-        let attempt_messages = if continuation_used && !content.trim().is_empty() {
+        let mut attempt_messages = if continuation_used && !content.trim().is_empty() {
             let mut msgs = base_messages.clone();
             msgs.push(ai_providers::Message {
                 role: ai_providers::Role::Assistant,
@@ -371,6 +456,13 @@ async fn generate(
         } else {
             base_messages.clone()
         };
+        if masking_enabled {
+            for message in &mut attempt_messages {
+                for call in &mut message.tool_calls {
+                    call.arguments = masker.mask_json(&call.arguments);
+                }
+            }
+        }
 
         // Reset per-attempt accumulation
         let mut chunk = String::new();
@@ -406,7 +498,7 @@ async fn generate(
                     // Broadcast delta (throttled ~4/s) when context is provided
                     if let Some(bc) = broadcast_ctx {
                         let now = Instant::now();
-                        if bc.output_guard_enabled && !guard_marker_published {
+                        if bc.hold_deltas && !guard_marker_published {
                             guard_marker_published = true;
                             bc.ports.realtime.publish(
                                 bc.tenant_id,
@@ -418,7 +510,7 @@ async fn generate(
                                     },
                                 ),
                             );
-                        } else if !bc.output_guard_enabled
+                        } else if !bc.hold_deltas
                             && now.duration_since(last_broadcast) >= Duration::from_millis(250)
                         {
                             last_broadcast = now;
@@ -507,6 +599,22 @@ async fn generate(
                 }));
             }
 
+            let content = if masking_enabled {
+                masker.restore(&content)
+            } else {
+                content
+            };
+            let tool_calls_accumulated = if masking_enabled {
+                tool_calls_accumulated
+                    .into_iter()
+                    .map(|mut call| {
+                        call.arguments = masker.restore_json(&call.arguments);
+                        call
+                    })
+                    .collect()
+            } else {
+                tool_calls_accumulated
+            };
             return Ok(GenerationOutput {
                 content,
                 provider: final_provider,
@@ -591,7 +699,8 @@ pub async fn run_generation(
         resolved_tools.iter().map(|r| r.spec.clone()).collect();
 
     // 1. Assemble context (prompt, history, retrieval)
-    let assembled = assemble_context(
+    let mut turn_masker = crate::Masker::default();
+    let mut assembled = assemble_context_with_masker(
         pool,
         ai,
         ports,
@@ -600,6 +709,8 @@ pub async fn run_generation(
         row,
         is_platform_persona,
         channel,
+        guard_settings.mask_provider_input,
+        &mut turn_masker,
     )
     .await?;
 
@@ -639,7 +750,7 @@ pub async fn run_generation(
         conversation_id,
         generation_id,
         trigger_message_id,
-        output_guard_enabled: guard_settings.output_guard_enabled(),
+        hold_deltas: guard_settings.output_guard_enabled() || assembled.masking_enabled,
     };
 
     let mut provided_values =
@@ -673,6 +784,8 @@ pub async fn run_generation(
             provider_override,
             Some(&broadcast_ctx),
             &assembled.envelope,
+            &mut assembled.masker,
+            assembled.masking_enabled,
         )
         .await;
 
@@ -944,6 +1057,7 @@ pub async fn run_generation(
                         &tc.name,
                         &content,
                         tc.id.clone(),
+                        assembled.masking_enabled.then_some(&mut assembled.masker),
                     ));
                     chain_index += 1;
                 }
@@ -1012,7 +1126,12 @@ pub async fn run_generation(
             // in `tx`, which other connections can't see until commit (the
             // FK failure was swallowed and the generation silently lost).
             tx.commit().await?;
-            let _ = generation_record::insert(pool, &rec).await;
+            let decisions = with_mask_decisions(
+                serde_json::Value::Array(Vec::new()),
+                &assembled.masker,
+                assembled.masking_enabled,
+            );
+            let _ = generation_record::insert_with_decisions(pool, &rec, &decisions).await;
             mid
         };
 
@@ -1112,7 +1231,11 @@ pub async fn run_generation(
                 &provided_values,
             );
             let guarded_content = guarded.content;
-            let guard_decisions = guarded.guard_decisions;
+            let guard_decisions = with_mask_decisions(
+                guarded.guard_decisions,
+                &assembled.masker,
+                assembled.masking_enabled,
+            );
             let confidence_inputs = crate::confidence::ConfidenceInputs {
                 top_chunk_similarity: assembled
                     .retrieved_chunks
@@ -1269,7 +1392,12 @@ pub async fn run_generation(
                 request_id: None,
                 created_at: Some(chrono::Utc::now()),
             };
-            let _ = generation_record::insert(pool, &rec).await;
+            let decisions = with_mask_decisions(
+                serde_json::json!([]),
+                &assembled.masker,
+                assembled.masking_enabled,
+            );
+            let _ = generation_record::insert_with_decisions(pool, &rec, &decisions).await;
 
             ports.realtime.publish(
                 tenant_id,
@@ -1422,7 +1550,12 @@ pub async fn run_generation(
                 request_id: None,
                 created_at: Some(chrono::Utc::now()),
             };
-            let _ = generation_record::insert(pool, &rec).await;
+            let decisions = with_mask_decisions(
+                serde_json::json!([]),
+                &assembled.masker,
+                assembled.masking_enabled,
+            );
+            let _ = generation_record::insert_with_decisions(pool, &rec, &decisions).await;
 
             if matches!(outcome, GenerationOutcome::Failed) {
                 crate::outbox::emit_response_failed(
@@ -1633,7 +1766,8 @@ pub async fn run_followup_generation(
         }
     };
 
-    let assembled = assemble_context(
+    let mut turn_masker = crate::Masker::default();
+    let mut assembled = assemble_context_with_masker(
         pool,
         ai,
         ports,
@@ -1642,6 +1776,8 @@ pub async fn run_followup_generation(
         &row,
         is_platform_persona,
         "",
+        guard_settings.mask_provider_input,
+        &mut turn_masker,
     )
     .await?;
 
@@ -1664,6 +1800,7 @@ pub async fn run_followup_generation(
         &tool_row.tool_name,
         &tool_message,
         tool_request_id.to_string(),
+        assembled.masking_enabled.then_some(&mut assembled.masker),
     ));
 
     // Generate single-shot answer (no tools)
@@ -1682,6 +1819,8 @@ pub async fn run_followup_generation(
         None,
         None,
         &assembled.envelope,
+        &mut assembled.masker,
+        assembled.masking_enabled,
     )
     .await;
 
@@ -1716,7 +1855,12 @@ pub async fn run_followup_generation(
                 request_id: None,
                 created_at: Some(chrono::Utc::now()),
             };
-            let _ = generation_record::insert(pool, &rec).await;
+            let decisions = with_mask_decisions(
+                serde_json::json!([]),
+                &assembled.masker,
+                assembled.masking_enabled,
+            );
+            let _ = generation_record::insert_with_decisions(pool, &rec, &decisions).await;
 
             crate::outbox::emit_response_failed(
                 pool,
@@ -1739,7 +1883,11 @@ pub async fn run_followup_generation(
         &provided_values,
     );
     let guarded_content = guarded.content;
-    let guard_decisions = guarded.guard_decisions;
+    let guard_decisions = with_mask_decisions(
+        guarded.guard_decisions,
+        &assembled.masker,
+        assembled.masking_enabled,
+    );
 
     // Store the reply and write generation record
     let mid = {
@@ -1819,6 +1967,44 @@ pub async fn run_followup_generation(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tool_results_are_masked_value_by_value() {
+        let mut masker = crate::Masker::default();
+        let body = serde_json::json!({ "note": "Contact:\nperson@example.invalid" }).to_string();
+        let masked = super::mask_tool_body(&mut masker, &body);
+        assert_eq!(masked, r#"{"note":"Contact:\n[email_1]"}"#);
+        assert_eq!(masker.restore("[email_1]"), "person@example.invalid");
+    }
+
+    #[test]
+    fn masking_leaves_the_envelope_delimiter_intact() {
+        // A delimiter with a run that reads as a phone number.
+        let tag = "a0123456789012bcdefabcdefabcdefa";
+        let envelope = PromptEnvelope::with_tag(tag);
+        let mut masker = crate::Masker::default();
+        let input = assemble_enveloped_input(
+            "system".into(),
+            vec![(
+                "customer".into(),
+                "mail me at person@example.invalid".into(),
+            )],
+            &[],
+            Some("+1 (202) 555-0147"),
+            &envelope,
+            Some(&mut masker),
+        );
+        for message in &input.messages {
+            assert_eq!(
+                message.content.matches(tag).count(),
+                2,
+                "{}",
+                message.content
+            );
+            assert!(!message.content.contains("person@example.invalid"));
+            assert!(!message.content.contains("555-0147"));
+        }
+    }
 
     #[test]
     fn assemble_prompt_keeps_knowledge_out_of_system_and_uses_a_fresh_tag() {

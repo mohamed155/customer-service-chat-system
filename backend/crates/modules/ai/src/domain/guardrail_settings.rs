@@ -34,6 +34,7 @@ pub struct GuardrailSettings {
     pub output_personal_data: SettingMode,
     pub output_links: SettingMode,
     pub link_allowlist: Vec<String>,
+    pub mask_provider_input: bool,
     pub version: i32,
 }
 
@@ -43,6 +44,7 @@ impl Default for GuardrailSettings {
             output_personal_data: SettingMode::Redact,
             output_links: SettingMode::Off,
             link_allowlist: Vec::new(),
+            mask_provider_input: false,
             version: 0,
         }
     }
@@ -92,6 +94,7 @@ mod tests {
         let defaults = GuardrailSettings::default();
         assert_eq!(defaults.output_personal_data, SettingMode::Redact);
         assert_eq!(defaults.output_links, SettingMode::Off);
+        assert!(!defaults.mask_provider_input);
         assert!(defaults.output_guard_enabled());
     }
 
