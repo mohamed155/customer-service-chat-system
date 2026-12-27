@@ -155,3 +155,8 @@ Use `ops/rollback.sh <previous-git-sha>` (see [contract](../../ops/rollback.sh))
 | No-longer-satisfied `NOT NULL` | Old code cannot insert into the new constraint | Temporarily relax the constraint until old code is updated |
 
 Before any deployment that includes a destructive migration, run a backup (`ops/backup.sh`) and document the rollback path in the release notes.
+
+**Rolling back also removes newer protections.** An older image ignores settings it does not know. If it
+predates AI guardrails, replies are not redacted; if it predates provider masking (migration `0147`),
+text reaches the AI provider unmasked even for tenants that enabled `maskProviderInput`. Before such a
+rollback, turn off AI replies for the affected tenants, or keep those tenants' traffic stopped.

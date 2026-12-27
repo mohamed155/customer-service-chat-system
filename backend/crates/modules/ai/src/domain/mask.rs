@@ -93,7 +93,13 @@ impl Masker {
                     .collect();
                 normalized.sort_unstable();
                 normalized.dedup();
-                let key = normalized.join("\u{0}");
+                // A local part can be case-sensitive to whoever receives it, so two spellings of
+                // an address must each restore to themselves.
+                let key = if kind == PlaceholderKind::Email {
+                    text[start..end].to_string()
+                } else {
+                    normalized.join("\u{0}")
+                };
                 let placeholder = self.placeholder(kind, key, &text[start..end]);
                 masked.push_str(&placeholder);
             }
@@ -115,7 +121,7 @@ impl Masker {
             .collect()
     }
 
-    /// Mask string values and numeric values whose decimal text contains a finding.
+    /// Mask keys, string values and numeric values whose decimal text contains a finding.
     pub fn mask_json(&mut self, value: &Value) -> Value {
         self.reserve_json_placeholders(value);
         self.mask_json_reserved(value)
@@ -234,7 +240,8 @@ impl Masker {
                 }
             }
             Value::Object(fields) => {
-                for item in fields.values() {
+                for (key, item) in fields {
+                    self.reserve_placeholders(key);
                     self.reserve_json_placeholders(item);
                 }
             }
@@ -263,7 +270,7 @@ impl Masker {
             Value::Object(fields) => Value::Object(
                 fields
                     .iter()
-                    .map(|(key, item)| (key.clone(), self.mask_json_reserved(item)))
+                    .map(|(key, item)| (self.mask(key), self.mask_json_reserved(item)))
                     .collect(),
             ),
             other => other.clone(),
@@ -357,6 +364,24 @@ mod tests {
         let masked = masker.mask(typed);
         assert_eq!(masked, "Jane [[email_1]] [[phone_1]]");
         assert_eq!(masker.restore(&masked), typed);
+    }
+
+    #[test]
+    fn addresses_differing_only_in_case_restore_to_their_own_spelling() {
+        let mut masker = Masker::default();
+        let typed = "Jane@example.invalid jane@example.invalid";
+        let masked = masker.mask(typed);
+        assert_eq!(masked, "[email_1] [email_2]");
+        assert_eq!(masker.restore(&masked), typed);
+    }
+
+    #[test]
+    fn masks_values_used_as_json_keys() {
+        let mut masker = Masker::default();
+        assert_eq!(
+            masker.mask_json(&json!({ "person@example.invalid": 1 })),
+            json!({ "[email_1]": 1 })
+        );
     }
 
     #[test]

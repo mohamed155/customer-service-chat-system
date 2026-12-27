@@ -292,6 +292,15 @@ fn user_message(content: String) -> ai_providers::Message {
     }
 }
 
+/// Mask a JSON result value by value: in serialized form an escape such as `\n` runs into the
+/// text beside it and hides or distorts what the detector should see.
+fn mask_tool_body(masker: &mut crate::Masker, body: &str) -> String {
+    match serde_json::from_str::<serde_json::Value>(body) {
+        Ok(value) => masker.mask_json(&value).to_string(),
+        Err(_) => masker.mask(body),
+    }
+}
+
 fn tool_result_message(
     envelope: &PromptEnvelope,
     name: &str,
@@ -300,7 +309,7 @@ fn tool_result_message(
     masker: Option<&mut crate::Masker>,
 ) -> ai_providers::Message {
     let content = match masker {
-        Some(m) => envelope.tool_result(name, &m.mask(body)),
+        Some(m) => envelope.tool_result(name, &mask_tool_body(m, body)),
         None => envelope.tool_result(name, body),
     };
     ai_providers::Message {
@@ -1958,6 +1967,15 @@ pub async fn run_followup_generation(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tool_results_are_masked_value_by_value() {
+        let mut masker = crate::Masker::default();
+        let body = serde_json::json!({ "note": "Contact:\nperson@example.invalid" }).to_string();
+        let masked = super::mask_tool_body(&mut masker, &body);
+        assert_eq!(masked, r#"{"note":"Contact:\n[email_1]"}"#);
+        assert_eq!(masker.restore("[email_1]"), "person@example.invalid");
+    }
 
     #[test]
     fn masking_leaves_the_envelope_delimiter_intact() {
