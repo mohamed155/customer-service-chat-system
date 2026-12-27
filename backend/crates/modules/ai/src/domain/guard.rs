@@ -462,21 +462,14 @@ fn detect_normalized(text: &str) -> Vec<Finding> {
             previous_end = idx + c.len_utf8();
         }
     }
-    // A card replaces other readings of the same digits, but never hides a link or an email.
+    // A card replaces other readings of the same digits, but never hides a link or an email. A
+    // finding reaching past the card is kept, so none of it stays visible.
     findings.retain(|f| {
         f.kind != SensitiveKind::PaymentCard
             && (matches!(f.kind, SensitiveKind::Link | SensitiveKind::Email)
-                || !cards.iter().any(|card| {
-                    // A national ID reaching past the card is kept, so none of it stays visible.
-                    if matches!(
-                        f.kind,
-                        SensitiveKind::UsSsn | SensitiveKind::UkNationalInsurance
-                    ) {
-                        card.start <= f.start && f.end <= card.end
-                    } else {
-                        f.start < card.end && card.start < f.end
-                    }
-                }))
+                || !cards
+                    .iter()
+                    .any(|card| card.start <= f.start && f.end <= card.end))
     });
     findings.extend(cards);
     findings.sort_by_key(|f| (f.start, f.end));
@@ -1381,6 +1374,23 @@ mod tests {
             matches!(decision, OutputDecision::Allowed(_)),
             "{decision:?}"
         );
+    }
+
+    #[test]
+    fn a_card_reading_across_two_numbers_leaves_neither_visible() {
+        for (text, tail) in [
+            ("415-555-0099, 415-555-0132", "0132"),
+            ("415-555-0099\n415-555-0132", "0132"),
+            ("- 415-555-0099\n- 415-555-0132", "0132"),
+            ("4000000000_006-123-4567", "4567"),
+        ] {
+            let (decision, _) =
+                guard_output_parts(text, OutputMode::Redact, OutputMode::Off, &[], &[]);
+            let OutputDecision::Redacted { text: content, .. } = decision else {
+                panic!("expected redaction for {text:?}");
+            };
+            assert!(!content.contains(tail), "{text:?} -> {content:?}");
+        }
     }
 
     #[test]
