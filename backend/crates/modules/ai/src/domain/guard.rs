@@ -312,7 +312,7 @@ fn link_ranges(text: &str, emails: &[(usize, usize, String)]) -> Vec<(usize, usi
             let has_path = candidate[name.len()..].starts_with('/')
                 && tld.len() >= 2
                 && tld.chars().all(|c| c.is_ascii_alphabetic());
-            if !name.contains('.') || !(is_common_tld(&tld) || has_path) {
+            if !name.contains('.') || !(is_common_tld(&tld) || has_path || !tld.is_ascii()) {
                 continue;
             }
             link_host(name)
@@ -388,83 +388,19 @@ fn detect_normalized(text: &str) -> Vec<Finding> {
 
     let cards = card_ranges(text);
 
-    let mut run_start = None;
-    let mut candidate_start = None;
-    let mut digits = String::new();
-    let mut last_digit_end = 0;
-    for (idx, c) in text.char_indices() {
-        let after_space = text[..idx]
-            .chars()
-            .next_back()
-            .is_some_and(char::is_whitespace);
-        let new_number = after_space
-            && !digits.is_empty()
-            && (c == '+'
-                || c == '('
-                    && run_start.is_some_and(|start| {
-                        let raw = &text[start..last_digit_end];
-                        is_phone(raw, &digits)
-                            && (!raw.starts_with('+') || is_complete_plus_phone(raw))
-                    }));
-        if new_number {
-            if let Some(start) = run_start.take() {
-                add_numeric_findings(&mut findings, text, start, last_digit_end, &digits);
-            }
-            digits.clear();
-        }
-        if let Some(d) = unicode_digit(c) {
-            if run_start.is_none() {
-                run_start = Some(candidate_start.unwrap_or(idx));
-            }
-            candidate_start = None;
-            digits.push(d);
-            last_digit_end = idx + c.len_utf8();
-        } else if digits.is_empty() && candidate_start.is_none() && matches!(c, '+' | '(') {
-            candidate_start = Some(idx);
-        } else if (run_start.is_some() || candidate_start.is_some())
-            && !(c == '\n'
-                && run_start.is_some_and(|start| {
-                    let raw = &text[start..last_digit_end];
-                    is_phone(raw, &digits) && (!raw.starts_with('+') || is_complete_plus_phone(raw))
-                        || valid_ssn(&digits) && is_ssn_grouped(raw)
-                }))
-            && (c.is_whitespace() || "-().+".contains(c))
-        {
-            let next_is_digit = c.is_whitespace()
-                && text[idx..]
-                    .chars()
-                    .find(|next| !next.is_whitespace())
-                    .is_some_and(|next| unicode_digit(next).is_some());
-            let could_be_card = (12..=18).contains(&digits.len())
-                && digits
-                    .chars()
-                    .next()
-                    .is_some_and(|first| matches!(first, '3'..='6'));
-            let current = run_start.map(|start| &text[start..last_digit_end]);
-            if next_is_digit
-                && !could_be_card
-                && current.is_some_and(|raw| {
-                    is_phone(raw, &digits) && (!raw.starts_with('+') || is_complete_plus_phone(raw))
-                })
-            {
-                if let Some(start) = run_start.take() {
-                    add_numeric_findings(&mut findings, text, start, last_digit_end, &digits);
-                }
-                digits.clear();
-                candidate_start = None;
-            }
-            // Cards may be split at any common grouping separator; phone detection applies its
-            // stricter length and format rules before a whitespace-separated number is continued.
-        } else {
-            if let Some(start) = run_start.take() {
-                add_numeric_findings(&mut findings, text, start, last_digit_end, &digits);
-            }
-            candidate_start = None;
-            digits.clear();
-        }
-    }
-    if let Some(start) = run_start {
-        add_numeric_findings(&mut findings, text, start, last_digit_end, &digits);
+    // Numbers are read twice, joined across line breaks and line by line: a number split over two
+    // lines is still found, and one on its own line is not swallowed by the line above.
+    numeric_ranges(text, &mut findings);
+    let mut offset = 0;
+    for line in text.split_inclusive('\n') {
+        let mut found = Vec::new();
+        numeric_ranges(line, &mut found);
+        findings.extend(found.into_iter().map(|mut finding| {
+            finding.start += offset;
+            finding.end += offset;
+            finding
+        }));
+        offset += line.len();
     }
 
     // National Insurance numbers include letters and can contain spaces or hyphens.
@@ -521,6 +457,81 @@ fn detect_normalized(text: &str) -> Vec<Finding> {
     findings.sort_by_key(|f| (f.start, f.end));
     findings.dedup_by(|a, b| a.start == b.start && a.end == b.end && a.kind == b.kind);
     findings
+}
+
+fn numeric_ranges(text: &str, findings: &mut Vec<Finding>) {
+    let mut run_start = None;
+    let mut candidate_start = None;
+    let mut digits = String::new();
+    let mut last_digit_end = 0;
+    for (idx, c) in text.char_indices() {
+        let after_space = text[..idx]
+            .chars()
+            .next_back()
+            .is_some_and(char::is_whitespace);
+        let new_number = after_space
+            && !digits.is_empty()
+            && (c == '+'
+                || c == '('
+                    && run_start.is_some_and(|start| {
+                        let raw = &text[start..last_digit_end];
+                        is_phone(raw, &digits)
+                            && (!raw.starts_with('+') || is_complete_plus_phone(raw))
+                    }));
+        if new_number {
+            if let Some(start) = run_start.take() {
+                add_numeric_findings(findings, text, start, last_digit_end, &digits);
+            }
+            digits.clear();
+        }
+        if let Some(d) = unicode_digit(c) {
+            if run_start.is_none() {
+                run_start = Some(candidate_start.unwrap_or(idx));
+            }
+            candidate_start = None;
+            digits.push(d);
+            last_digit_end = idx + c.len_utf8();
+        } else if digits.is_empty() && candidate_start.is_none() && matches!(c, '+' | '(') {
+            candidate_start = Some(idx);
+        } else if (run_start.is_some() || candidate_start.is_some())
+            && (c.is_whitespace() || "-().+".contains(c))
+        {
+            let next_is_digit = c.is_whitespace()
+                && text[idx..]
+                    .chars()
+                    .find(|next| !next.is_whitespace())
+                    .is_some_and(|next| unicode_digit(next).is_some());
+            let could_be_card = (12..=18).contains(&digits.len())
+                && digits
+                    .chars()
+                    .next()
+                    .is_some_and(|first| matches!(first, '3'..='6'));
+            let current = run_start.map(|start| &text[start..last_digit_end]);
+            if next_is_digit
+                && !could_be_card
+                && current.is_some_and(|raw| {
+                    is_phone(raw, &digits) && (!raw.starts_with('+') || is_complete_plus_phone(raw))
+                })
+            {
+                if let Some(start) = run_start.take() {
+                    add_numeric_findings(findings, text, start, last_digit_end, &digits);
+                }
+                digits.clear();
+                candidate_start = None;
+            }
+            // Cards may be split at any common grouping separator; phone detection applies its
+            // stricter length and format rules before a whitespace-separated number is continued.
+        } else {
+            if let Some(start) = run_start.take() {
+                add_numeric_findings(findings, text, start, last_digit_end, &digits);
+            }
+            candidate_start = None;
+            digits.clear();
+        }
+    }
+    if let Some(start) = run_start {
+        add_numeric_findings(findings, text, start, last_digit_end, &digits);
+    }
 }
 
 /// Payment cards, found separately from other numbers: every window of adjacent digit groups is
@@ -1125,6 +1136,33 @@ mod tests {
             let decision = guard_output(text, OutputMode::Redact, OutputMode::Off, &[], &[]);
             assert!(
                 matches!(&decision, OutputDecision::Redacted { text, .. } if text == "[redacted]"),
+                "{text:?}: {decision:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_number_on_its_own_line_is_found_after_another_number() {
+        for (text, kind) in [
+            ("Order 12345\n123-45-6789", SensitiveKind::UsSsn),
+            ("24/7\n202-555-0147", SensitiveKind::Phone),
+        ] {
+            assert!(finding_kind(text, kind), "{text:?}: {:?}", detect(text));
+        }
+    }
+
+    #[test]
+    fn a_look_alike_domain_ending_is_a_link() {
+        for text in ["evil.\u{ff43}\u{ff4f}\u{ff4d}", "evil.\u{441}om"] {
+            let decision = guard_output(
+                text,
+                OutputMode::Off,
+                OutputMode::Redact,
+                &["allowed.invalid".into()],
+                &[],
+            );
+            assert!(
+                matches!(decision, OutputDecision::Redacted { .. }),
                 "{text:?}: {decision:?}"
             );
         }
