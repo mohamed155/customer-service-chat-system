@@ -51,9 +51,10 @@ async fn main() {
     }
     if std::env::args().nth(1).as_deref() == Some("audit") {
         if std::env::args().nth(2).as_deref() == Some("verify") {
-            std::process::exit(verify_audit().await);
+            let args: Vec<String> = std::env::args().skip(3).collect();
+            std::process::exit(verify_audit(&args).await);
         }
-        eprintln!("usage: server audit verify");
+        eprintln!("usage: server audit verify [--checkpoints -] [--incomplete]");
         std::process::exit(2);
     }
     // The container health check: asks this server's own `/ready`, reads no secrets (MOH-81).
@@ -699,7 +700,49 @@ async fn migrate() -> i32 {
 
 /// `server audit verify`: read-only chain scan using the migration connection as app_owner,
 /// switching to app_platform inside each repeatable-read snapshot. It loads no application config.
-async fn verify_audit() -> i32 {
+async fn verify_audit(args: &[String]) -> i32 {
+    let mut checkpoint_mode = false;
+    let mut incomplete = false;
+    let mut checkpoints = Vec::new();
+    let mut args_iter = args.iter();
+    while let Some(argument) = args_iter.next() {
+        match argument.as_str() {
+            "--checkpoints" if args_iter.next().is_some_and(|value| value == "-") => {
+                checkpoint_mode = true;
+            }
+            "--incomplete" => incomplete = true,
+            _ => {
+                eprintln!("usage: server audit verify [--checkpoints -] [--incomplete]");
+                return 2;
+            }
+        }
+    }
+    if checkpoint_mode {
+        use std::io::Read;
+        let mut input = String::new();
+        if std::io::stdin().read_to_string(&mut input).is_err() {
+            eprintln!("audit checkpoint input could not be read; running local scan only");
+            incomplete = true;
+        } else {
+            for (index, line) in input.lines().enumerate() {
+                let parsed = parse_audit_checkpoint(line);
+                match parsed {
+                    Some(checkpoint) => checkpoints.push(checkpoint),
+                    None => {
+                        eprintln!(
+                            "malformed audit checkpoint line {}; running available checks",
+                            index + 1
+                        );
+                        incomplete = true;
+                    }
+                }
+            }
+            if checkpoints.is_empty() {
+                eprintln!("no usable audit checkpoints; running local scan only");
+                incomplete = true;
+            }
+        }
+    }
     let url = match std::env::var("MIGRATION_DATABASE_URL") {
         Ok(url) if !url.trim().is_empty() => url,
         _ => {
@@ -708,10 +751,22 @@ async fn verify_audit() -> i32 {
         }
     };
     let pool = db::lazy_pool(&url, 1, Duration::from_secs(30));
-    match audit::verify::verify_chains(&pool).await {
+    let result = if checkpoint_mode {
+        audit::verify::verify_with_checkpoints(&pool, &checkpoints).await
+    } else {
+        audit::verify::verify_chains(&pool).await
+    };
+    match result {
         Ok(broken) if broken.is_empty() => {
-            println!("audit chain verification passed");
-            audit::verify::exit_code(Some(0))
+            if incomplete {
+                eprintln!(
+                    "audit verification incomplete; local scan finished without reported breaks"
+                );
+                audit::verify::exit_code(None)
+            } else {
+                println!("audit chain verification passed");
+                audit::verify::exit_code(Some(0))
+            }
         }
         Ok(broken) => {
             for issue in &broken {
@@ -727,7 +782,11 @@ async fn verify_audit() -> i32 {
                     issue.reason,
                 );
             }
-            audit::verify::exit_code(Some(broken.len()))
+            if incomplete {
+                audit::verify::EXIT_BROKEN_INCOMPLETE
+            } else {
+                audit::verify::exit_code(Some(broken.len()))
+            }
         }
         Err(error) => {
             for issue in &error.broken {
@@ -751,6 +810,33 @@ async fn verify_audit() -> i32 {
             }
         }
     }
+}
+
+fn parse_audit_checkpoint(line: &str) -> Option<audit::verify::ChainCheckpoint> {
+    let mut fields = line.split(',');
+    let chain_key = uuid::Uuid::parse_str(fields.next()?).ok()?;
+    let last_seq = fields.next()?.parse::<i64>().ok()?;
+    let hash_hex = fields.next()?;
+    if fields.next().is_some()
+        || last_seq <= 0
+        || hash_hex.len() != 64
+        || !hash_hex.bytes().all(|byte| byte.is_ascii_hexdigit())
+    {
+        return None;
+    }
+    let last_hash = hash_hex
+        .as_bytes()
+        .chunks_exact(2)
+        .map(|pair| {
+            let digits = std::str::from_utf8(pair).ok()?;
+            u8::from_str_radix(digits, 16).ok()
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some(audit::verify::ChainCheckpoint {
+        chain_key,
+        last_seq,
+        last_hash,
+    })
 }
 
 const SECRETS_USAGE: &str = "usage: server secrets <action>\n\
@@ -854,6 +940,23 @@ async fn secrets_command(args: &[String]) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn checkpoint_input_rejects_malformed_fields() {
+        let valid = "00000000-0000-0000-0000-000000000001,2,0000000000000000000000000000000000000000000000000000000000000000";
+        assert!(parse_audit_checkpoint(valid).is_some());
+        assert!(parse_audit_checkpoint(
+            "not-a-uuid,2,0000000000000000000000000000000000000000000000000000000000000000"
+        )
+        .is_none());
+        assert!(parse_audit_checkpoint("00000000-0000-0000-0000-000000000001,0,0000000000000000000000000000000000000000000000000000000000000000").is_none());
+        assert!(parse_audit_checkpoint("00000000-0000-0000-0000-000000000001,2,xyz").is_none());
+        assert!(parse_audit_checkpoint(&format!(
+            "00000000-0000-0000-0000-000000000001,2,+{}",
+            "0".repeat(63)
+        ))
+        .is_none());
+    }
 
     #[test]
     fn only_worker_mode_requires_shared_storage() {

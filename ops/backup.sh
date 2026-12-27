@@ -110,6 +110,7 @@ if ! $DRY_RUN; then
 fi
 
 log "Starting backup [target=$TARGET, timestamp=$TIMESTAMP]"
+CHECKPOINT_FAILED=false
 
 # ===========================================================================
 # 1. Mirror objects FIRST (FR-029 consistency: objects before DB)
@@ -128,7 +129,38 @@ if [[ "$TARGET" =~ ^(objects|all)$ ]]; then
 fi
 
 # ===========================================================================
-# 2. Dump and encrypt database SECOND
+# 2. Copy audit chain heads before the database dump. The SELECT is one statement
+#    so each checkpoint represents a single PostgreSQL snapshot.
+# ===========================================================================
+if [[ "$TARGET" =~ ^(db|all)$ ]]; then
+  checkpoint_path="audit-heads/${TIMESTAMP}"
+  log "Creating off-host audit-head checkpoint: ${BACKUP_S3_BUCKET}/${checkpoint_path}"
+  if $DRY_RUN; then
+    echo "[DRY-RUN] psql -c \"COPY public.audit_chain_heads (chain_key, last_seq, last_hash) TO STDOUT WITH (FORMAT csv)\""
+    echo "[DRY-RUN] mc cp <checkpoint> remote/${BACKUP_S3_BUCKET}/${checkpoint_path}"
+  else
+    # This runs as the superuser against a table app_owner controls, so it must not evaluate
+    # anything app_owner can define: COPY refuses views and calls no user functions (a SELECT
+    # would run a view's functions as the superuser). bytea prints as \x<hex>.
+    # The same query message is one transaction: the check holds for the rows COPY reads. A child
+    # table would be left out by COPY but read by the verifier, so it fails the checkpoint too.
+    heads_check="DO \$\$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_class c WHERE c.oid = 'public.audit_chain_heads'::pg_catalog.regclass AND c.relkind = 'r') OR EXISTS (SELECT 1 FROM pg_catalog.pg_inherits i WHERE i.inhparent = 'public.audit_chain_heads'::pg_catalog.regclass) OR (SELECT pg_catalog.count(*) FROM pg_catalog.pg_attribute a WHERE a.attrelid = 'public.audit_chain_heads'::pg_catalog.regclass AND (a.attname, a.atttypid) IN (('chain_key', 'pg_catalog.uuid'::pg_catalog.regtype), ('last_seq', 'pg_catalog.int8'::pg_catalog.regtype), ('last_hash', 'pg_catalog.bytea'::pg_catalog.regtype))) <> 3 THEN RAISE EXCEPTION 'audit_chain_heads was altered'; END IF; END \$\$"
+    if ! PGOPTIONS='-c bytea_output=hex' psql -XAtq -v ON_ERROR_STOP=1 \
+      -c "SET LOCAL search_path = pg_catalog, pg_temp; LOCK TABLE public.audit_chain_heads IN ACCESS SHARE MODE; ${heads_check}; COPY public.audit_chain_heads (chain_key, last_seq, last_hash) TO STDOUT WITH (FORMAT csv)" \
+      | sed 's/,\\x/,/' > "$WORK_DIR/audit-heads-${TIMESTAMP}"; then
+      error "Could not read audit chain heads; continuing database backup without checkpoint"
+      CHECKPOINT_FAILED=true
+    elif ! mc cp "$WORK_DIR/audit-heads-${TIMESTAMP}" "remote/${BACKUP_S3_BUCKET}/${checkpoint_path}"; then
+      error "Could not upload audit-head checkpoint; continuing database backup"
+      CHECKPOINT_FAILED=true
+    else
+      log "Audit-head checkpoint uploaded"
+    fi
+  fi
+fi
+
+# ===========================================================================
+# 3. Dump and encrypt database
 # ===========================================================================
 if [[ "$TARGET" =~ ^(db|all)$ ]]; then
   log "Dumping database to encrypted backup: ${BACKUP_FILENAME}"
@@ -155,9 +187,9 @@ if [[ "$TARGET" =~ ^(db|all)$ ]]; then
 fi
 
 # ===========================================================================
-# 3. Write Prometheus metric (textfile collector)
+# 4. Write Prometheus metric (textfile collector)
 # ===========================================================================
-if ! $DRY_RUN; then
+if ! $DRY_RUN && ! $CHECKPOINT_FAILED; then
   mkdir -p "$(dirname "$METRIC_FILE")"
   cat > "$METRIC_FILE" <<-PROM
 # HELP backup_last_success_timestamp_seconds Unix timestamp of last successful backup
@@ -168,7 +200,7 @@ PROM
 fi
 
 # ===========================================================================
-# 4. Retention pruning (remove backups older than RETENTION_DAYS)
+# 5. Retention pruning (remove backups older than RETENTION_DAYS)
 # ===========================================================================
 if ! $DRY_RUN; then
   log "Pruning backups older than ${RETENTION_DAYS} days"
@@ -202,5 +234,9 @@ if ! $DRY_RUN; then
   done
 fi
 
+if $CHECKPOINT_FAILED; then
+  error "Backup finished, but the audit-head checkpoint failed"
+  exit 1
+fi
 log "Backup completed successfully"
 exit 0

@@ -3,7 +3,11 @@
 use chrono::{DateTime, Utc};
 use std::time::Duration;
 
-use audit::verify::{verify_chain_connection, verify_chains, BrokenLink};
+use audit::verify::{
+    chain_schema_altered, pin_name_resolution, verify_chain_connection,
+    verify_chain_connection_with_checkpoints, verify_chains, BrokenLink, ChainCheckpoint,
+    CANONICAL_V1_SQL,
+};
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -111,6 +115,57 @@ fn assert_issue(issue: BrokenLink, chain: Uuid, seq: Option<i64>, row: Option<Uu
     assert_eq!(issue.seq, seq);
     assert_eq!(issue.audit_row_id, row);
     assert_eq!(issue.reason, reason);
+}
+
+async fn checkpoint(chain: Uuid) -> ChainCheckpoint {
+    let (last_seq, last_hash): (i64, Vec<u8>) =
+        sqlx::query_as("SELECT last_seq,last_hash FROM audit_chain_heads WHERE chain_key=$1")
+            .bind(chain)
+            .fetch_one(&db::testing::seed_pool())
+            .await
+            .unwrap();
+    ChainCheckpoint {
+        chain_key: chain,
+        last_seq,
+        last_hash,
+    }
+}
+
+async fn recalculate_chain(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, chain: Uuid) {
+    let links: Vec<(i64, Uuid)> = sqlx::query_as(
+        "SELECT seq,audit_log_id FROM audit_chain_links WHERE chain_key=$1 ORDER BY seq",
+    )
+    .bind(chain)
+    .fetch_all(&mut **tx)
+    .await
+    .unwrap();
+    let mut previous: Option<Vec<u8>> = None;
+    for (_, id) in links {
+        sqlx::query("UPDATE audit_chain_links SET prev_hash=$2 WHERE audit_log_id=$1")
+            .bind(id)
+            .bind(&previous)
+            .execute(&mut **tx)
+            .await
+            .unwrap();
+        let hash: Vec<u8> = sqlx::query_scalar(
+            "SELECT sha256(COALESCE(l.prev_hash,''::bytea) || audit_chain_canonical_v1(a,l.chain_key,l.seq)) \
+               FROM audit_chain_links l JOIN audit_logs a ON a.id=l.audit_log_id WHERE a.id=$1",
+        )
+        .bind(id).fetch_one(&mut **tx).await.unwrap();
+        sqlx::query("UPDATE audit_chain_links SET hash=$2 WHERE audit_log_id=$1")
+            .bind(id)
+            .bind(&hash)
+            .execute(&mut **tx)
+            .await
+            .unwrap();
+        previous = Some(hash);
+    }
+    sqlx::query("UPDATE audit_chain_heads SET last_hash=$2 WHERE chain_key=$1")
+        .bind(chain)
+        .bind(previous)
+        .execute(&mut **tx)
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
@@ -419,6 +474,335 @@ async fn finite_timestamp_data_error_does_not_hide_another_broken_chain() {
             && issue.audit_row_id == Some(other_id)
             && issue.reason == "recomputed hash mismatch"
     }));
+}
+
+#[tokio::test]
+async fn inline_v1_canonical_expression_matches_the_database_function() {
+    let Some(_pool) = pool().await else { return };
+    let chain = seed_tenant().await;
+    let id = seed_row(chain, "canonical-equivalence").await;
+    let mut tx = db::testing::owner_pool().begin().await.unwrap();
+    db::testing::become_platform(&mut tx).await;
+    let query = format!(
+        "SELECT audit_chain_canonical_v1(a,l.chain_key,l.seq) = {CANONICAL_V1_SQL} \
+         FROM audit_chain_links l JOIN audit_logs a ON a.id=l.audit_log_id WHERE a.id=$1"
+    );
+    let equal: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(query))
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    tx.rollback().await.unwrap();
+    assert!(equal);
+}
+
+#[tokio::test]
+async fn replacing_canonical_function_does_not_hide_a_tampered_row() {
+    let Some(_pool) = pool().await else { return };
+    let chain = seed_tenant().await;
+    let id = seed_row(chain, "function-replacement").await;
+    let mut tx = db::testing::owner_pool().begin().await.unwrap();
+    sqlx::query("CREATE OR REPLACE FUNCTION audit_chain_canonical_v1(p_row audit_logs,p_chain_key uuid,p_seq bigint) RETURNS bytea LANGUAGE sql IMMUTABLE STRICT SET search_path=pg_catalog,public,pg_temp AS $$ SELECT convert_to('masked','UTF8') $$")
+        .execute(&mut *tx).await.unwrap();
+    sqlx::query("ALTER TABLE audit_logs DISABLE TRIGGER audit_logs_append_only")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    db::testing::become_platform(&mut tx).await;
+    sqlx::query("UPDATE audit_logs SET action='changed-after-replacing-function' WHERE id=$1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let issue = verify_chain_connection(&mut tx, chain)
+        .await
+        .unwrap()
+        .unwrap();
+    tx.rollback().await.unwrap();
+    assert_issue(issue, chain, Some(1), Some(id), "recomputed hash mismatch");
+}
+
+#[tokio::test]
+async fn shadowed_builtin_does_not_hide_a_tampered_row() {
+    let Some(_pool) = pool().await else { return };
+    let chain = seed_tenant().await;
+    let id = seed_row(chain, "shadowed-builtin").await;
+    let mut tx = db::testing::owner_pool().begin().await.unwrap();
+    db::testing::become_platform(&mut tx).await;
+    // The bytes the untouched row hashes to; a shadowing convert_to hands them back forever.
+    let original: String = sqlx::query_scalar(
+        "SELECT encode(audit_chain_canonical_v1(a,l.chain_key,l.seq),'hex') \
+         FROM audit_chain_links l JOIN audit_logs a ON a.id=l.audit_log_id WHERE a.id=$1",
+    )
+    .bind(id)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    db::testing::become_owner(&mut tx).await;
+    // `original` is hex read from the database, so it is safe to splice into the DDL.
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "CREATE FUNCTION public.convert_to(text, name) RETURNS bytea LANGUAGE sql \
+         AS $$ SELECT pg_catalog.decode('{original}', 'hex') $$"
+    )))
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    sqlx::query("ALTER TABLE audit_logs DISABLE TRIGGER audit_logs_append_only")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    db::testing::become_platform(&mut tx).await;
+    sqlx::query("UPDATE audit_logs SET action='changed-behind-a-shadow' WHERE id=$1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query("SET LOCAL search_path = public, pg_catalog")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    pin_name_resolution(&mut tx).await.unwrap();
+    let issue = verify_chain_connection(&mut tx, chain)
+        .await
+        .unwrap()
+        .unwrap();
+    tx.rollback().await.unwrap();
+    assert_issue(issue, chain, Some(1), Some(id), "recomputed hash mismatch");
+}
+
+#[tokio::test]
+async fn altered_chain_tables_are_reported() {
+    let Some(_pool) = pool().await else { return };
+    for statements in [
+        &["CREATE TABLE public.heads_child () INHERITS (public.audit_chain_heads)"][..],
+        &[
+            "CREATE DOMAIN public.sneaky_text AS text",
+            "ALTER TABLE audit_logs ALTER COLUMN action TYPE public.sneaky_text",
+        ][..],
+        &[
+            "ALTER TABLE audit_chain_heads RENAME TO heads_real",
+            "CREATE VIEW audit_chain_heads AS SELECT * FROM heads_real",
+        ][..],
+    ] {
+        let mut tx = db::testing::owner_pool().begin().await.unwrap();
+        assert!(!chain_schema_altered(&mut tx).await.unwrap());
+        for statement in statements {
+            sqlx::query(*statement).execute(&mut *tx).await.unwrap();
+        }
+        assert!(
+            chain_schema_altered(&mut tx).await.unwrap(),
+            "{statements:?}"
+        );
+        tx.rollback().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn off_host_checkpoint_catches_fully_recomputed_chain() {
+    let Some(_pool) = pool().await else { return };
+    let chain = seed_tenant().await;
+    seed_row(chain, "recomputed-checkpoint-head").await;
+    let id = seed_row(chain, "recomputed-checkpoint").await;
+    seed_row(chain, "recomputed-checkpoint-tail").await;
+    let saved = checkpoint(chain).await;
+    let mut tx = db::testing::owner_pool().begin().await.unwrap();
+    sqlx::query("ALTER TABLE audit_logs DISABLE TRIGGER audit_logs_append_only")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query("ALTER TABLE audit_chain_links DISABLE TRIGGER audit_chain_links_append_only")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query("GRANT UPDATE ON audit_chain_links,audit_chain_heads TO app_platform")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    db::testing::become_platform(&mut tx).await;
+    sqlx::query("UPDATE audit_logs SET action='recomputed' WHERE id=$1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    recalculate_chain(&mut tx, chain).await;
+    let issue = verify_chain_connection_with_checkpoints(&mut tx, chain, &[&saved])
+        .await
+        .unwrap()
+        .unwrap();
+    tx.rollback().await.unwrap();
+    assert_issue(issue, chain, Some(3), None, "checkpoint hash mismatch");
+}
+
+#[tokio::test]
+async fn off_host_checkpoint_catches_removed_tail_with_rewritten_head() {
+    let Some(_pool) = pool().await else { return };
+    let chain = seed_tenant().await;
+    seed_row(chain, "checkpoint-tail-one").await;
+    let tail_id = seed_row(chain, "checkpoint-tail-two").await;
+    let saved = checkpoint(chain).await;
+    let mut tx = db::testing::owner_pool().begin().await.unwrap();
+    sqlx::query("ALTER TABLE audit_chain_links DISABLE TRIGGER audit_chain_links_append_only")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query(
+        "ALTER TABLE audit_chain_links DROP CONSTRAINT audit_chain_links_audit_log_id_fkey",
+    )
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    sqlx::query("GRANT DELETE,UPDATE ON audit_chain_links,audit_chain_heads TO app_platform")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query("ALTER TABLE audit_logs DISABLE TRIGGER audit_logs_append_only")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query("GRANT DELETE ON audit_logs TO app_platform")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    db::testing::become_platform(&mut tx).await;
+    sqlx::query("DELETE FROM audit_chain_links WHERE audit_log_id=$1")
+        .bind(tail_id)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM audit_logs WHERE id=$1")
+        .bind(tail_id)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE audit_chain_heads SET last_seq=1,last_hash=(SELECT hash FROM audit_chain_links WHERE chain_key=$1 AND seq=1) WHERE chain_key=$1").bind(chain).execute(&mut *tx).await.unwrap();
+    let issue = verify_chain_connection_with_checkpoints(&mut tx, chain, &[&saved])
+        .await
+        .unwrap()
+        .unwrap();
+    tx.rollback().await.unwrap();
+    assert_issue(issue, chain, Some(2), None, "checkpoint tail is missing");
+}
+
+#[tokio::test]
+async fn off_host_checkpoint_catches_wholly_deleted_chain() {
+    let Some(_pool) = pool().await else { return };
+    let chain = seed_tenant().await;
+    let id = seed_row(chain, "deleted-checkpoint-chain").await;
+    let saved = checkpoint(chain).await;
+    let mut tx = db::testing::owner_pool().begin().await.unwrap();
+    sqlx::query("ALTER TABLE audit_logs DISABLE TRIGGER audit_logs_append_only")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query("ALTER TABLE audit_chain_links DISABLE TRIGGER audit_chain_links_append_only")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query(
+        "ALTER TABLE audit_chain_links DROP CONSTRAINT audit_chain_links_audit_log_id_fkey",
+    )
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    sqlx::query("GRANT DELETE ON audit_logs,audit_chain_links,audit_chain_heads TO app_platform")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    db::testing::become_platform(&mut tx).await;
+    sqlx::query("DELETE FROM audit_chain_links WHERE chain_key=$1")
+        .bind(chain)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM audit_chain_heads WHERE chain_key=$1")
+        .bind(chain)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM audit_logs WHERE id=$1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let issue = verify_chain_connection_with_checkpoints(&mut tx, chain, &[&saved])
+        .await
+        .unwrap()
+        .unwrap();
+    let zero_sequence = ChainCheckpoint {
+        chain_key: chain,
+        last_seq: 0,
+        last_hash: Vec::new(),
+    };
+    let zero_issue = verify_chain_connection_with_checkpoints(&mut tx, chain, &[&zero_sequence])
+        .await
+        .unwrap()
+        .unwrap();
+    tx.rollback().await.unwrap();
+    assert_issue(issue, chain, Some(1), None, "checkpoint chain is missing");
+    assert_issue(
+        zero_issue,
+        chain,
+        Some(0),
+        None,
+        "checkpoint chain is missing",
+    );
+}
+
+#[tokio::test]
+async fn checkpoint_allows_growth_and_checks_older_checkpoints_too() {
+    let Some(_pool) = pool().await else { return };
+    let chain = seed_tenant().await;
+    let id = seed_row(chain, "checkpoint-growth-one").await;
+    let first = checkpoint(chain).await;
+    seed_row(chain, "checkpoint-growth-two").await;
+    let mut tx = db::testing::owner_pool().begin().await.unwrap();
+    db::testing::become_platform(&mut tx).await;
+    assert!(
+        verify_chain_connection_with_checkpoints(&mut tx, chain, &[&first])
+            .await
+            .unwrap()
+            .is_none()
+    );
+    tx.rollback().await.unwrap();
+
+    let mut tamper_tx = db::testing::owner_pool().begin().await.unwrap();
+    sqlx::query("ALTER TABLE audit_logs DISABLE TRIGGER audit_logs_append_only")
+        .execute(&mut *tamper_tx)
+        .await
+        .unwrap();
+    sqlx::query("ALTER TABLE audit_chain_links DISABLE TRIGGER audit_chain_links_append_only")
+        .execute(&mut *tamper_tx)
+        .await
+        .unwrap();
+    sqlx::query("GRANT UPDATE ON audit_chain_links,audit_chain_heads TO app_platform")
+        .execute(&mut *tamper_tx)
+        .await
+        .unwrap();
+    db::testing::become_platform(&mut tamper_tx).await;
+    sqlx::query("UPDATE audit_logs SET action='newest-checkpoint' WHERE id=$1")
+        .bind(id)
+        .execute(&mut *tamper_tx)
+        .await
+        .unwrap();
+    recalculate_chain(&mut tamper_tx, chain).await;
+    // The older checkpoint remains evidence even if a newer checkpoint matches the rewritten chain.
+    let (newest_seq, newest_hash): (i64, Vec<u8>) =
+        sqlx::query_as("SELECT last_seq,last_hash FROM audit_chain_heads WHERE chain_key=$1")
+            .bind(chain)
+            .fetch_one(&mut *tamper_tx)
+            .await
+            .unwrap();
+    let newest = ChainCheckpoint {
+        chain_key: chain,
+        last_seq: newest_seq,
+        last_hash: newest_hash,
+    };
+    let issue = verify_chain_connection_with_checkpoints(&mut tamper_tx, chain, &[&first, &newest])
+        .await
+        .unwrap()
+        .unwrap();
+    tamper_tx.rollback().await.unwrap();
+    assert_issue(issue, chain, Some(1), None, "checkpoint hash mismatch");
 }
 
 #[tokio::test]
