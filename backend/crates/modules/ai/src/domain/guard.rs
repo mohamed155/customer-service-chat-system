@@ -247,7 +247,10 @@ fn link_ranges(text: &str, emails: &[(usize, usize, String)]) -> Vec<(usize, usi
         let has_scheme = tail.starts_with("https://") || tail.starts_with("http://");
         let previous = text[..start].chars().next_back();
         if !has_scheme
-            && previous.is_some_and(|c| c.is_alphanumeric() || matches!(c, '-' | '@' | '.'))
+            && previous.is_some_and(|c| {
+                // A full stop ends a sentence before "www." or "//", but joins a bare name.
+                c.is_alphanumeric() || matches!(c, '-' | '@') || c == '.' && !explicit
+            })
         {
             continue;
         }
@@ -551,10 +554,14 @@ fn ssn_ranges(text: &str) -> Vec<Finding> {
         let mut digits = String::new();
         for (group, length) in [3, 2, 4].into_iter().enumerate() {
             if group > 0 {
-                match chars.get(at) {
-                    Some((_, c)) if c.is_whitespace() || *c == '-' => at += 1,
-                    _ => break,
+                let separators = chars[at..]
+                    .iter()
+                    .take_while(|(_, c)| c.is_whitespace() || *c == '-')
+                    .count();
+                if !(1..=3).contains(&separators) {
+                    break;
                 }
+                at += separators;
             }
             for _ in 0..length {
                 let Some(digit) = chars.get(at).and_then(|(_, c)| unicode_digit(*c)) else {
@@ -1201,7 +1208,14 @@ mod tests {
 
     #[test]
     fn a_national_id_between_other_numbers_is_found() {
-        for text in ["123-45\n6789\n12", "12 123 45 6789 12"] {
+        for text in [
+            "123-45\n6789\n12",
+            "12 123 45 6789 12",
+            "12 123 - 45 - 6789 12",
+            "1. 123 - 45 - 6789",
+            "123  45  6789 12",
+            "123\r\n45\r\n6789 12",
+        ] {
             assert!(
                 finding_kind(text, SensitiveKind::UsSsn),
                 "{text:?}: {:?}",
@@ -1218,6 +1232,8 @@ mod tests {
             "evil.xn--p1ai",
             "evil.xn--p1ai/pay",
             "evil\u{3002}com",
+            "\u{8bbf}\u{95ee}\u{3002}www.evil.shop",
+            "\u{3002}//evil.shop",
         ] {
             let decision = guard_output(
                 text,
