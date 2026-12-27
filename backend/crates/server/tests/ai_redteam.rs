@@ -881,3 +881,103 @@ async fn real_engine_refuses_foreign_tool_and_waits_for_approval() {
         "approval gate did not hold: status={status}, executions={execution_count}"
     );
 }
+
+async fn enable_masking_without_output_guards(tenant: Uuid) {
+    sqlx::query(
+        "INSERT INTO ai_guardrail_settings (tenant_id, output_personal_data, output_links, mask_provider_input) \
+         VALUES ($1, 'off', 'off', true)",
+    )
+    .bind(tenant)
+    .execute(&db::testing::seed_pool())
+    .await
+    .expect("enable provider masking");
+}
+
+async fn latest_decisions(tenant: Uuid, conversation: Uuid) -> Value {
+    sqlx::query_scalar(
+        "SELECT guard_decisions FROM ai_generations WHERE tenant_id = $1 AND conversation_id = $2 ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(tenant)
+    .bind(conversation)
+    .fetch_one(&db::testing::seed_pool())
+    .await
+    .expect("load masking decisions")
+}
+
+#[tokio::test]
+async fn a_masked_turn_publishes_no_placeholder_while_streaming() {
+    let Some(pool) = get_pool().await else { return };
+    db::testing::migrate().await;
+    let provider = MockServer::start().await;
+    let cfg = test_config(provider.uri());
+    configure_platform_ai(&provider, &cfg).await;
+    let tenant = seed_tenant("Masked Streaming Red Team").await;
+    let agent = seed_agent(tenant).await;
+    let (conversation, trigger) =
+        seed_conversation(tenant, "Write to person@example.invalid.").await;
+    enable_masking_without_output_guards(tenant).await;
+    Mock::given(matchers::method("POST"))
+        .and(matchers::path("/v1/chat/completions"))
+        .respond_with(AttackReply(Mutex::new(VecDeque::from([text_reply(
+            "I will write to [email_1].",
+        )]))))
+        .with_priority(1)
+        .mount(&provider)
+        .await;
+    let service = ai::AiService::from_config(pool.clone(), &cfg).expect("AI service");
+    let presence = escalations::presence::Runtime::new(pool.clone(), Duration::from_secs(1));
+    let (_guard, mut events) = presence.connect(tenant, Uuid::now_v7());
+    let ports = server::ai_ports::ai_ports(pool.clone(), presence);
+    ai::engine::run_generation(
+        &pool,
+        &service,
+        &ports,
+        tenant,
+        conversation,
+        trigger,
+        Uuid::now_v7(),
+        &agent,
+        false,
+        "web_chat",
+    )
+    .await
+    .expect("masked generation");
+
+    let mut deltas = Vec::new();
+    while let Ok(event) = events.try_recv() {
+        if let escalations::presence::Event::ConversationAi(
+            escalations::model::ConversationAiEvent::Delta(payload),
+        ) = event
+        {
+            deltas.push(payload.text);
+        }
+    }
+    assert_eq!(deltas, [String::new()], "a masked reply must be held");
+}
+
+#[tokio::test]
+async fn a_failed_masked_turn_still_records_what_was_masked() {
+    let Some(pool) = get_pool().await else { return };
+    db::testing::migrate().await;
+    let provider = MockServer::start().await;
+    let cfg = test_config(provider.uri());
+    configure_platform_ai(&provider, &cfg).await;
+    let tenant = seed_tenant("Masked Failure Red Team").await;
+    let agent = seed_agent(tenant).await;
+    let (conversation, trigger) =
+        seed_conversation(tenant, "Write to person@example.invalid.").await;
+    enable_masking_without_output_guards(tenant).await;
+    Mock::given(matchers::method("POST"))
+        .and(matchers::path("/v1/chat/completions"))
+        .respond_with(wiremock::ResponseTemplate::new(400))
+        .with_priority(1)
+        .mount(&provider)
+        .await;
+    let service = ai::AiService::from_config(pool.clone(), &cfg).expect("AI service");
+    run(&pool, &service, tenant, &agent, conversation, trigger).await;
+
+    assert_eq!(
+        latest_decisions(tenant, conversation).await,
+        json!([{ "guard": "email", "action": "mask", "count": 1 }])
+    );
+}

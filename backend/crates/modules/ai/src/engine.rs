@@ -25,7 +25,8 @@ pub struct BroadcastCtx {
     pub conversation_id: Uuid,
     pub generation_id: Uuid,
     pub trigger_message_id: Uuid,
-    pub output_guard_enabled: bool,
+    /// Set when the reply is checked or restored before anyone may see it.
+    pub hold_deltas: bool,
 }
 
 /// Output of [`assemble_context`]: the prepared `AiInput` plus metadata about
@@ -488,7 +489,7 @@ async fn generate(
                     // Broadcast delta (throttled ~4/s) when context is provided
                     if let Some(bc) = broadcast_ctx {
                         let now = Instant::now();
-                        if bc.output_guard_enabled && !guard_marker_published {
+                        if bc.hold_deltas && !guard_marker_published {
                             guard_marker_published = true;
                             bc.ports.realtime.publish(
                                 bc.tenant_id,
@@ -500,7 +501,7 @@ async fn generate(
                                     },
                                 ),
                             );
-                        } else if !bc.output_guard_enabled
+                        } else if !bc.hold_deltas
                             && now.duration_since(last_broadcast) >= Duration::from_millis(250)
                         {
                             last_broadcast = now;
@@ -740,7 +741,7 @@ pub async fn run_generation(
         conversation_id,
         generation_id,
         trigger_message_id,
-        output_guard_enabled: guard_settings.output_guard_enabled(),
+        hold_deltas: guard_settings.output_guard_enabled() || assembled.masking_enabled,
     };
 
     let mut provided_values =
@@ -1382,7 +1383,12 @@ pub async fn run_generation(
                 request_id: None,
                 created_at: Some(chrono::Utc::now()),
             };
-            let _ = generation_record::insert(pool, &rec).await;
+            let decisions = with_mask_decisions(
+                serde_json::json!([]),
+                &assembled.masker,
+                assembled.masking_enabled,
+            );
+            let _ = generation_record::insert_with_decisions(pool, &rec, &decisions).await;
 
             ports.realtime.publish(
                 tenant_id,
@@ -1535,7 +1541,12 @@ pub async fn run_generation(
                 request_id: None,
                 created_at: Some(chrono::Utc::now()),
             };
-            let _ = generation_record::insert(pool, &rec).await;
+            let decisions = with_mask_decisions(
+                serde_json::json!([]),
+                &assembled.masker,
+                assembled.masking_enabled,
+            );
+            let _ = generation_record::insert_with_decisions(pool, &rec, &decisions).await;
 
             if matches!(outcome, GenerationOutcome::Failed) {
                 crate::outbox::emit_response_failed(
@@ -1835,7 +1846,12 @@ pub async fn run_followup_generation(
                 request_id: None,
                 created_at: Some(chrono::Utc::now()),
             };
-            let _ = generation_record::insert(pool, &rec).await;
+            let decisions = with_mask_decisions(
+                serde_json::json!([]),
+                &assembled.masker,
+                assembled.masking_enabled,
+            );
+            let _ = generation_record::insert_with_decisions(pool, &rec, &decisions).await;
 
             crate::outbox::emit_response_failed(
                 pool,

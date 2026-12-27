@@ -24,6 +24,7 @@ Architecture §10.1 (pre- and post-guards) and §10.5 (output filters).
   history, profile name, knowledge query, tool results, replayed tool arguments and summaries.
   Email and phone placeholders are restored in tool arguments before validation; cards never are.
   Placeholders in a reply are restored for email and phone before the output guard runs.
+  A masked reply publishes no partial text, so a placeholder is never shown.
 - **FR-006 Abuse.** Threats, self-harm and severe abuse phrases, plus the tenant's own terms, produce
   a safe reply or an escalation, as the tenant chooses. A request for a human still escalates first.
   Matching is by phrase and covers English only, apart from tenant terms.

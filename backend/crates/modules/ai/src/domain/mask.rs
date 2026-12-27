@@ -45,6 +45,8 @@ pub struct Masker {
     placeholders: HashMap<(PlaceholderKind, String), String>,
     restorable: HashMap<String, String>,
     next_index: BTreeMap<PlaceholderKind, usize>,
+    /// Typed text that looks like a placeholder already handed out, mapped to its stand-in.
+    literals: HashMap<String, String>,
     /// Placeholder-shaped text seen in the input, which is never handed out.
     reserved: HashSet<String>,
 }
@@ -73,7 +75,7 @@ impl Masker {
         let mut masked = String::with_capacity(text.len());
         let mut cursor = 0;
         for (start, end, matches) in spans {
-            masked.push_str(&self.escape_colliding_placeholders(&text[cursor..start]));
+            masked.push_str(&self.replace_colliding_placeholders(&text[cursor..start]));
             let kind = matches
                 .iter()
                 .filter_map(|finding| kind_for(finding.kind))
@@ -97,7 +99,7 @@ impl Masker {
             }
             cursor = end;
         }
-        masked.push_str(&self.escape_colliding_placeholders(&text[cursor..]));
+        masked.push_str(&self.replace_colliding_placeholders(&text[cursor..]));
         masked
     }
 
@@ -125,19 +127,8 @@ impl Masker {
         let mut cursor = 0;
         while let Some((start, end)) = next_token(text, cursor) {
             let token = &text[start..end];
-            let original = self.restorable.get(token);
-            // "[[email_1]]" is a placeholder-shaped text somebody typed: drop one bracket pair.
-            if original.is_some()
-                && text[cursor..start].ends_with('[')
-                && text[end..].starts_with(']')
-            {
-                restored.push_str(&text[cursor..start - 1]);
-                restored.push_str(token);
-                cursor = end + 1;
-                continue;
-            }
             restored.push_str(&text[cursor..start]);
-            restored.push_str(original.map_or(token, String::as_str));
+            restored.push_str(self.restorable.get(token).map_or(token, String::as_str));
             cursor = end;
         }
         restored.push_str(&text[cursor..]);
@@ -167,14 +158,7 @@ impl Masker {
             return existing.clone();
         }
 
-        let next = self.next_index.entry(kind).or_default();
-        let placeholder = loop {
-            *next += 1;
-            let candidate = format!("[{}_{}]", kind.label(), *next);
-            if !self.reserved.contains(&candidate) {
-                break candidate;
-            }
-        };
+        let placeholder = self.next_placeholder(kind);
         self.placeholders.insert(key, placeholder.clone());
         if kind.restorable() {
             self.restorable
@@ -183,23 +167,47 @@ impl Masker {
         placeholder
     }
 
-    fn escape_colliding_placeholders(&self, text: &str) -> String {
-        let mut escaped = String::with_capacity(text.len());
+    fn next_placeholder(&mut self, kind: PlaceholderKind) -> String {
+        let next = self.next_index.entry(kind).or_default();
+        loop {
+            *next += 1;
+            let candidate = format!("[{}_{}]", kind.label(), *next);
+            if !self.reserved.contains(&candidate) {
+                break candidate;
+            }
+        }
+    }
+
+    /// Text that was typed after its token was handed out gets a stand-in of its own, so that
+    /// restoring gives back the typed text. Brackets around a real value stay untouched.
+    fn replace_colliding_placeholders(&mut self, text: &str) -> String {
+        let mut replaced = String::with_capacity(text.len());
         let mut cursor = 0;
         while let Some((start, end)) = next_token(text, cursor) {
             let token = &text[start..end];
-            escaped.push_str(&text[cursor..start]);
-            if self.restorable.contains_key(token) {
-                escaped.push('[');
-                escaped.push_str(token);
-                escaped.push(']');
-            } else {
-                escaped.push_str(token);
+            replaced.push_str(&text[cursor..start]);
+            let kind = token[1..token.len() - 1]
+                .rsplit_once('_')
+                .and_then(|(label, _)| PlaceholderKind::from_label(label));
+            match kind.filter(|_| self.restorable.contains_key(token)) {
+                Some(kind) => {
+                    let stand_in = match self.literals.get(token) {
+                        Some(existing) => existing.clone(),
+                        None => {
+                            let stand_in = self.next_placeholder(kind);
+                            self.literals.insert(token.to_string(), stand_in.clone());
+                            self.restorable.insert(stand_in.clone(), token.to_string());
+                            stand_in
+                        }
+                    };
+                    replaced.push_str(&stand_in);
+                }
+                None => replaced.push_str(token),
             }
             cursor = end;
         }
-        escaped.push_str(&text[cursor..]);
-        escaped
+        replaced.push_str(&text[cursor..]);
+        replaced
     }
 
     fn reserve_placeholders(&mut self, text: &str) {
@@ -209,7 +217,7 @@ impl Masker {
             let is_placeholder = token[1..token.len() - 1]
                 .rsplit_once('_')
                 .is_some_and(|(label, _)| PlaceholderKind::from_label(label).is_some());
-            // A token this turn already handed out is escaped instead.
+            // A token this turn already handed out gets a stand-in instead.
             if is_placeholder && !self.restorable.contains_key(token) {
                 self.reserved.insert(token.to_string());
             }
@@ -335,11 +343,20 @@ mod tests {
         let mut masker = Masker::default();
         assert_eq!(masker.mask("person@example.invalid"), "[email_1]");
         let masked = masker.mask("A customer typed [email_1] and [[note]].");
-        assert_eq!(masked, "A customer typed [[email_1]] and [[note]].");
+        assert_eq!(masked, "A customer typed [email_2] and [[note]].");
         assert_eq!(
             masker.restore(&masked),
             "A customer typed [email_1] and [[note]]."
         );
+    }
+
+    #[test]
+    fn brackets_around_a_real_value_survive_the_round_trip() {
+        let mut masker = Masker::default();
+        let typed = "Jane [person@example.invalid] [+1 (202) 555-0147]";
+        let masked = masker.mask(typed);
+        assert_eq!(masked, "Jane [[email_1]] [[phone_1]]");
+        assert_eq!(masker.restore(&masked), typed);
     }
 
     #[test]
