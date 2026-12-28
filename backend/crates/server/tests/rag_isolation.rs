@@ -121,9 +121,7 @@ async fn retrieve_for_tenant(
         .await
         .unwrap();
     sqlx::query_as::<_, (Uuid, Uuid, Uuid, f64)>(
-        "SELECT candidates.chunk_id, candidates.item_id, candidates.tenant_id, \
-                1 - candidates.distance AS similarity \
-         FROM ( \
+        "WITH candidates AS MATERIALIZED ( \
              SELECT kc.id AS chunk_id, kc.item_id, kc.tenant_id, \
                     kc.embedding <=> $2::vector AS distance \
              FROM knowledge_chunks kc \
@@ -134,9 +132,11 @@ async fn retrieve_for_tenant(
                AND ki.status = 'published' \
              ORDER BY kc.embedding <=> $2::vector ASC \
              LIMIT $4 \
-         ) AS candidates \
-         WHERE 1 - candidates.distance >= $3 \
-         ORDER BY candidates.distance ASC",
+         ) \
+         SELECT chunk_id, item_id, tenant_id, 1 - distance AS similarity \
+         FROM candidates \
+         WHERE 1 - distance >= $3 \
+         ORDER BY distance + 0",
     )
     .bind(tenant_id)
     .bind(v)

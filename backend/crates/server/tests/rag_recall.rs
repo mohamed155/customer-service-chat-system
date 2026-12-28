@@ -403,10 +403,7 @@ async fn retrieval_threshold_order_query_settings_and_hnsw_plan() {
     }
     let plan: Vec<String> = sqlx::query_scalar(
         "EXPLAIN \
-         SELECT candidates.chunk_id, candidates.item_id, candidates.tenant_id, \
-                candidates.content, candidates.content_hash, \
-                1 - candidates.distance AS similarity, candidates.item_title \
-         FROM ( \
+         WITH candidates AS MATERIALIZED ( \
              SELECT kc.id AS chunk_id, kc.item_id, kc.tenant_id, kc.content, \
                     kc.content_hash, ki.title AS item_title, \
                     kc.embedding <=> $2::vector AS distance \
@@ -416,9 +413,12 @@ async fn retrieval_threshold_order_query_settings_and_hnsw_plan() {
              WHERE kc.tenant_id = $1 AND ki.status = 'published' \
              ORDER BY kc.embedding <=> $2::vector ASC \
              LIMIT $4 \
-         ) AS candidates \
-         WHERE 1 - candidates.distance >= $3 \
-         ORDER BY candidates.distance ASC",
+         ) \
+         SELECT chunk_id, item_id, tenant_id, content, content_hash, \
+                1 - distance AS similarity, item_title \
+         FROM candidates \
+         WHERE 1 - distance >= $3 \
+         ORDER BY distance + 0",
     )
     .bind(tenant_id)
     .bind(fmt_vec(&query_vector()))

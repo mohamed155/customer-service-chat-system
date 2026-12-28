@@ -35,15 +35,10 @@ pub async fn search(
             .collect::<Vec<_>>()
             .join(",");
 
+        // `relaxed_order` can return rows slightly out of order. The materialized CTE and the
+        // `+ 0` make PostgreSQL sort them again instead of trusting the index order.
         sqlx::query_as::<_, RetrievedChunk>(
-            "SELECT candidates.chunk_id, \
-                    candidates.item_id, \
-                    candidates.tenant_id, \
-                    candidates.content, \
-                    candidates.content_hash, \
-                    1 - candidates.distance AS similarity, \
-                    candidates.item_title \
-             FROM ( \
+            "WITH candidates AS MATERIALIZED ( \
                  SELECT kc.id AS chunk_id, \
                         kc.item_id, \
                         kc.tenant_id, \
@@ -59,9 +54,12 @@ pub async fn search(
                    AND ki.status = 'published' \
                  ORDER BY kc.embedding <=> $2::vector ASC \
                  LIMIT $4 \
-             ) AS candidates \
-             WHERE 1 - candidates.distance >= $3 \
-             ORDER BY candidates.distance ASC",
+             ) \
+             SELECT chunk_id, item_id, tenant_id, content, content_hash, \
+                    1 - distance AS similarity, item_title \
+             FROM candidates \
+             WHERE 1 - distance >= $3 \
+             ORDER BY distance + 0",
         )
         .bind(tenant_id)
         .bind(format!("[{vec_str}]"))
