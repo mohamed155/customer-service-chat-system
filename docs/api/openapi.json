@@ -1,6 +1,14 @@
 {
   "components": {
     "schemas": {
+      "AbuseAction": {
+        "enum": [
+          "off",
+          "safe_reply",
+          "escalate"
+        ],
+        "type": "string"
+      },
       "AcceptInvitationPayload": {
         "additionalProperties": false,
         "properties": {
@@ -3046,6 +3054,15 @@
       },
       "GuardrailSettings": {
         "properties": {
+          "abuseAction": {
+            "$ref": "#/components/schemas/AbuseAction"
+          },
+          "abuseTerms": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "linkAllowlist": {
             "items": {
               "type": "string"
@@ -3071,6 +3088,8 @@
           "outputLinks",
           "linkAllowlist",
           "maskProviderInput",
+          "abuseAction",
+          "abuseTerms",
           "version"
         ],
         "type": "object"
@@ -3078,6 +3097,25 @@
       "GuardrailSettingsPayload": {
         "additionalProperties": false,
         "properties": {
+          "abuseAction": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AbuseAction"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "abuseTerms": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "linkAllowlist": {
             "items": {
               "type": "string"

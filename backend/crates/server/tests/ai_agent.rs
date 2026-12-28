@@ -3048,6 +3048,8 @@ async fn guardrail_settings_use_agent_permissions_audit_changes_and_reject_stale
     let owner_defaults = body_json(owner_get).await;
     assert_eq!(owner_defaults["outputPersonalData"], "redact");
     assert_eq!(owner_defaults["maskProviderInput"], false);
+    assert_eq!(owner_defaults["abuseAction"], "off");
+    assert_eq!(owner_defaults["abuseTerms"], serde_json::json!([]));
     let payload = |version| {
         serde_json::json!({
             "outputPersonalData": "block",
@@ -3058,6 +3060,8 @@ async fn guardrail_settings_use_agent_permissions_audit_changes_and_reject_stale
     };
     let mut first_payload = payload(0);
     first_payload["maskProviderInput"] = serde_json::json!(true);
+    first_payload["abuseAction"] = serde_json::json!("safe_reply");
+    first_payload["abuseTerms"] = serde_json::json!(["  local phrase  "]);
     let first = send(
         &state,
         json_put(
@@ -3073,6 +3077,11 @@ async fn guardrail_settings_use_agent_permissions_audit_changes_and_reject_stale
     assert_eq!(first_body["version"], 1);
     assert_eq!(first_body["linkAllowlist"][0], "docs.example.invalid");
     assert_eq!(first_body["maskProviderInput"], true);
+    assert_eq!(first_body["abuseAction"], "safe_reply");
+    assert_eq!(
+        first_body["abuseTerms"],
+        serde_json::json!(["local phrase"])
+    );
     let second = send(
         &state,
         json_put(
@@ -3087,6 +3096,43 @@ async fn guardrail_settings_use_agent_permissions_audit_changes_and_reject_stale
     let second_body = body_json(second).await;
     assert_eq!(second_body["version"], 2);
     assert_eq!(second_body["maskProviderInput"], true);
+    assert_eq!(second_body["abuseAction"], "safe_reply");
+    assert_eq!(
+        second_body["abuseTerms"],
+        serde_json::json!(["local phrase"])
+    );
+    let mut invalid_action = payload(2);
+    invalid_action["abuseAction"] = serde_json::json!("invalid");
+    let invalid_action_response = send(
+        &state,
+        json_put(
+            "/api/v1/tenant/ai/guardrails",
+            owner_id,
+            tenant_id,
+            invalid_action,
+        ),
+    )
+    .await;
+    assert_eq!(
+        invalid_action_response.status(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    let mut invalid_term = payload(2);
+    invalid_term["abuseTerms"] = serde_json::json!(["!"]);
+    let invalid_term_response = send(
+        &state,
+        json_put(
+            "/api/v1/tenant/ai/guardrails",
+            owner_id,
+            tenant_id,
+            invalid_term,
+        ),
+    )
+    .await;
+    assert_eq!(
+        invalid_term_response.status(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
     let stale = send(
         &state,
         json_put(
@@ -3109,6 +3155,9 @@ async fn guardrail_settings_use_agent_permissions_audit_changes_and_reject_stale
     assert_eq!(action, "ai.guardrails.updated");
     assert_eq!(actor, Some(owner_id));
     assert_eq!(details["mask_provider_input"], true);
+    assert_eq!(details["abuse_action"], "safe_reply");
+    assert_eq!(details["abuse_terms_count"], 1);
+    assert!(details.to_string().find("local phrase").is_none());
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════

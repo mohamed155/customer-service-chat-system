@@ -2794,6 +2794,8 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
   schemas: {
+    /** @enum {string} */
+    AbuseAction: 'off' | 'safe_reply' | 'escalate';
     AcceptInvitationPayload: {
       displayName?: string | null;
       password?: string | null;
@@ -3738,6 +3740,8 @@ export interface components {
       message: string;
     };
     GuardrailSettings: {
+      abuseAction: components['schemas']['AbuseAction'];
+      abuseTerms: string[];
       linkAllowlist: string[];
       maskProviderInput: boolean;
       outputLinks: components['schemas']['SettingMode'];
@@ -3746,6 +3750,8 @@ export interface components {
       version: number;
     };
     GuardrailSettingsPayload: {
+      abuseAction?: components['schemas']['AbuseAction'] | null;
+      abuseTerms?: string[] | null;
       linkAllowlist: string[];
       maskProviderInput?: boolean | null;
       outputLinks: components['schemas']['SettingMode'];
