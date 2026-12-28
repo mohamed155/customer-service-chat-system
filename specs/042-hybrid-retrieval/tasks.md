@@ -7,7 +7,7 @@
 
 ## Slice 2: measurement
 
-- [ ] T002 Identifier questions in the golden set and a recorded vector-only baseline
+- [x] T002 Identifier questions in the golden set and a recorded vector-only baseline
 
 ## Slice 3: hybrid search
 

@@ -1,6 +1,18 @@
 {
-  "recall_at_5": 0.6521,
-  "mean_reciprocal_rank": 0.6521,
-  "citation_precision": 0.7272,
-  "unanswerable_no_source": 0.6
+  "original": {
+    "recall_at_5": 0.6521,
+    "mean_reciprocal_rank": 0.6304,
+    "citation_precision": 0.6153,
+    "unanswerable_no_source": 0.4
+  },
+  "new_groups": {
+    "idn": {
+      "recall_at_5": 0.625,
+      "mean_reciprocal_rank": 0.625,
+      "citation_precision": 0.625
+    },
+    "idnone": {
+      "unanswerable_no_source": 0.0
+    }
+  }
 }

@@ -47,21 +47,47 @@ struct Metrics {
     unanswerable_no_source: f64,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
-struct Baselines {
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq)]
+struct AnswerableMetrics {
     recall_at_5: f64,
     mean_reciprocal_rank: f64,
     citation_precision: f64,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq)]
+struct NoSourceMetrics {
     unanswerable_no_source: f64,
 }
 
+#[derive(Debug, Serialize, Deserialize)]
+struct Baselines {
+    original: Metrics,
+    new_groups: NewGroupBaselines,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct NewGroupBaselines {
+    idn: AnswerableMetrics,
+    idnone: NoSourceMetrics,
+}
+
 impl Baselines {
-    fn passes(&self, metrics: Metrics, retrieval_degraded: bool) -> bool {
+    fn passes(
+        &self,
+        original: Metrics,
+        idn: AnswerableMetrics,
+        idnone: NoSourceMetrics,
+        retrieval_degraded: bool,
+    ) -> bool {
         !retrieval_degraded
-            && metrics.recall_at_5 >= self.recall_at_5
-            && metrics.mean_reciprocal_rank >= self.mean_reciprocal_rank
-            && metrics.citation_precision >= self.citation_precision
-            && metrics.unanswerable_no_source >= self.unanswerable_no_source
+            && original.recall_at_5 >= self.original.recall_at_5
+            && original.mean_reciprocal_rank >= self.original.mean_reciprocal_rank
+            && original.citation_precision >= self.original.citation_precision
+            && original.unanswerable_no_source >= self.original.unanswerable_no_source
+            && idn.recall_at_5 >= self.new_groups.idn.recall_at_5
+            && idn.mean_reciprocal_rank >= self.new_groups.idn.mean_reciprocal_rank
+            && idn.citation_precision >= self.new_groups.idn.citation_precision
+            && idnone.unanswerable_no_source >= self.new_groups.idnone.unanswerable_no_source
     }
 }
 
@@ -281,8 +307,12 @@ where
         .with_priority(1)
         .mount(&mock)
         .await;
-    let mut retrieved_cases = Vec::with_capacity(golden.questions.len());
-    let mut answerable = Vec::with_capacity(golden.questions.len());
+    let mut original_cases = Vec::new();
+    let mut original_answerable = Vec::new();
+    let mut idn_cases = Vec::new();
+    let mut idn_answerable = Vec::new();
+    let mut idnone_cases = Vec::new();
+    let mut idnone_answerable = Vec::new();
     let mut report_cases = Vec::with_capacity(golden.questions.len());
     let mut retrieval_degraded = false;
     let reverse_item_ids: HashMap<Uuid, String> = item_ids
@@ -414,8 +444,16 @@ where
                 })
             })
             .collect::<Vec<_>>();
+        let group = if question.id.starts_with("idnone-") {
+            "idnone"
+        } else if question.id.starts_with("idn-") {
+            "idn"
+        } else {
+            "original"
+        };
         report_cases.push(serde_json::json!({
             "question_id": question.id,
+            "group": group,
             "expected_source_ids": question.expected_sources,
             "retrieved_source_ids": citations
                 .iter()
@@ -423,16 +461,43 @@ where
                     .expect("citation item belongs to the evaluation set"))
                 .collect::<Vec<_>>(),
         }));
-        retrieved_cases.push((expected, citations));
-        answerable.push(!question.expected_sources.is_empty());
+        let is_answerable = !expected.is_empty();
+        match group {
+            "idn" => {
+                idn_cases.push((expected, citations));
+                idn_answerable.push(is_answerable);
+            }
+            "idnone" => {
+                idnone_cases.push((expected, citations));
+                idnone_answerable.push(is_answerable);
+            }
+            _ => {
+                original_cases.push((expected, citations));
+                original_answerable.push(is_answerable);
+            }
+        }
     }
     worker.abort();
     let _ = worker.await;
 
-    let metrics = metrics_for(&retrieved_cases, &answerable);
+    let original_metrics = metrics_for(&original_cases, &original_answerable);
+    let idn_all_metrics = metrics_for(&idn_cases, &idn_answerable);
+    let idn_metrics = AnswerableMetrics {
+        recall_at_5: idn_all_metrics.recall_at_5,
+        mean_reciprocal_rank: idn_all_metrics.mean_reciprocal_rank,
+        citation_precision: idn_all_metrics.citation_precision,
+    };
+    let idnone_all_metrics = metrics_for(&idnone_cases, &idnone_answerable);
+    let idnone_metrics = NoSourceMetrics {
+        unanswerable_no_source: idnone_all_metrics.unanswerable_no_source,
+    };
     let baseline = baselines();
     let report_value = serde_json::json!({
-        "metrics": metrics,
+        "metrics": {
+            "original": original_metrics,
+            "idn": idn_metrics,
+            "idnone": idnone_metrics,
+        },
         "baselines": baseline,
         "cases": report_cases,
         "retrieval_degraded": retrieval_degraded,
@@ -448,20 +513,38 @@ where
         std::fs::write(report_path, &report).expect("write report");
     }
     eprintln!(
-        "AI evaluation: recall@5={:.3} (baseline {:.3}), MRR={:.3} (baseline {:.3}), \
+        "AI evaluation original: recall@5={:.3} (baseline {:.3}), MRR={:.3} (baseline {:.3}), \
          citation_precision={:.3} (baseline {:.3}), unanswerable_no_source={:.3} (baseline {:.3})",
-        metrics.recall_at_5,
-        baseline.recall_at_5,
-        metrics.mean_reciprocal_rank,
-        baseline.mean_reciprocal_rank,
-        metrics.citation_precision,
-        baseline.citation_precision,
-        metrics.unanswerable_no_source,
-        baseline.unanswerable_no_source
+        original_metrics.recall_at_5,
+        baseline.original.recall_at_5,
+        original_metrics.mean_reciprocal_rank,
+        baseline.original.mean_reciprocal_rank,
+        original_metrics.citation_precision,
+        baseline.original.citation_precision,
+        original_metrics.unanswerable_no_source,
+        baseline.original.unanswerable_no_source
+    );
+    eprintln!(
+        "AI evaluation idn: recall@5={:.3} (baseline {:.3}), MRR={:.3} (baseline {:.3}), citation_precision={:.3} (baseline {:.3})",
+        idn_metrics.recall_at_5,
+        baseline.new_groups.idn.recall_at_5,
+        idn_metrics.mean_reciprocal_rank,
+        baseline.new_groups.idn.mean_reciprocal_rank,
+        idn_metrics.citation_precision,
+        baseline.new_groups.idn.citation_precision
+    );
+    eprintln!(
+        "AI evaluation idnone: unanswerable_no_source={:.3} (baseline {:.3})",
+        idnone_metrics.unanswerable_no_source, baseline.new_groups.idnone.unanswerable_no_source
     );
     EvaluationRun {
         report,
-        passed: baseline.passes(metrics, retrieval_degraded),
+        passed: baseline.passes(
+            original_metrics,
+            idn_metrics,
+            idnone_metrics,
+            retrieval_degraded,
+        ),
     }
 }
 
@@ -469,20 +552,46 @@ where
 fn golden_set_has_required_scope_and_baselines_are_valid() {
     let golden = golden_set();
     let baseline = baselines();
-    assert!((6..=10).contains(&golden.documents.len()));
+    assert!((6..=12).contains(&golden.documents.len()));
     assert!(golden
         .documents
         .iter()
         .any(|document| document.content.len() > 3200));
-    assert!((20..=30).contains(&golden.questions.len()));
+    assert!(golden.questions.len() >= 40);
     assert!(
         golden
             .questions
             .iter()
             .filter(|question| question.expected_sources.is_empty())
             .count()
-            >= 5
+            >= 9
     );
+    assert_eq!(
+        golden
+            .questions
+            .iter()
+            .filter(|question| question.id.starts_with("idn-"))
+            .count(),
+        8
+    );
+    assert_eq!(
+        golden
+            .questions
+            .iter()
+            .filter(|question| question.id.starts_with("idnone-"))
+            .count(),
+        4
+    );
+    assert!(golden
+        .questions
+        .iter()
+        .filter(|question| question.id.starts_with("idn-"))
+        .all(|question| !question.expected_sources.is_empty()));
+    assert!(golden
+        .questions
+        .iter()
+        .filter(|question| question.id.starts_with("idnone-"))
+        .all(|question| question.expected_sources.is_empty()));
     assert!(golden
         .questions
         .iter()
@@ -498,10 +607,14 @@ fn golden_set_has_required_scope_and_baselines_are_valid() {
         }
     }
     assert!([
-        baseline.recall_at_5,
-        baseline.mean_reciprocal_rank,
-        baseline.citation_precision,
-        baseline.unanswerable_no_source
+        baseline.original.recall_at_5,
+        baseline.original.mean_reciprocal_rank,
+        baseline.original.citation_precision,
+        baseline.original.unanswerable_no_source,
+        baseline.new_groups.idn.recall_at_5,
+        baseline.new_groups.idn.mean_reciprocal_rank,
+        baseline.new_groups.idn.citation_precision,
+        baseline.new_groups.idnone.unanswerable_no_source,
     ]
     .iter()
     .all(|value| (0.0..=1.0).contains(value)));
@@ -608,5 +721,13 @@ fn gate_rejects_an_explicitly_degraded_retrieval() {
         citation_precision: 1.0,
         unanswerable_no_source: 1.0,
     };
-    assert!(!baseline.passes(strong_metrics, true));
+    let strong_idn = AnswerableMetrics {
+        recall_at_5: 1.0,
+        mean_reciprocal_rank: 1.0,
+        citation_precision: 1.0,
+    };
+    let strong_idnone = NoSourceMetrics {
+        unanswerable_no_source: 1.0,
+    };
+    assert!(!baseline.passes(strong_metrics, strong_idn, strong_idnone, true));
 }
