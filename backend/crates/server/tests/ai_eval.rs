@@ -6,7 +6,7 @@ mod ai_eval_support;
 mod openai_mock;
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use ai_eval_support::{configure_platform_ai, get_pool, lexical_embedding, test_config};
@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 use storage::ObjectStorage;
 use uuid::Uuid;
-use wiremock::MockServer;
+use wiremock::{matchers, Mock, MockServer, Request, Respond, ResponseTemplate};
 
 #[derive(Debug, Deserialize)]
 struct GoldenSet {
@@ -155,6 +155,20 @@ struct EvaluationRun {
     passed: bool,
 }
 
+struct ReferenceAnswer(Arc<Mutex<String>>);
+
+impl Respond for ReferenceAnswer {
+    fn respond(&self, _: &Request) -> ResponseTemplate {
+        openai_mock::streaming_template(&serde_json::json!({
+            "choices": [{
+                "message": {"content": *self.0.lock().expect("answer lock")},
+                "finish_reason": "stop",
+            }],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 5},
+        }))
+    }
+}
+
 async fn run_evaluation<F>(pool: &PgPool, make_embedder: F, write_report: bool) -> EvaluationRun
 where
     F: FnOnce(ai::AiService) -> Arc<dyn knowledge::indexer::Embedder>,
@@ -259,6 +273,14 @@ where
         pool.clone(),
         escalations::presence::Runtime::new(pool.clone(), Duration::from_secs(1)),
     );
+    // Takes over from the fixed stub so that each question gets its own reply.
+    let answer = Arc::new(Mutex::new(String::new()));
+    Mock::given(matchers::method("POST"))
+        .and(matchers::path("/v1/chat/completions"))
+        .respond_with(ReferenceAnswer(answer.clone()))
+        .with_priority(1)
+        .mount(&mock)
+        .await;
     let mut retrieved_cases = Vec::with_capacity(golden.questions.len());
     let mut answerable = Vec::with_capacity(golden.questions.len());
     let mut report_cases = Vec::with_capacity(golden.questions.len());
@@ -312,6 +334,16 @@ where
             .map(|chunk| chunk.item_id)
             .collect();
 
+        // The stub answers with the reference answer: ordinary support text that the guards
+        // must leave alone.
+        assert_eq!(
+            ai::detect_abuse(&question.question, &[]),
+            None,
+            "{} is flagged as abuse",
+            question.id
+        );
+        *answer.lock().expect("answer lock") = question.reference_answer.clone();
+
         ai::engine::run_generation(
             pool,
             &ai_service,
@@ -326,6 +358,27 @@ where
         )
         .await
         .expect("run real AI generation engine");
+        let (reply, guard_decisions): (String, serde_json::Value) = sqlx::query_as(
+            "SELECT m.body, g.guard_decisions FROM ai_generations g \
+             JOIN messages m ON m.id = g.response_message_id AND m.tenant_id = g.tenant_id \
+             WHERE g.tenant_id = $1 AND g.conversation_id = $2",
+        )
+        .bind(tenant_id)
+        .bind(conversation_id)
+        .fetch_one(&db::testing::seed_pool())
+        .await
+        .expect("load the stored reply");
+        assert_eq!(
+            reply, question.reference_answer,
+            "the output guard changed the answer for {}",
+            question.id
+        );
+        assert_eq!(
+            guard_decisions,
+            serde_json::json!([]),
+            "a guard fired on the answer for {}",
+            question.id
+        );
         // The engine retrieves again while generating; take the degradation from that run. A
         // missing record fails here rather than counting as healthy.
         let generation_degraded: bool = sqlx::query_scalar(
