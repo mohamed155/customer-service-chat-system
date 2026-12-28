@@ -118,6 +118,45 @@
       "unclosed": "Unclosed placeholder at position {offset}."
     }
   },
+  "guardrails": {
+    "title": "AI Guardrails",
+    "description": "Control what the assistant may return and how it handles abusive messages.",
+    "link": "Guardrail settings",
+    "promptLink": "Manage the system prompt",
+    "retry": "Try again",
+    "readOnly": "You can view these settings, but you do not have permission to change them.",
+    "conflict": "These settings changed since you loaded them. Reload the latest version before saving.",
+    "saved": "Guardrail settings saved.",
+    "emptyList": "None configured",
+    "enabled": "Enabled",
+    "disabled": "Disabled",
+    "personalData": "Personal data in replies",
+    "noStreaming": "While either output guard is on, replies are not streamed token by token.",
+    "links": "Links in replies",
+    "linksHint": "When link filtering is on and the allowlist is empty, no link is allowed.",
+    "allowlist": "Allowed link hosts",
+    "allowlistHint": "Enter one host per line. Subdomains of an allowed host are included.",
+    "maskProviderInput": "Mask personal data sent to the provider",
+    "maskHint": "When enabled, personal data is replaced with placeholders before it reaches the AI provider.",
+    "mode": {
+      "off": "Off",
+      "redact": "Redact detected values",
+      "block": "Replace the whole reply"
+    },
+    "abuseAction": {
+      "label": "Abuse message action",
+      "off": "Off",
+      "safeReply": "Send a safe reply",
+      "escalate": "Escalate to a human"
+    },
+    "englishOnly": "Built-in abuse phrases are English only. Your own terms can use any language.",
+    "abuseTerms": "Additional abuse phrases",
+    "abuseTermsHint": "Enter one phrase per line (up to 100 phrases, 2–60 characters each).",
+    "selfHarmHint": "A self-harm message gets a safety reply even when the action is set to escalate.",
+    "validationError": "The server rejected these settings. Check the allowed hosts and abuse phrases, then try again.",
+    "save": "Save settings",
+    "saving": "Saving…"
+  },
   "variables": {
     "title": "Available Variables",
     "hint": "Click a variable to insert it at the cursor position."

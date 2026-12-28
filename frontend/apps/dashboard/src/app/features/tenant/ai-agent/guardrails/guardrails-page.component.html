@@ -1,0 +1,243 @@
+<app-page-container>
+  <app-page-header
+    [title]="'ai-agent.guardrails.title' | transloco"
+    [description]="'ai-agent.guardrails.description' | transloco"
+  >
+    <span class="back-link">
+      <a
+        class="page-link app-arrow-back"
+        [routerLink]="'/' + APP_PATHS.tenant.base + '/' + APP_PATHS.tenant.aiAgent"
+      >
+        {{ 'ai-agent.prompt.back' | transloco }}
+      </a>
+      <a
+        class="page-link"
+        [routerLink]="'/' + APP_PATHS.tenant.base + '/' + APP_PATHS.tenant.aiAgentPrompt"
+      >
+        {{ 'ai-agent.guardrails.promptLink' | transloco }}
+      </a>
+    </span>
+  </app-page-header>
+
+  @if (store.status() === 'loading') {
+    <app-loading-state />
+  } @else if (store.status() === 'error') {
+    <div class="error-state">
+      <app-inline-alert tone="error" [requestId]="store.error()?.requestId">
+        {{ errorKey(store.error()) | transloco }}
+      </app-inline-alert>
+      @if (store.error()?.requestId; as id) {
+        <app-error-reference [requestId]="id" />
+      }
+      <app-button variant="ghost" (pressed)="store.retry()">
+        {{ 'ai-agent.guardrails.retry' | transloco }}
+      </app-button>
+    </div>
+  } @else if (store.draft(); as draft) {
+    @if (canManage()) {
+      @if (store.conflict()) {
+        <div class="actions">
+          <app-inline-alert tone="error" [requestId]="store.saveError()?.requestId">
+            {{ 'ai-agent.guardrails.conflict' | transloco }}
+            <button type="button" class="page-link" (click)="store.load()">
+              {{ 'common.reload' | transloco }}
+            </button>
+          </app-inline-alert>
+        </div>
+      }
+
+      @if (store.saveStatus() === 'success') {
+        <div class="actions">
+          <app-inline-alert tone="info">{{
+            'ai-agent.guardrails.saved' | transloco
+          }}</app-inline-alert>
+        </div>
+      }
+
+      <app-dashboard-card>
+        <div class="form">
+          <app-form-field
+            [label]="'ai-agent.guardrails.personalData' | transloco"
+            for="guardrails-personal-data"
+          >
+            <select
+              id="guardrails-personal-data"
+              class="field-control"
+              [ngModel]="draft.outputPersonalData"
+              [attr.disabled]="!canManage() || store.saveStatus() === 'saving' ? '' : null"
+              (ngModelChange)="store.setOutputPersonalData($event)"
+            >
+              @for (option of modeOptions; track option.value) {
+                <option [value]="option.value">{{ option.key | transloco }}</option>
+              }
+            </select>
+          </app-form-field>
+          <app-inline-alert tone="info">{{
+            'ai-agent.guardrails.noStreaming' | transloco
+          }}</app-inline-alert>
+
+          <app-form-field [label]="'ai-agent.guardrails.links' | transloco" for="guardrails-links">
+            <select
+              id="guardrails-links"
+              class="field-control"
+              [ngModel]="draft.outputLinks"
+              [attr.disabled]="!canManage() || store.saveStatus() === 'saving' ? '' : null"
+              (ngModelChange)="store.setOutputLinks($event)"
+            >
+              @for (option of modeOptions; track option.value) {
+                <option [value]="option.value">{{ option.key | transloco }}</option>
+              }
+            </select>
+          </app-form-field>
+          <p class="hint">{{ 'ai-agent.guardrails.linksHint' | transloco }}</p>
+
+          <app-form-field
+            [label]="'ai-agent.guardrails.allowlist' | transloco"
+            for="guardrails-allowlist"
+          >
+            <textarea
+              id="guardrails-allowlist"
+              class="field-control"
+              rows="4"
+              [ngModel]="draft.linkAllowlistText"
+              [attr.disabled]="!canManage() || store.saveStatus() === 'saving' ? '' : null"
+              [attr.aria-describedby]="'guardrails-allowlist-hint'"
+              (ngModelChange)="store.setLinkAllowlistText($event)"
+            ></textarea>
+          </app-form-field>
+          <p class="hint" id="guardrails-allowlist-hint">
+            {{ 'ai-agent.guardrails.allowlistHint' | transloco }}
+          </p>
+
+          <label class="toggle" for="guardrails-mask-provider-input">
+            <input
+              id="guardrails-mask-provider-input"
+              type="checkbox"
+              [checked]="draft.maskProviderInput"
+              [attr.disabled]="!canManage() || store.saveStatus() === 'saving' ? '' : null"
+              (change)="setMaskProviderInput($event)"
+            />
+            <span class="toggle-copy">
+              <span>{{ 'ai-agent.guardrails.maskProviderInput' | transloco }}</span>
+              <span class="hint">{{ 'ai-agent.guardrails.maskHint' | transloco }}</span>
+            </span>
+          </label>
+        </div>
+      </app-dashboard-card>
+
+      <app-dashboard-card>
+        <div class="form">
+          <app-form-field
+            [label]="'ai-agent.guardrails.abuseAction.label' | transloco"
+            for="guardrails-abuse-action"
+          >
+            <select
+              id="guardrails-abuse-action"
+              class="field-control"
+              [ngModel]="draft.abuseAction"
+              [attr.disabled]="!canManage() || store.saveStatus() === 'saving' ? '' : null"
+              (ngModelChange)="store.setAbuseAction($event)"
+            >
+              @for (option of abuseActionOptions; track option.value) {
+                <option [value]="option.value">{{ option.key | transloco }}</option>
+              }
+            </select>
+          </app-form-field>
+          <p class="hint">{{ 'ai-agent.guardrails.englishOnly' | transloco }}</p>
+
+          <app-form-field
+            [label]="'ai-agent.guardrails.abuseTerms' | transloco"
+            for="guardrails-abuse-terms"
+          >
+            <textarea
+              id="guardrails-abuse-terms"
+              class="field-control"
+              rows="5"
+              [ngModel]="draft.abuseTermsText"
+              [attr.disabled]="!canManage() || store.saveStatus() === 'saving' ? '' : null"
+              [attr.aria-describedby]="'guardrails-abuse-terms-hint'"
+              (ngModelChange)="store.setAbuseTermsText($event)"
+            ></textarea>
+          </app-form-field>
+          <p class="hint" id="guardrails-abuse-terms-hint">
+            {{ 'ai-agent.guardrails.abuseTermsHint' | transloco }}
+          </p>
+          <app-inline-alert tone="info">{{
+            'ai-agent.guardrails.selfHarmHint' | transloco
+          }}</app-inline-alert>
+        </div>
+      </app-dashboard-card>
+
+      @if (store.validationError()) {
+        <app-inline-alert tone="error" [requestId]="store.saveError()?.requestId">
+          {{ 'ai-agent.guardrails.validationError' | transloco }}
+        </app-inline-alert>
+        @if (store.saveError()?.requestId; as id) {
+          <app-error-reference [requestId]="id" />
+        }
+      } @else if (store.saveError() && !store.conflict()) {
+        <app-inline-alert tone="error" [requestId]="store.saveError()?.requestId">
+          {{ errorKey(store.saveError()) | transloco }}
+        </app-inline-alert>
+      }
+
+      <div class="actions">
+        <app-button
+          variant="primary"
+          [disabled]="!store.isDirty() || store.saveStatus() === 'saving'"
+          (pressed)="store.save()"
+        >
+          {{
+            (store.saveStatus() === 'saving'
+              ? 'ai-agent.guardrails.saving'
+              : 'ai-agent.guardrails.save'
+            ) | transloco
+          }}
+        </app-button>
+      </div>
+    } @else if (store.settings(); as settings) {
+      <app-inline-alert tone="info">{{
+        'ai-agent.guardrails.readOnly' | transloco
+      }}</app-inline-alert>
+      <app-dashboard-card>
+        <dl class="read-only-values">
+          <dt>{{ 'ai-agent.guardrails.personalData' | transloco }}</dt>
+          <dd>{{ modeKey(settings.outputPersonalData) | transloco }}</dd>
+          <dt>{{ 'ai-agent.guardrails.links' | transloco }}</dt>
+          <dd>{{ modeKey(settings.outputLinks) | transloco }}</dd>
+          <dt>{{ 'ai-agent.guardrails.allowlist' | transloco }}</dt>
+          <dd>
+            {{
+              settings.linkAllowlist.length
+                ? settings.linkAllowlist.join(', ')
+                : ('ai-agent.guardrails.emptyList' | transloco)
+            }}
+          </dd>
+          <dt>{{ 'ai-agent.guardrails.maskProviderInput' | transloco }}</dt>
+          <dd>
+            {{
+              (settings.maskProviderInput
+                ? 'ai-agent.guardrails.enabled'
+                : 'ai-agent.guardrails.disabled'
+              ) | transloco
+            }}
+          </dd>
+        </dl>
+      </app-dashboard-card>
+      <app-dashboard-card>
+        <dl class="read-only-values">
+          <dt>{{ 'ai-agent.guardrails.abuseAction.label' | transloco }}</dt>
+          <dd>{{ abuseActionKey(settings.abuseAction) | transloco }}</dd>
+          <dt>{{ 'ai-agent.guardrails.abuseTerms' | transloco }}</dt>
+          <dd>
+            {{
+              settings.abuseTerms.length
+                ? settings.abuseTerms.join(', ')
+                : ('ai-agent.guardrails.emptyList' | transloco)
+            }}
+          </dd>
+        </dl>
+      </app-dashboard-card>
+    }
+  }
+</app-page-container>

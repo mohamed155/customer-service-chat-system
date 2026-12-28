@@ -99,7 +99,8 @@ impl GuardrailSettings {
         self.abuse_terms = self
             .abuse_terms
             .iter()
-            .map(|term| term.trim().to_string())
+            // One line per term: matching ignores spacing, and the dashboard edits one per line.
+            .map(|term| term.split_whitespace().collect::<Vec<_>>().join(" "))
             .collect();
     }
 }
@@ -177,7 +178,7 @@ mod tests {
     #[test]
     fn abuse_terms_are_trimmed_and_validated() {
         let mut settings = GuardrailSettings {
-            abuse_terms: vec!["  bad phrase  ".into()],
+            abuse_terms: vec!["  bad \n\t phrase  ".into()],
             ..GuardrailSettings::default()
         };
         settings.normalize_abuse_terms();

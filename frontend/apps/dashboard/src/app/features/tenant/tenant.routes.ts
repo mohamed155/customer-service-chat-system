@@ -93,6 +93,19 @@ export const TENANT_ROUTES: Routes = [
         },
         title: PAGE_TITLES.aiAgentPrompt.title,
       },
+      {
+        path: 'guardrails',
+        canMatch: [permissionGuard],
+        loadComponent: () =>
+          import('./ai-agent/guardrails/guardrails-page.component').then(
+            (m) => m.GuardrailsPageComponent,
+          ),
+        data: {
+          pageTitle: 'aiAgentGuardrails',
+          requiredPermission: PAGE_PERMISSIONS[APP_PATHS.tenant.aiAgentGuardrails],
+        },
+        title: PAGE_TITLES.aiAgentGuardrails.title,
+      },
     ],
   },
   {
