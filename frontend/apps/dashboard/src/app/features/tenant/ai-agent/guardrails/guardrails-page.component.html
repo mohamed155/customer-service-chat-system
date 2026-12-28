@@ -4,10 +4,16 @@
     [description]="'ai-agent.guardrails.description' | transloco"
   >
     <span class="back-link">
-      <a class="page-link app-arrow-back" [routerLink]="APP_PATHS.tenant.aiAgent">
+      <a
+        class="page-link app-arrow-back"
+        [routerLink]="'/' + APP_PATHS.tenant.base + '/' + APP_PATHS.tenant.aiAgent"
+      >
         {{ 'ai-agent.prompt.back' | transloco }}
       </a>
-      <a class="page-link" [routerLink]="APP_PATHS.tenant.aiAgentPrompt">
+      <a
+        class="page-link"
+        [routerLink]="'/' + APP_PATHS.tenant.base + '/' + APP_PATHS.tenant.aiAgentPrompt"
+      >
         {{ 'ai-agent.guardrails.promptLink' | transloco }}
       </a>
     </span>

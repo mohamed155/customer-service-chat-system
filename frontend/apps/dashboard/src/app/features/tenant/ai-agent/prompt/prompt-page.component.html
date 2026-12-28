@@ -3,10 +3,16 @@
     [title]="'ai-agent.prompt.title' | transloco"
     [description]="'ai-agent.prompt.description' | transloco"
   >
-    <a class="back-link app-arrow-back" [routerLink]="APP_PATHS.tenant.aiAgent">
+    <a
+      class="back-link app-arrow-back"
+      [routerLink]="'/' + APP_PATHS.tenant.base + '/' + APP_PATHS.tenant.aiAgent"
+    >
       {{ 'ai-agent.prompt.back' | transloco }}
     </a>
-    <a class="back-link" [routerLink]="APP_PATHS.tenant.aiAgentGuardrails">
+    <a
+      class="back-link"
+      [routerLink]="'/' + APP_PATHS.tenant.base + '/' + APP_PATHS.tenant.aiAgentGuardrails"
+    >
       {{ 'ai-agent.guardrails.link' | transloco }}
     </a>
   </app-page-header>
