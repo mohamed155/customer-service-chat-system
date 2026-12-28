@@ -44,6 +44,8 @@ Architecture §10.1 (pre- and post-guards) and §10.5 (output filters).
 | Output links | `off`, `redact`, `block` | `off` |
 | Link allowlist | host names; subdomains match | empty, which with links on allows no link |
 | Mask provider input | boolean | `false` |
+| Abuse action | `off`, `safe_reply`, `escalate` | `off` |
+| Abuse terms | up to 100 phrases, 2–60 trimmed characters each | empty |
 Because output redaction is on by default, existing tenants lose token streaming until they turn it
 off.
 

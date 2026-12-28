@@ -210,40 +210,12 @@ pub async fn process_agent_responder_once(
             }
         }
 
-        // Gate on open escalation: the reply is cancelled before generation
-        // starts; record that outcome (spec 021, scenario 3).
         if ports
             .escalation
             .has_open_escalation(pool, tenant_id, conversation_id)
             .await?
         {
-            let rec = crate::generation_record::GenerationRecord {
-                id: kernel::ids::new_id(),
-                tenant_id,
-                conversation_id,
-                trigger_message_id: message_id,
-                response_message_id: None,
-                usage_record_id: None,
-                provider: None,
-                model: None,
-                outcome: crate::generation_record::GenerationOutcome::CancelledEscalation,
-                error_category: None,
-                attempts: 0,
-                continuation_used: false,
-                retrieval_chunk_count: 0,
-                retrieval_top_similarity: None,
-                retrieval_degraded: false,
-                confidence_score: None,
-                latency_ms: 0,
-                request_id: None,
-                created_at: Some(chrono::Utc::now()),
-            };
-            if let Err(e) = crate::generation_record::insert(pool, &rec).await {
-                tracing::warn!(error = %e, "failed to record cancelled_escalation generation");
-            }
-            sqlx::query("SELECT xtenant.outbox_ack($1)")
-                .bind(event_id)
-                .execute(pool)
+            record_open_escalation_and_ack(pool, tenant_id, conversation_id, message_id, event_id)
                 .await?;
             return Ok(true);
         }
@@ -357,8 +329,45 @@ pub async fn process_agent_responder_once(
             }
             RuleMatch::None => {}
         }
+    }
 
-        // Gate on billing allowance / subscription status (spec 031)
+    // The platform-persona path has no configured-rule block above, but it still
+    // respects the open-escalation gate before the abuse guard.
+    if is_platform_persona
+        && ports
+            .escalation
+            .has_open_escalation(pool, tenant_id, conversation_id)
+            .await?
+    {
+        record_open_escalation_and_ack(pool, tenant_id, conversation_id, message_id, event_id)
+            .await?;
+        return Ok(true);
+    }
+
+    // Abuse settings are loaded only after the existing human/escalation and
+    // channel/state gates, and before billing or any embedding/provider work.
+    let abuse_settings = crate::infrastructure::guardrail_settings::load(pool, tenant_id).await?;
+    if let Some(body) = conversations::queries::message_body(pool, tenant_id, message_id).await? {
+        if crate::application::abuse_guard::handle(
+            pool,
+            ports,
+            crate::application::abuse_guard::AbuseGuardContext {
+                tenant_id,
+                conversation_id,
+                message_id,
+                event_id,
+                channel: &channel,
+                body: &body,
+                settings: &abuse_settings,
+            },
+        )
+        .await?
+        {
+            return Ok(true);
+        }
+    }
+
+    if !is_platform_persona {
         let decision = billing::enforcement::check(pool, tenant_id).await?;
         if !decision.allowed {
             tracing::info!(?tenant_id, reason = ?decision.reason, "agent responder: billing gate paused AI reply");
@@ -386,6 +395,44 @@ pub async fn process_agent_responder_once(
     .await?;
 
     Ok(true)
+}
+
+async fn record_open_escalation_and_ack(
+    pool: &PgPool,
+    tenant_id: Uuid,
+    conversation_id: Uuid,
+    message_id: Uuid,
+    event_id: Uuid,
+) -> sqlx::Result<()> {
+    let rec = crate::generation_record::GenerationRecord {
+        id: kernel::ids::new_id(),
+        tenant_id,
+        conversation_id,
+        trigger_message_id: message_id,
+        response_message_id: None,
+        usage_record_id: None,
+        provider: None,
+        model: None,
+        outcome: crate::generation_record::GenerationOutcome::CancelledEscalation,
+        error_category: None,
+        attempts: 0,
+        continuation_used: false,
+        retrieval_chunk_count: 0,
+        retrieval_top_similarity: None,
+        retrieval_degraded: false,
+        confidence_score: None,
+        latency_ms: 0,
+        request_id: None,
+        created_at: Some(chrono::Utc::now()),
+    };
+    if let Err(error) = crate::generation_record::insert(pool, &rec).await {
+        tracing::warn!(error = %error, "failed to record cancelled_escalation generation");
+    }
+    sqlx::query("SELECT xtenant.outbox_ack($1)")
+        .bind(event_id)
+        .execute(pool)
+        .await?;
+    Ok(())
 }
 
 async fn handle_routing_outcome(

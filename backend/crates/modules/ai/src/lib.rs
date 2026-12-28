@@ -122,7 +122,8 @@ pub mod customer_privacy;
 pub use api::guardrails::{
     get_settings as get_guardrail_settings, put_settings as put_guardrail_settings,
 };
-pub use domain::guardrail_settings::{GuardrailSettings, SettingMode};
+pub use domain::abuse::{detect as detect_abuse, AbuseCategory};
+pub use domain::guardrail_settings::{AbuseAction, GuardrailSettings, SettingMode};
 pub async fn load_guardrail_settings(
     pool: &sqlx::PgPool,
     tenant_id: uuid::Uuid,

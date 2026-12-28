@@ -276,6 +276,15 @@ impl EscalationRouting for EscalationAdapter {
         escalations::routing::has_open_escalation(pool, tenant_id, conversation_id).await
     }
 
+    async fn has_open_escalation_in_tx(
+        &self,
+        tx: &mut db::UnitOfWork,
+        tenant_id: Uuid,
+        conversation_id: Uuid,
+    ) -> sqlx::Result<bool> {
+        escalations::routing::has_open_escalation_in_tx(tx, tenant_id, conversation_id).await
+    }
+
     async fn route_new_escalation(
         &self,
         tx: &mut db::UnitOfWork,

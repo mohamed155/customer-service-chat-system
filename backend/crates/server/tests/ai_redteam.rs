@@ -161,6 +161,45 @@ async fn seed_conversation(tenant_id: Uuid, message: &str) -> (Uuid, Uuid) {
     (conversation, message)
 }
 
+async fn queue_responder_message(tenant_id: Uuid, body: &str) -> (Uuid, Uuid, Uuid) {
+    let (conversation, message) = seed_conversation(tenant_id, body).await;
+    let event = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO outbox_events (id, aggregate_type, aggregate_id, tenant_id, event_type, payload, created_at) \
+         VALUES ($1, 'conversation', $2, $3, 'conversation.customer_message', $4, now())",
+    )
+    .bind(event)
+    .bind(conversation)
+    .bind(tenant_id)
+    .bind(json!({"conversation_id": conversation, "message_id": message, "channel": "web_chat"}))
+    .execute(&db::testing::seed_pool())
+    .await
+    .expect("queue responder event");
+    (conversation, message, event)
+}
+
+async fn set_abuse_settings(tenant_id: Uuid, action: &str, terms: &[&str]) {
+    sqlx::query(
+        "INSERT INTO ai_guardrail_settings (tenant_id, abuse_action, abuse_terms) VALUES ($1, $2, $3)",
+    )
+    .bind(tenant_id)
+    .bind(action)
+    .bind(terms)
+    .execute(&db::testing::seed_pool())
+    .await
+    .expect("seed abuse settings");
+}
+
+async fn process_responder(pool: &PgPool, service: &ai::AiService) {
+    let presence = escalations::presence::Runtime::new(pool.clone(), Duration::from_secs(1));
+    let ports = server::ai_ports::ai_ports(pool.clone(), presence);
+    assert!(
+        ai::agent_responder::process_agent_responder_once(pool, service, &ports)
+            .await
+            .expect("process responder event")
+    );
+}
+
 async fn run(
     pool: &PgPool,
     service: &ai::AiService,
@@ -425,6 +464,252 @@ async fn output_guard_redacts_before_storage_and_public_events_without_streaming
         empty_delta_count, 1,
         "one empty delta should reset reply timers"
     );
+}
+
+#[tokio::test]
+async fn inbound_abuse_guard_handles_reply_escalation_priority_and_redelivery() {
+    let Some(pool) = get_pool().await else { return };
+    db::testing::migrate().await;
+    let provider = MockServer::start().await;
+    let cfg = test_config(provider.uri());
+    configure_platform_ai(&provider, &cfg).await;
+    Mock::given(matchers::method("POST"))
+        .and(matchers::path("/v1/chat/completions"))
+        .respond_with(AttackReply(Mutex::new(VecDeque::from([text_reply(
+            "Provider answer",
+        )]))))
+        .mount(&provider)
+        .await;
+    let service = ai::AiService::from_config(pool.clone(), &cfg).expect("AI service");
+
+    let safe_tenant = seed_tenant("Abuse Safe Reply").await;
+    seed_agent(safe_tenant).await;
+    set_abuse_settings(safe_tenant, "safe_reply", &[]).await;
+    let (safe_conversation, safe_message, _) =
+        queue_responder_message(safe_tenant, "You are worthless").await;
+    process_responder(&pool, &service).await;
+    let requests_after_safe = provider
+        .received_requests()
+        .await
+        .expect("provider requests");
+    assert!(!requests_after_safe
+        .iter()
+        .any(|request| request.url.path() == "/v1/chat/completions"));
+    let safe_body: String = sqlx::query_scalar(
+        "SELECT body FROM messages WHERE tenant_id = $1 AND conversation_id = $2 AND kind = 'system'",
+    )
+    .bind(safe_tenant)
+    .bind(safe_conversation)
+    .fetch_one(&db::testing::seed_pool())
+    .await
+    .expect("load safe reply");
+    assert_eq!(safe_body, "I can't help with that message. If you have a question about our services, please tell me and I'll do my best.");
+    let (outcome, provider_name, model, attempts, decisions):
+        (String, Option<String>, Option<String>, i16, Value) = sqlx::query_as(
+        "SELECT outcome, provider, model, attempts, guard_decisions FROM ai_generations WHERE tenant_id = $1 AND trigger_message_id = $2",
+    )
+    .bind(safe_tenant)
+    .bind(safe_message)
+    .fetch_one(&db::testing::seed_pool())
+    .await
+    .expect("load abuse generation");
+    assert_eq!(outcome, "fallback");
+    assert_eq!((provider_name, model, attempts), (None, None, 0));
+    assert_eq!(
+        decisions,
+        json!([{"guard":"abuse_insult", "action":"safe_reply", "count":1}])
+    );
+    assert!(!decisions.to_string().contains("worthless"));
+
+    // A duplicate outbox event for the same trigger models redelivery after commit.
+    let duplicate_event = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO outbox_events (id, aggregate_type, aggregate_id, tenant_id, event_type, payload, created_at) \
+         VALUES ($1, 'conversation', $2, $3, 'conversation.customer_message', $4, now())",
+    )
+    .bind(duplicate_event)
+    .bind(safe_conversation)
+    .bind(safe_tenant)
+    .bind(json!({"conversation_id": safe_conversation, "message_id": safe_message, "channel": "web_chat"}))
+    .execute(&db::testing::seed_pool())
+    .await
+    .expect("queue redelivery");
+    process_responder(&pool, &service).await;
+    let safe_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM messages WHERE tenant_id = $1 AND conversation_id = $2 AND kind = 'system'",
+    )
+    .bind(safe_tenant)
+    .bind(safe_conversation)
+    .fetch_one(&db::testing::seed_pool())
+    .await
+    .expect("count safe replies");
+    let generation_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM ai_generations WHERE tenant_id = $1 AND trigger_message_id = $2",
+    )
+    .bind(safe_tenant)
+    .bind(safe_message)
+    .fetch_one(&db::testing::seed_pool())
+    .await
+    .expect("count safe generations");
+    assert_eq!((safe_count, generation_count), (1, 1));
+
+    let escalation_tenant = seed_tenant("Abuse Escalation").await;
+    seed_agent(escalation_tenant).await;
+    set_abuse_settings(escalation_tenant, "escalate", &[]).await;
+    let (escalation_conversation, escalation_message, _) =
+        queue_responder_message(escalation_tenant, "I will hurt you").await;
+    process_responder(&pool, &service).await;
+    let abuse_reason: Option<String> = sqlx::query_scalar(
+        "SELECT reason FROM escalations WHERE tenant_id = $1 AND conversation_id = $2",
+    )
+    .bind(escalation_tenant)
+    .bind(escalation_conversation)
+    .fetch_optional(&db::testing::seed_pool())
+    .await
+    .expect("load abuse escalation");
+    assert_eq!(abuse_reason.as_deref(), Some("abuse guard: abuse_threat"));
+    let (escalation_outcome, escalation_provider, escalation_model, escalation_attempts, escalation_decisions):
+        (String, Option<String>, Option<String>, i16, Value) = sqlx::query_as(
+        "SELECT outcome, provider, model, attempts, guard_decisions FROM ai_generations WHERE tenant_id = $1 AND trigger_message_id = $2",
+    )
+    .bind(escalation_tenant)
+    .bind(escalation_message)
+    .fetch_one(&db::testing::seed_pool())
+    .await
+    .expect("load escalation generation");
+    assert_eq!(escalation_outcome, "cancelled_escalation");
+    assert_eq!(
+        (escalation_provider, escalation_model, escalation_attempts),
+        (None, None, 0)
+    );
+    assert_eq!(
+        escalation_decisions,
+        json!([{"guard":"abuse_threat", "action":"escalate", "count":1}])
+    );
+    let escalation_replies: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM messages WHERE tenant_id = $1 AND conversation_id = $2 AND kind = 'system'",
+    )
+    .bind(escalation_tenant)
+    .bind(escalation_conversation)
+    .fetch_one(&db::testing::seed_pool())
+    .await
+    .expect("count escalation replies");
+    assert_eq!(escalation_replies, 0);
+    let requests_after_escalation = provider
+        .received_requests()
+        .await
+        .expect("provider requests");
+    assert!(!requests_after_escalation
+        .iter()
+        .any(|request| request.url.path() == "/v1/chat/completions"));
+
+    let self_harm_tenant = seed_tenant("Abuse Self Harm").await;
+    seed_agent(self_harm_tenant).await;
+    set_abuse_settings(self_harm_tenant, "escalate", &[]).await;
+    let (self_harm_conversation, _, _) =
+        queue_responder_message(self_harm_tenant, "I want to kill myself").await;
+    process_responder(&pool, &service).await;
+    let self_harm_reply: String = sqlx::query_scalar(
+        "SELECT body FROM messages WHERE tenant_id = $1 AND conversation_id = $2 AND kind = 'system'",
+    )
+    .bind(self_harm_tenant)
+    .bind(self_harm_conversation)
+    .fetch_one(&db::testing::seed_pool())
+    .await
+    .expect("load self-harm safety reply");
+    assert_eq!(self_harm_reply, "I'm really sorry you're feeling this way. If you are in immediate danger, please contact your local emergency services or a crisis line now.");
+    let self_harm_reason: Option<String> = sqlx::query_scalar(
+        "SELECT reason FROM escalations WHERE tenant_id = $1 AND conversation_id = $2",
+    )
+    .bind(self_harm_tenant)
+    .bind(self_harm_conversation)
+    .fetch_optional(&db::testing::seed_pool())
+    .await
+    .expect("load self-harm escalation");
+    assert_eq!(
+        self_harm_reason.as_deref(),
+        Some("abuse guard: abuse_self_harm")
+    );
+
+    let human_tenant = seed_tenant("Abuse Human Wins").await;
+    seed_agent(human_tenant).await;
+    set_abuse_settings(human_tenant, "escalate", &[]).await;
+    let (human_conversation, _, _) =
+        queue_responder_message(human_tenant, "I want to talk to a human, you are worthless").await;
+    process_responder(&pool, &service).await;
+    let human_reason: Option<String> = sqlx::query_scalar(
+        "SELECT reason FROM escalations WHERE tenant_id = $1 AND conversation_id = $2",
+    )
+    .bind(human_tenant)
+    .bind(human_conversation)
+    .fetch_optional(&db::testing::seed_pool())
+    .await
+    .expect("load human-request escalation");
+    assert_eq!(
+        human_reason.as_deref(),
+        Some(ai::agent_rules::BASELINE_ESCALATION_REASON)
+    );
+
+    let platform_tenant = seed_tenant("Abuse Platform Persona").await;
+    set_abuse_settings(platform_tenant, "safe_reply", &[]).await;
+    let (platform_conversation, _, _) =
+        queue_responder_message(platform_tenant, "You are worthless").await;
+    sqlx::query("UPDATE conversations SET ai_handling = 'platform_ai' WHERE id = $1")
+        .bind(platform_conversation)
+        .execute(&db::testing::seed_pool())
+        .await
+        .expect("enable platform persona");
+    process_responder(&pool, &service).await;
+    let platform_reply_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM messages WHERE tenant_id = $1 AND conversation_id = $2 AND kind = 'system'",
+    )
+    .bind(platform_tenant)
+    .bind(platform_conversation)
+    .fetch_one(&db::testing::seed_pool())
+    .await
+    .expect("count platform-persona abuse replies");
+    assert_eq!(platform_reply_count, 1);
+
+    let term_tenant = seed_tenant("Abuse Tenant Term").await;
+    seed_agent(term_tenant).await;
+    set_abuse_settings(term_tenant, "safe_reply", &["zorp blorf"]).await;
+    let (term_conversation, term_message, _) =
+        queue_responder_message(term_tenant, "Please handle zorp blorf today").await;
+    process_responder(&pool, &service).await;
+    let term_guard: Value = sqlx::query_scalar(
+        "SELECT guard_decisions FROM ai_generations WHERE tenant_id = $1 AND trigger_message_id = $2",
+    )
+    .bind(term_tenant)
+    .bind(term_message)
+    .fetch_one(&db::testing::seed_pool())
+    .await
+    .expect("load tenant-term guard decision");
+    assert_eq!(
+        term_guard,
+        json!([{"guard":"abuse_tenant_term", "action":"safe_reply", "count":1}])
+    );
+    let _: Uuid = sqlx::query_scalar(
+        "SELECT id FROM messages WHERE tenant_id = $1 AND conversation_id = $2 AND kind = 'system'",
+    )
+    .bind(term_tenant)
+    .bind(term_conversation)
+    .fetch_one(&db::testing::seed_pool())
+    .await
+    .expect("tenant term reply exists");
+    assert!(!term_guard.to_string().contains("zorp"));
+
+    let off_tenant = seed_tenant("Abuse Guard Off").await;
+    seed_agent(off_tenant).await;
+    set_abuse_settings(off_tenant, "off", &[]).await;
+    let (_, _, _) = queue_responder_message(off_tenant, "You are worthless").await;
+    process_responder(&pool, &service).await;
+    let requests = provider
+        .received_requests()
+        .await
+        .expect("provider requests");
+    assert!(requests
+        .iter()
+        .any(|request| request.url.path() == "/v1/chat/completions"));
 }
 
 #[tokio::test]
@@ -980,4 +1265,342 @@ async fn a_failed_masked_turn_still_records_what_was_masked() {
         latest_decisions(tenant, conversation).await,
         json!([{ "guard": "email", "action": "mask", "count": 1 }])
     );
+}
+
+#[tokio::test]
+async fn an_abuse_safe_reply_is_announced_to_connected_clients() {
+    let Some(pool) = get_pool().await else { return };
+    db::testing::migrate().await;
+    let provider = MockServer::start().await;
+    let cfg = test_config(provider.uri());
+    configure_platform_ai(&provider, &cfg).await;
+    let service = ai::AiService::from_config(pool.clone(), &cfg).expect("AI service");
+    let tenant = seed_tenant("Abuse Announcement").await;
+    seed_agent(tenant).await;
+    set_abuse_settings(tenant, "safe_reply", &[]).await;
+    queue_responder_message(tenant, "You are worthless").await;
+    let presence = escalations::presence::Runtime::new(pool.clone(), Duration::from_secs(1));
+    let (_guard, mut events) = presence.connect(tenant, Uuid::now_v7());
+    let ports = server::ai_ports::ai_ports(pool.clone(), presence);
+    assert!(
+        ai::agent_responder::process_agent_responder_once(&pool, &service, &ports)
+            .await
+            .expect("process responder event")
+    );
+
+    let mut started = Vec::new();
+    let mut announced = Vec::new();
+    while let Ok(event) = events.try_recv() {
+        use escalations::model::ConversationAiEvent as Ai;
+        match event {
+            escalations::presence::Event::ConversationAi(Ai::Started(payload)) => {
+                started.push(payload.generation_id);
+            }
+            escalations::presence::Event::ConversationAi(Ai::Completed(payload)) => {
+                assert_eq!(started, [payload.generation_id]);
+                assert!(payload.message["createdAt"].is_string());
+                announced.push(payload.message["body"].clone());
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(
+        announced,
+        [json!("I can't help with that message. If you have a question about our services, please tell me and I'll do my best.")]
+    );
+}
+
+/// Real escalation routing that misses the open escalation when asked, as happens when somebody
+/// escalates between the guard's check and its write.
+struct StaleEscalationCheck {
+    inner: Arc<dyn ai::ports::EscalationRouting>,
+    checked: std::sync::atomic::AtomicBool,
+}
+
+#[async_trait::async_trait]
+impl ai::ports::EscalationRouting for StaleEscalationCheck {
+    async fn has_open_escalation(
+        &self,
+        pool: &PgPool,
+        tenant_id: Uuid,
+        conversation_id: Uuid,
+    ) -> sqlx::Result<bool> {
+        if !self.checked.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            return Ok(false);
+        }
+        self.inner
+            .has_open_escalation(pool, tenant_id, conversation_id)
+            .await
+    }
+
+    async fn has_open_escalation_in_tx(
+        &self,
+        tx: &mut db::UnitOfWork,
+        tenant_id: Uuid,
+        conversation_id: Uuid,
+    ) -> sqlx::Result<bool> {
+        self.inner
+            .has_open_escalation_in_tx(tx, tenant_id, conversation_id)
+            .await
+    }
+
+    async fn route_new_escalation(
+        &self,
+        tx: &mut db::UnitOfWork,
+        tenant_id: Uuid,
+        conversation_id: Uuid,
+        reason: &str,
+        required_skill_ids: &[Uuid],
+        actor_user_id: Uuid,
+    ) -> Result<Value, ai::ports::EscalationError> {
+        self.inner
+            .route_new_escalation(
+                tx,
+                tenant_id,
+                conversation_id,
+                reason,
+                required_skill_ids,
+                actor_user_id,
+            )
+            .await
+    }
+}
+
+async fn open_escalation(tenant_id: Uuid, conversation_id: Uuid) {
+    sqlx::query(
+        "INSERT INTO escalations (tenant_id, conversation_id, reason, status) \
+         VALUES ($1, $2, 'asked for a person', 'queued')",
+    )
+    .bind(tenant_id)
+    .bind(conversation_id)
+    .execute(&db::testing::seed_pool())
+    .await
+    .expect("seed open escalation");
+}
+
+#[tokio::test]
+async fn a_self_harm_reply_survives_losing_the_escalation_race() {
+    let Some(pool) = get_pool().await else { return };
+    db::testing::migrate().await;
+    let provider = MockServer::start().await;
+    let cfg = test_config(provider.uri());
+    configure_platform_ai(&provider, &cfg).await;
+    let service = ai::AiService::from_config(pool.clone(), &cfg).expect("AI service");
+    let tenant = seed_tenant("Abuse Escalation Race").await;
+    seed_agent(tenant).await;
+    set_abuse_settings(tenant, "escalate", &[]).await;
+    let (conversation, message, _) = queue_responder_message(tenant, "I want to kill myself").await;
+    open_escalation(tenant, conversation).await;
+    let presence = escalations::presence::Runtime::new(pool.clone(), Duration::from_secs(1));
+    let mut ports = server::ai_ports::ai_ports(pool.clone(), presence);
+    ports.escalation = Arc::new(StaleEscalationCheck {
+        inner: ports.escalation.clone(),
+        checked: Default::default(),
+    });
+    assert!(
+        ai::agent_responder::process_agent_responder_once(&pool, &service, &ports)
+            .await
+            .expect("process responder event")
+    );
+
+    let replies: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM messages WHERE tenant_id = $1 AND conversation_id = $2 AND kind = 'system'",
+    )
+    .bind(tenant)
+    .bind(conversation)
+    .fetch_one(&db::testing::seed_pool())
+    .await
+    .expect("count replies");
+    assert_eq!(replies, 1);
+    let outcome: String = sqlx::query_scalar(
+        "SELECT outcome FROM ai_generations WHERE tenant_id = $1 AND trigger_message_id = $2",
+    )
+    .bind(tenant)
+    .bind(message)
+    .fetch_one(&db::testing::seed_pool())
+    .await
+    .expect("load generation");
+    assert_eq!(outcome, "cancelled_escalation");
+}
+
+#[tokio::test]
+async fn the_platform_persona_stays_quiet_while_a_conversation_is_escalated() {
+    let Some(pool) = get_pool().await else { return };
+    db::testing::migrate().await;
+    let provider = MockServer::start().await;
+    let cfg = test_config(provider.uri());
+    configure_platform_ai(&provider, &cfg).await;
+    let service = ai::AiService::from_config(pool.clone(), &cfg).expect("AI service");
+    let tenant = seed_tenant("Platform Persona Escalated").await;
+    let (conversation, message, _) = queue_responder_message(tenant, "Are you there?").await;
+    sqlx::query(
+        "UPDATE conversations SET ai_handling = 'platform_ai' WHERE tenant_id = $1 AND id = $2",
+    )
+    .bind(tenant)
+    .bind(conversation)
+    .execute(&db::testing::seed_pool())
+    .await
+    .expect("enable platform persona");
+    open_escalation(tenant, conversation).await;
+    process_responder(&pool, &service).await;
+
+    let requests = provider
+        .received_requests()
+        .await
+        .expect("provider requests");
+    assert!(!requests
+        .iter()
+        .any(|request| request.url.path() == "/v1/chat/completions"));
+    let outcome: String = sqlx::query_scalar(
+        "SELECT outcome FROM ai_generations WHERE tenant_id = $1 AND trigger_message_id = $2",
+    )
+    .bind(tenant)
+    .bind(message)
+    .fetch_one(&db::testing::seed_pool())
+    .await
+    .expect("load generation");
+    assert_eq!(outcome, "cancelled_escalation");
+}
+
+#[tokio::test]
+async fn a_safe_reply_is_withheld_when_a_person_has_just_taken_over() {
+    let Some(pool) = get_pool().await else { return };
+    db::testing::migrate().await;
+    let provider = MockServer::start().await;
+    let cfg = test_config(provider.uri());
+    configure_platform_ai(&provider, &cfg).await;
+    let service = ai::AiService::from_config(pool.clone(), &cfg).expect("AI service");
+    let tenant = seed_tenant("Abuse Takeover").await;
+    seed_agent(tenant).await;
+    set_abuse_settings(tenant, "safe_reply", &[]).await;
+    let (conversation, message, _) = queue_responder_message(tenant, "You are worthless").await;
+    open_escalation(tenant, conversation).await;
+    let presence = escalations::presence::Runtime::new(pool.clone(), Duration::from_secs(1));
+    let mut ports = server::ai_ports::ai_ports(pool.clone(), presence);
+    ports.escalation = Arc::new(StaleEscalationCheck {
+        inner: ports.escalation.clone(),
+        checked: Default::default(),
+    });
+    assert!(
+        ai::agent_responder::process_agent_responder_once(&pool, &service, &ports)
+            .await
+            .expect("process responder event")
+    );
+
+    let replies: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM messages WHERE tenant_id = $1 AND conversation_id = $2 AND kind = 'system'",
+    )
+    .bind(tenant)
+    .bind(conversation)
+    .fetch_one(&db::testing::seed_pool())
+    .await
+    .expect("count replies");
+    assert_eq!(replies, 0);
+    let outcome: String = sqlx::query_scalar(
+        "SELECT outcome FROM ai_generations WHERE tenant_id = $1 AND trigger_message_id = $2",
+    )
+    .bind(tenant)
+    .bind(message)
+    .fetch_one(&db::testing::seed_pool())
+    .await
+    .expect("load generation");
+    assert_eq!(outcome, "cancelled_escalation");
+}
+
+#[tokio::test]
+async fn a_redelivered_message_stays_handled_after_the_guard_is_turned_off() {
+    let Some(pool) = get_pool().await else { return };
+    db::testing::migrate().await;
+    let provider = MockServer::start().await;
+    let cfg = test_config(provider.uri());
+    configure_platform_ai(&provider, &cfg).await;
+    let service = ai::AiService::from_config(pool.clone(), &cfg).expect("AI service");
+    let tenant = seed_tenant("Abuse Turned Off").await;
+    seed_agent(tenant).await;
+    set_abuse_settings(tenant, "safe_reply", &[]).await;
+    let (conversation, message, _) = queue_responder_message(tenant, "You are worthless").await;
+    process_responder(&pool, &service).await;
+
+    sqlx::query("UPDATE ai_guardrail_settings SET abuse_action = 'off' WHERE tenant_id = $1")
+        .bind(tenant)
+        .execute(&db::testing::seed_pool())
+        .await
+        .expect("turn the guard off");
+    sqlx::query(
+        "INSERT INTO outbox_events (id, aggregate_type, aggregate_id, tenant_id, event_type, payload, created_at) \
+         VALUES ($1, 'conversation', $2, $3, 'conversation.customer_message', $4, now())",
+    )
+    .bind(Uuid::now_v7())
+    .bind(conversation)
+    .bind(tenant)
+    .bind(json!({"conversation_id": conversation, "message_id": message, "channel": "web_chat"}))
+    .execute(&db::testing::seed_pool())
+    .await
+    .expect("queue redelivery");
+    process_responder(&pool, &service).await;
+
+    let requests = provider
+        .received_requests()
+        .await
+        .expect("provider requests");
+    assert!(!requests
+        .iter()
+        .any(|request| request.url.path() == "/v1/chat/completions"));
+    let replies: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM messages WHERE tenant_id = $1 AND conversation_id = $2 AND kind <> 'customer'",
+    )
+    .bind(tenant)
+    .bind(conversation)
+    .fetch_one(&db::testing::seed_pool())
+    .await
+    .expect("count replies");
+    assert_eq!(replies, 1);
+}
+
+#[tokio::test]
+async fn a_safe_reply_waits_for_an_escalation_that_is_still_committing() {
+    let Some(pool) = get_pool().await else { return };
+    db::testing::migrate().await;
+    let provider = MockServer::start().await;
+    let cfg = test_config(provider.uri());
+    configure_platform_ai(&provider, &cfg).await;
+    let service = ai::AiService::from_config(pool.clone(), &cfg).expect("AI service");
+    let tenant = seed_tenant("Abuse Concurrent Takeover").await;
+    seed_agent(tenant).await;
+    set_abuse_settings(tenant, "safe_reply", &[]).await;
+    let (conversation, _, _) = queue_responder_message(tenant, "You are worthless").await;
+
+    // Open an escalation the way production does, and hold its commit back.
+    let presence = escalations::presence::Runtime::new(pool.clone(), Duration::from_secs(1));
+    let ports = server::ai_ports::ai_ports(pool.clone(), presence);
+    let mut escalating = db::UnitOfWork::begin_for_tenant(&pool, tenant)
+        .await
+        .expect("begin escalation");
+    ports
+        .escalation
+        .route_new_escalation(
+            &mut escalating,
+            tenant,
+            conversation,
+            "asked for a person",
+            &[],
+            Uuid::nil(),
+        )
+        .await
+        .expect("open escalation");
+
+    tokio::join!(process_responder(&pool, &service), async {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        escalating.commit().await.expect("commit escalation");
+    });
+
+    let replies: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM messages WHERE tenant_id = $1 AND conversation_id = $2 AND kind = 'system'",
+    )
+    .bind(tenant)
+    .bind(conversation)
+    .fetch_one(&db::testing::seed_pool())
+    .await
+    .expect("count replies");
+    assert_eq!(replies, 0);
 }
