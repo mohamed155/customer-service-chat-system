@@ -1,3 +1,8 @@
+import type { components } from './generated/api';
+
+export type GuardrailSettings = components['schemas']['GuardrailSettings'];
+export type GuardrailSettingsPayload = components['schemas']['GuardrailSettingsPayload'];
+
 export interface AgentConfigResponse {
   configured: boolean;
   agent: AgentDetail;

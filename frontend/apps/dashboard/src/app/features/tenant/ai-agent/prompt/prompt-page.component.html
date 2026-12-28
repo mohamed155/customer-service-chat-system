@@ -6,6 +6,9 @@
     <a class="back-link app-arrow-back" [routerLink]="APP_PATHS.tenant.aiAgent">
       {{ 'ai-agent.prompt.back' | transloco }}
     </a>
+    <a class="back-link" [routerLink]="APP_PATHS.tenant.aiAgentGuardrails">
+      {{ 'ai-agent.guardrails.link' | transloco }}
+    </a>
   </app-page-header>
 
   @if (store.loading() && !store.bootstrap()) {

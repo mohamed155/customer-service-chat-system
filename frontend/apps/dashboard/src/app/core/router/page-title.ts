@@ -15,6 +15,7 @@ export type PageTitleKey =
   | 'customerProfile'
   | 'aiAgent'
   | 'aiAgentPrompt'
+  | 'aiAgentGuardrails'
   | 'knowledgeBase'
   | 'knowledgeBaseNew'
   | 'knowledgeBaseDetail'
@@ -89,6 +90,10 @@ export const PAGE_TITLES: Readonly<Record<PageTitleKey, PageTitleEntry>> = {
   aiAgentPrompt: {
     title: marker('pages.aiAgentPrompt.title'),
     subtitle: marker('pages.aiAgentPrompt.subtitle'),
+  },
+  aiAgentGuardrails: {
+    title: marker('pages.aiAgentGuardrails.title'),
+    subtitle: marker('pages.aiAgentGuardrails.subtitle'),
   },
   knowledgeBase: {
     title: marker('pages.knowledgeBase.title'),

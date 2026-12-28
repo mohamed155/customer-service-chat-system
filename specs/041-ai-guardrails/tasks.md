@@ -19,4 +19,4 @@
 
 ## Slice 4: dashboard
 
-- [ ] T009 Guardrail settings page with i18n
+- [x] T009 Guardrail settings page with i18n

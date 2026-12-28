@@ -31,6 +31,7 @@ export const APP_PATHS = {
     customerDetail: (id: string) => `customers/${id}`,
     aiAgent: 'ai-agent',
     aiAgentPrompt: 'ai-agent/prompt',
+    aiAgentGuardrails: 'ai-agent/guardrails',
     knowledgeBase: 'knowledge-base',
     knowledgeBaseNew: 'knowledge-base/new',
     knowledgeBaseDetail: (id: string) => `knowledge-base/${id}`,

@@ -168,6 +168,10 @@
       "title": "System Prompt",
       "subtitle": "Manage the base instruction given to the AI"
     },
+    "aiAgentGuardrails": {
+      "title": "AI Guardrails",
+      "subtitle": "Control reply safety and abuse handling"
+    },
     "knowledgeBase": {
       "title": "Knowledge Base",
       "subtitle": "Train your AI with trusted company knowledge"
