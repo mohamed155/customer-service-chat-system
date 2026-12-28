@@ -1333,6 +1333,17 @@ impl ai::ports::EscalationRouting for StaleEscalationCheck {
             .await
     }
 
+    async fn has_open_escalation_in_tx(
+        &self,
+        tx: &mut db::UnitOfWork,
+        tenant_id: Uuid,
+        conversation_id: Uuid,
+    ) -> sqlx::Result<bool> {
+        self.inner
+            .has_open_escalation_in_tx(tx, tenant_id, conversation_id)
+            .await
+    }
+
     async fn route_new_escalation(
         &self,
         tx: &mut db::UnitOfWork,
@@ -1559,24 +1570,24 @@ async fn a_safe_reply_waits_for_an_escalation_that_is_still_committing() {
     set_abuse_settings(tenant, "safe_reply", &[]).await;
     let (conversation, _, _) = queue_responder_message(tenant, "You are worthless").await;
 
-    // Escalation creation locks the conversation, then inserts.
-    let seed = db::testing::seed_pool();
-    let mut escalating = seed.begin().await.expect("begin escalation");
-    sqlx::query("SELECT id FROM conversations WHERE tenant_id = $1 AND id = $2 FOR UPDATE")
-        .bind(tenant)
-        .bind(conversation)
-        .execute(&mut *escalating)
+    // Open an escalation the way production does, and hold its commit back.
+    let presence = escalations::presence::Runtime::new(pool.clone(), Duration::from_secs(1));
+    let ports = server::ai_ports::ai_ports(pool.clone(), presence);
+    let mut escalating = db::UnitOfWork::begin_for_tenant(&pool, tenant)
         .await
-        .expect("lock conversation");
-    sqlx::query(
-        "INSERT INTO escalations (tenant_id, conversation_id, reason, status) \
-         VALUES ($1, $2, 'asked for a person', 'queued')",
-    )
-    .bind(tenant)
-    .bind(conversation)
-    .execute(&mut *escalating)
-    .await
-    .expect("insert escalation");
+        .expect("begin escalation");
+    ports
+        .escalation
+        .route_new_escalation(
+            &mut escalating,
+            tenant,
+            conversation,
+            "asked for a person",
+            &[],
+            Uuid::nil(),
+        )
+        .await
+        .expect("open escalation");
 
     tokio::join!(process_responder(&pool, &service), async {
         tokio::time::sleep(Duration::from_secs(2)).await;

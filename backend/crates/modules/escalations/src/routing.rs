@@ -725,21 +725,26 @@ pub async fn has_open_escalation(
     conversation_id: Uuid,
 ) -> sqlx::Result<bool> {
     let mut uow = db::UnitOfWork::begin_for_tenant(pool, tenant_id).await?;
-    let result: sqlx::Result<bool> = async {
-        sqlx::query_scalar(
-            "SELECT EXISTS( \
+    let open = has_open_escalation_in_tx(&mut uow, tenant_id, conversation_id).await?;
+    uow.commit().await?;
+    Ok(open)
+}
+
+/// [`has_open_escalation`] inside the caller's unit of work, for a caller that already holds a
+/// connection and locks on it.
+pub async fn has_open_escalation_in_tx(
+    uow: &mut db::UnitOfWork,
+    tenant_id: Uuid,
+    conversation_id: Uuid,
+) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS( \
          SELECT 1 FROM escalations \
          WHERE tenant_id = $1 AND conversation_id = $2 AND status IN ('queued', 'assigned') \
          )",
-        )
-        .bind(tenant_id)
-        .bind(conversation_id)
-        .fetch_one(uow.conn())
-        .await
-    }
-    .await;
-    if result.is_ok() {
-        uow.commit().await?;
-    }
-    result
+    )
+    .bind(tenant_id)
+    .bind(conversation_id)
+    .fetch_one(uow.conn())
+    .await
 }

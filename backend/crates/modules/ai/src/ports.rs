@@ -255,6 +255,15 @@ pub trait EscalationRouting: Send + Sync {
         conversation_id: Uuid,
     ) -> sqlx::Result<bool>;
 
+    /// [`Self::has_open_escalation`] in the caller's unit of work, so that a caller holding locks
+    /// does not wait for a second connection.
+    async fn has_open_escalation_in_tx(
+        &self,
+        tx: &mut db::UnitOfWork,
+        tenant_id: Uuid,
+        conversation_id: Uuid,
+    ) -> sqlx::Result<bool>;
+
     /// Opens an escalation for the conversation and routes it to a person: the best-ranked agent
     /// among those who are present and able to take it, or the queue when there is none. The
     /// `required_skill_ids` are a preference, not a requirement: agents who have them rank first,

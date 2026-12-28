@@ -105,10 +105,13 @@ pub async fn handle(
     let taken_over = if settings.abuse_action == AbuseAction::SafeReply
         && category != AbuseCategory::SelfHarm
     {
-        conversations::directory::lock_for_update(tx.conn(), tenant_id, conversation_id).await?;
+        if !conversations::directory::lock_for_update(tx.conn(), tenant_id, conversation_id).await?
+        {
+            return Err(sqlx::Error::RowNotFound);
+        }
         ports
             .escalation
-            .has_open_escalation(pool, tenant_id, conversation_id)
+            .has_open_escalation_in_tx(&mut tx, tenant_id, conversation_id)
             .await?
     } else {
         false
