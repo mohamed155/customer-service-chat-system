@@ -1,15 +1,17 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // test code: a failed unwrap is the failed test
 use std::time::Duration;
 
-use knowledge::retrieval::RetrievedChunk;
+use knowledge::retrieval;
 use sqlx::PgPool;
 use uuid::Uuid;
+
+static RAG_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 fn require_db_tests() -> bool {
     std::env::var("REQUIRE_DB_TESTS").as_deref() == Ok("1")
 }
 
-async fn get_pool() -> Option<PgPool> {
+async fn get_pool_with_max(max_connections: u32) -> Option<PgPool> {
     let url = match std::env::var("DATABASE_URL") {
         Ok(value) => value,
         Err(_) => {
@@ -20,7 +22,7 @@ async fn get_pool() -> Option<PgPool> {
             return None;
         }
     };
-    let pool = db::lazy_pool(&url, 4, Duration::from_secs(5));
+    let pool = db::lazy_pool(&url, max_connections, Duration::from_secs(5));
     if sqlx::query("SELECT 1").execute(&pool).await.is_err() {
         if require_db_tests() {
             panic!("REQUIRE_DB_TESTS=1 but DATABASE_URL is unreachable");
@@ -129,7 +131,8 @@ const THRESHOLD: f32 = 0.70;
 
 #[tokio::test]
 async fn recall_target_tenant_chunk_among_noise() {
-    let pool = match get_pool().await {
+    let _guard = RAG_TEST_LOCK.lock().await;
+    let pool = match get_pool_with_max(4).await {
         Some(p) => p,
         None => return,
     };
@@ -268,50 +271,10 @@ async fn recall_target_tenant_chunk_among_noise() {
         total.0
     );
 
-    // ── Run retrieval ───────────────────────────────────────────────────
-    // The retrieval runs as the runtime role in the target tenant's Unit of Work, on the same
-    // connection as the HNSW settings, so recall is measured with the row-level policy in force
-    // (the production path, knowledge::retrieval::search, does the same).
-    let mut uow = db::UnitOfWork::begin_for_tenant(&pool, target_tenant)
+    // Exercise the production retrieval path under the runtime role and tenant RLS policy.
+    let results = retrieval::search(&pool, target_tenant, &query_vector(), TOP_K, THRESHOLD)
         .await
         .unwrap();
-    // Mirror the settings used by knowledge::retrieval::search.
-    sqlx::query("SET hnsw.iterative_scan = 'relaxed_order'")
-        .execute(uow.conn())
-        .await
-        .unwrap();
-    sqlx::query("SET hnsw.ef_search = 100")
-        .execute(uow.conn())
-        .await
-        .unwrap();
-
-    let q = fmt_vec(&query_vector());
-
-    let results: Vec<RetrievedChunk> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT kc.id AS chunk_id, \
-                    kc.item_id, \
-                    kc.tenant_id, \
-                    kc.content, \
-                    kc.content_hash, \
-                    (1 - (kc.embedding <=> '{}'::vector)) AS similarity, \
-                    ki.title AS item_title \
-             FROM knowledge_chunks kc \
-             JOIN knowledge_items ki \
-               ON ki.id = kc.item_id \
-              AND ki.tenant_id = kc.tenant_id \
-             WHERE kc.tenant_id = $1 \
-               AND ki.status = 'published' \
-               AND (1 - (kc.embedding <=> '{}'::vector)) >= $2 \
-             ORDER BY similarity DESC \
-             LIMIT $3",
-        q, q
-    )))
-    .bind(target_tenant)
-    .bind(THRESHOLD)
-    .bind(TOP_K)
-    .fetch_all(uow.conn())
-    .await
-    .unwrap();
 
     // ── Assert ──────────────────────────────────────────────────────────
     assert!(
@@ -339,5 +302,136 @@ async fn recall_target_tenant_chunk_among_noise() {
             .map(|r| r.chunk_id)
             .unwrap(),
         "the distinctive chunk should be the top-ranked result"
+    );
+}
+
+#[tokio::test]
+async fn retrieval_threshold_order_query_settings_and_hnsw_plan() {
+    let _guard = RAG_TEST_LOCK.lock().await;
+    // A single pooled connection lets this test verify that SET LOCAL values disappear from
+    // the exact connection returned by the search transaction.
+    let pool = match get_pool_with_max(1).await {
+        Some(pool) => pool,
+        None => return,
+    };
+    setup(&pool).await;
+
+    let tenant_id = seed_tenant(&pool).await;
+    let item_id = seed_published_item(&pool, tenant_id, "Vector ordering test").await;
+    let mut close = [0.0_f32; 1536];
+    close[0] = 1.0;
+    let mut farther = [0.0_f32; 1536];
+    farther[0] = 0.8;
+    farther[1] = 0.6;
+    let mut weak = [0.0_f32; 1536];
+    weak[0] = -1.0;
+
+    for (ordinal, (content, vector)) in [
+        ("closest passage", close),
+        ("weaker passage", farther),
+        ("below-threshold passage", weak),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        sqlx::query(
+            "INSERT INTO knowledge_chunks \
+             (tenant_id, item_id, ordinal, content, embedding, content_hash) \
+             VALUES ($1, $2, $3, $4, $5::vector, $6)",
+        )
+        .bind(tenant_id)
+        .bind(item_id)
+        .bind(ordinal as i32)
+        .bind(content)
+        .bind(fmt_vec(&vector))
+        .bind(format!("retrieval-test-{ordinal}"))
+        .execute(&db::testing::seed_pool())
+        .await
+        .unwrap();
+    }
+
+    // The `hnsw.*` settings exist only once pgvector is loaded on the connection.
+    sqlx::query("SELECT '[1]'::vector")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let baseline: (String, String) = sqlx::query_as(
+        "SELECT current_setting('hnsw.iterative_scan'), current_setting('hnsw.ef_search')",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    let results = retrieval::search(&pool, tenant_id, &query_vector(), 3, 0.75)
+        .await
+        .unwrap();
+    assert_eq!(results.len(), 2, "the weak passage should be filtered out");
+    assert_eq!(results[0].content, "closest passage");
+    assert_eq!(results[1].content, "weaker passage");
+    assert!(results[0].similarity > results[1].similarity);
+
+    let after_search: (String, String) = sqlx::query_as(
+        "SELECT current_setting('hnsw.iterative_scan'), current_setting('hnsw.ef_search')",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        after_search, baseline,
+        "query settings must remain transaction-local"
+    );
+
+    let mut uow = db::UnitOfWork::begin_for_tenant(&pool, tenant_id)
+        .await
+        .unwrap();
+    sqlx::query("SET LOCAL hnsw.iterative_scan = 'relaxed_order'")
+        .execute(uow.conn())
+        .await
+        .unwrap();
+    sqlx::query("SET LOCAL hnsw.ef_search = 100")
+        .execute(uow.conn())
+        .await
+        .unwrap();
+    // Three rows are too few for the planner to choose HNSW on cost, so rule out both a
+    // sequential scan and an explicit sort. Only a query whose ORDER BY the index can serve
+    // still has an ordered path, which is what this checks.
+    for setting in [
+        "SET LOCAL enable_seqscan = off",
+        "SET LOCAL enable_sort = off",
+    ] {
+        sqlx::query(setting).execute(uow.conn()).await.unwrap();
+    }
+    let plan: Vec<String> = sqlx::query_scalar(
+        "EXPLAIN \
+         SELECT candidates.chunk_id, candidates.item_id, candidates.tenant_id, \
+                candidates.content, candidates.content_hash, \
+                1 - candidates.distance AS similarity, candidates.item_title \
+         FROM ( \
+             SELECT kc.id AS chunk_id, kc.item_id, kc.tenant_id, kc.content, \
+                    kc.content_hash, ki.title AS item_title, \
+                    kc.embedding <=> $2::vector AS distance \
+             FROM knowledge_chunks kc \
+             JOIN knowledge_items ki \
+               ON ki.id = kc.item_id AND ki.tenant_id = kc.tenant_id \
+             WHERE kc.tenant_id = $1 AND ki.status = 'published' \
+             ORDER BY kc.embedding <=> $2::vector ASC \
+             LIMIT $4 \
+         ) AS candidates \
+         WHERE 1 - candidates.distance >= $3 \
+         ORDER BY candidates.distance ASC",
+    )
+    .bind(tenant_id)
+    .bind(fmt_vec(&query_vector()))
+    .bind(0.75_f32)
+    .bind(3_i32)
+    .fetch_all(uow.conn())
+    .await
+    .unwrap();
+    uow.commit().await.unwrap();
+
+    assert!(
+        plan.iter()
+            .any(|line| line.contains("knowledge_chunks_embedding_idx")),
+        "expected EXPLAIN to use the HNSW index, got: {plan:?}"
     );
 }

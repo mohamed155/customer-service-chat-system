@@ -112,21 +112,34 @@ async fn retrieve_for_tenant(
     let mut uow = db::UnitOfWork::begin_for_tenant(pool, tenant_id)
         .await
         .unwrap();
-    sqlx::query_as::<_, (Uuid, Uuid, Uuid, f64)>(sqlx::AssertSqlSafe(format!(
-        "SELECT kc.id, kc.item_id, kc.tenant_id, \
-             (1 - (kc.embedding <=> '{v}'::vector)) AS similarity \
+    sqlx::query("SET LOCAL hnsw.iterative_scan = 'relaxed_order'")
+        .execute(uow.conn())
+        .await
+        .unwrap();
+    sqlx::query("SET LOCAL hnsw.ef_search = 100")
+        .execute(uow.conn())
+        .await
+        .unwrap();
+    sqlx::query_as::<_, (Uuid, Uuid, Uuid, f64)>(
+        "SELECT candidates.chunk_id, candidates.item_id, candidates.tenant_id, \
+                1 - candidates.distance AS similarity \
+         FROM ( \
+             SELECT kc.id AS chunk_id, kc.item_id, kc.tenant_id, \
+                    kc.embedding <=> $2::vector AS distance \
              FROM knowledge_chunks kc \
              JOIN knowledge_items ki \
                ON ki.id = kc.item_id \
               AND ki.tenant_id = kc.tenant_id \
              WHERE kc.tenant_id = $1 \
                AND ki.status = 'published' \
-               AND (1 - (kc.embedding <=> '{v}'::vector)) >= $2 \
-             ORDER BY similarity DESC \
-             LIMIT $3",
-        v = v
-    )))
+             ORDER BY kc.embedding <=> $2::vector ASC \
+             LIMIT $4 \
+         ) AS candidates \
+         WHERE 1 - candidates.distance >= $3 \
+         ORDER BY candidates.distance ASC",
+    )
     .bind(tenant_id)
+    .bind(v)
     .bind(threshold)
     .bind(limit)
     .fetch_all(uow.conn())
