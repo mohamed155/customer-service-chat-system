@@ -1545,3 +1545,51 @@ async fn a_redelivered_message_stays_handled_after_the_guard_is_turned_off() {
     .expect("count replies");
     assert_eq!(replies, 1);
 }
+
+#[tokio::test]
+async fn a_safe_reply_waits_for_an_escalation_that_is_still_committing() {
+    let Some(pool) = get_pool().await else { return };
+    db::testing::migrate().await;
+    let provider = MockServer::start().await;
+    let cfg = test_config(provider.uri());
+    configure_platform_ai(&provider, &cfg).await;
+    let service = ai::AiService::from_config(pool.clone(), &cfg).expect("AI service");
+    let tenant = seed_tenant("Abuse Concurrent Takeover").await;
+    seed_agent(tenant).await;
+    set_abuse_settings(tenant, "safe_reply", &[]).await;
+    let (conversation, _, _) = queue_responder_message(tenant, "You are worthless").await;
+
+    // Escalation creation locks the conversation, then inserts.
+    let seed = db::testing::seed_pool();
+    let mut escalating = seed.begin().await.expect("begin escalation");
+    sqlx::query("SELECT id FROM conversations WHERE tenant_id = $1 AND id = $2 FOR UPDATE")
+        .bind(tenant)
+        .bind(conversation)
+        .execute(&mut *escalating)
+        .await
+        .expect("lock conversation");
+    sqlx::query(
+        "INSERT INTO escalations (tenant_id, conversation_id, reason, status) \
+         VALUES ($1, $2, 'asked for a person', 'queued')",
+    )
+    .bind(tenant)
+    .bind(conversation)
+    .execute(&mut *escalating)
+    .await
+    .expect("insert escalation");
+
+    tokio::join!(process_responder(&pool, &service), async {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        escalating.commit().await.expect("commit escalation");
+    });
+
+    let replies: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM messages WHERE tenant_id = $1 AND conversation_id = $2 AND kind = 'system'",
+    )
+    .bind(tenant)
+    .bind(conversation)
+    .fetch_one(&db::testing::seed_pool())
+    .await
+    .expect("count replies");
+    assert_eq!(replies, 0);
+}

@@ -100,13 +100,19 @@ pub async fn handle(
             .map_err(|error| sqlx::Error::Protocol(error.to_string()))?;
     }
     // A person may have taken over since the responder checked. The general safety text would
-    // then talk over them, so only self-harm is still answered.
-    let taken_over = settings.abuse_action == AbuseAction::SafeReply
+    // then talk over them, so only self-harm is still answered. Opening an escalation locks the
+    // conversation first, so holding that lock keeps the answer true until the reply commits.
+    let taken_over = if settings.abuse_action == AbuseAction::SafeReply
         && category != AbuseCategory::SelfHarm
-        && ports
+    {
+        conversations::directory::lock_for_update(tx.conn(), tenant_id, conversation_id).await?;
+        ports
             .escalation
             .has_open_escalation(pool, tenant_id, conversation_id)
-            .await?;
+            .await?
+    } else {
+        false
+    };
     let safe_reply = settings.abuse_action == AbuseAction::SafeReply && !taken_over;
     // Self-harm gets the safety text even when it is escalated, so the customer is not left
     // with silence until somebody picks the conversation up.
