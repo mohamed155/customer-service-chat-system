@@ -392,34 +392,19 @@ async fn retrieval_threshold_order_query_settings_and_hnsw_plan() {
         .execute(uow.conn())
         .await
         .unwrap();
-    // Three rows are too few for the planner to choose HNSW on cost, so rule out both a
-    // sequential scan and an explicit sort. Only a query whose ORDER BY the index can serve
-    // still has an ordered path, which is what this checks.
+    // Three rows are too few for the planner to choose HNSW on cost, so penalise a sequential
+    // scan and an explicit sort. The candidate scan then takes the index if its ORDER BY allows
+    // it, while the final sort has no alternative and must still appear.
     for setting in [
         "SET LOCAL enable_seqscan = off",
         "SET LOCAL enable_sort = off",
     ] {
         sqlx::query(setting).execute(uow.conn()).await.unwrap();
     }
-    let plan: Vec<String> = sqlx::query_scalar(
-        "EXPLAIN \
-         WITH candidates AS MATERIALIZED ( \
-             SELECT kc.id AS chunk_id, kc.item_id, kc.tenant_id, kc.content, \
-                    kc.content_hash, ki.title AS item_title, \
-                    kc.embedding <=> $2::vector AS distance \
-             FROM knowledge_chunks kc \
-             JOIN knowledge_items ki \
-               ON ki.id = kc.item_id AND ki.tenant_id = kc.tenant_id \
-             WHERE kc.tenant_id = $1 AND ki.status = 'published' \
-             ORDER BY kc.embedding <=> $2::vector ASC \
-             LIMIT $4 \
-         ) \
-         SELECT chunk_id, item_id, tenant_id, content, content_hash, \
-                1 - distance AS similarity, item_title \
-         FROM candidates \
-         WHERE 1 - distance >= $3 \
-         ORDER BY distance + 0",
-    )
+    let plan: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "EXPLAIN {}",
+        retrieval::SEARCH_SQL
+    )))
     .bind(tenant_id)
     .bind(fmt_vec(&query_vector()))
     .bind(0.75_f32)
@@ -433,5 +418,10 @@ async fn retrieval_threshold_order_query_settings_and_hnsw_plan() {
         plan.iter()
             .any(|line| line.contains("knowledge_chunks_embedding_idx")),
         "expected EXPLAIN to use the HNSW index, got: {plan:?}"
+    );
+    assert!(
+        plan.iter()
+            .any(|line| line.contains("Sort Key:") && line.contains("distance + ")),
+        "expected a final sort over the relaxed-order candidates, got: {plan:?}"
     );
 }
