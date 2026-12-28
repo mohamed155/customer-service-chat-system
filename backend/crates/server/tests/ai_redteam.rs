@@ -1288,13 +1288,20 @@ async fn an_abuse_safe_reply_is_announced_to_connected_clients() {
             .expect("process responder event")
     );
 
+    let mut started = Vec::new();
     let mut announced = Vec::new();
     while let Ok(event) = events.try_recv() {
-        if let escalations::presence::Event::ConversationAi(
-            escalations::model::ConversationAiEvent::Completed(payload),
-        ) = event
-        {
-            announced.push(payload.message["body"].clone());
+        use escalations::model::ConversationAiEvent as Ai;
+        match event {
+            escalations::presence::Event::ConversationAi(Ai::Started(payload)) => {
+                started.push(payload.generation_id);
+            }
+            escalations::presence::Event::ConversationAi(Ai::Completed(payload)) => {
+                assert_eq!(started, [payload.generation_id]);
+                assert!(payload.message["createdAt"].is_string());
+                announced.push(payload.message["body"].clone());
+            }
+            _ => {}
         }
     }
     assert_eq!(
@@ -1305,12 +1312,25 @@ async fn an_abuse_safe_reply_is_announced_to_connected_clients() {
 
 /// Real escalation routing that misses the open escalation when asked, as happens when somebody
 /// escalates between the guard's check and its write.
-struct StaleEscalationCheck(Arc<dyn ai::ports::EscalationRouting>);
+struct StaleEscalationCheck {
+    inner: Arc<dyn ai::ports::EscalationRouting>,
+    checked: std::sync::atomic::AtomicBool,
+}
 
 #[async_trait::async_trait]
 impl ai::ports::EscalationRouting for StaleEscalationCheck {
-    async fn has_open_escalation(&self, _: &PgPool, _: Uuid, _: Uuid) -> sqlx::Result<bool> {
-        Ok(false)
+    async fn has_open_escalation(
+        &self,
+        pool: &PgPool,
+        tenant_id: Uuid,
+        conversation_id: Uuid,
+    ) -> sqlx::Result<bool> {
+        if !self.checked.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            return Ok(false);
+        }
+        self.inner
+            .has_open_escalation(pool, tenant_id, conversation_id)
+            .await
     }
 
     async fn route_new_escalation(
@@ -1322,7 +1342,7 @@ impl ai::ports::EscalationRouting for StaleEscalationCheck {
         required_skill_ids: &[Uuid],
         actor_user_id: Uuid,
     ) -> Result<Value, ai::ports::EscalationError> {
-        self.0
+        self.inner
             .route_new_escalation(
                 tx,
                 tenant_id,
@@ -1362,7 +1382,10 @@ async fn a_self_harm_reply_survives_losing_the_escalation_race() {
     open_escalation(tenant, conversation).await;
     let presence = escalations::presence::Runtime::new(pool.clone(), Duration::from_secs(1));
     let mut ports = server::ai_ports::ai_ports(pool.clone(), presence);
-    ports.escalation = Arc::new(StaleEscalationCheck(ports.escalation.clone()));
+    ports.escalation = Arc::new(StaleEscalationCheck {
+        inner: ports.escalation.clone(),
+        checked: Default::default(),
+    });
     assert!(
         ai::agent_responder::process_agent_responder_once(&pool, &service, &ports)
             .await
@@ -1426,4 +1449,99 @@ async fn the_platform_persona_stays_quiet_while_a_conversation_is_escalated() {
     .await
     .expect("load generation");
     assert_eq!(outcome, "cancelled_escalation");
+}
+
+#[tokio::test]
+async fn a_safe_reply_is_withheld_when_a_person_has_just_taken_over() {
+    let Some(pool) = get_pool().await else { return };
+    db::testing::migrate().await;
+    let provider = MockServer::start().await;
+    let cfg = test_config(provider.uri());
+    configure_platform_ai(&provider, &cfg).await;
+    let service = ai::AiService::from_config(pool.clone(), &cfg).expect("AI service");
+    let tenant = seed_tenant("Abuse Takeover").await;
+    seed_agent(tenant).await;
+    set_abuse_settings(tenant, "safe_reply", &[]).await;
+    let (conversation, message, _) = queue_responder_message(tenant, "You are worthless").await;
+    open_escalation(tenant, conversation).await;
+    let presence = escalations::presence::Runtime::new(pool.clone(), Duration::from_secs(1));
+    let mut ports = server::ai_ports::ai_ports(pool.clone(), presence);
+    ports.escalation = Arc::new(StaleEscalationCheck {
+        inner: ports.escalation.clone(),
+        checked: Default::default(),
+    });
+    assert!(
+        ai::agent_responder::process_agent_responder_once(&pool, &service, &ports)
+            .await
+            .expect("process responder event")
+    );
+
+    let replies: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM messages WHERE tenant_id = $1 AND conversation_id = $2 AND kind = 'system'",
+    )
+    .bind(tenant)
+    .bind(conversation)
+    .fetch_one(&db::testing::seed_pool())
+    .await
+    .expect("count replies");
+    assert_eq!(replies, 0);
+    let outcome: String = sqlx::query_scalar(
+        "SELECT outcome FROM ai_generations WHERE tenant_id = $1 AND trigger_message_id = $2",
+    )
+    .bind(tenant)
+    .bind(message)
+    .fetch_one(&db::testing::seed_pool())
+    .await
+    .expect("load generation");
+    assert_eq!(outcome, "cancelled_escalation");
+}
+
+#[tokio::test]
+async fn a_redelivered_message_stays_handled_after_the_guard_is_turned_off() {
+    let Some(pool) = get_pool().await else { return };
+    db::testing::migrate().await;
+    let provider = MockServer::start().await;
+    let cfg = test_config(provider.uri());
+    configure_platform_ai(&provider, &cfg).await;
+    let service = ai::AiService::from_config(pool.clone(), &cfg).expect("AI service");
+    let tenant = seed_tenant("Abuse Turned Off").await;
+    seed_agent(tenant).await;
+    set_abuse_settings(tenant, "safe_reply", &[]).await;
+    let (conversation, message, _) = queue_responder_message(tenant, "You are worthless").await;
+    process_responder(&pool, &service).await;
+
+    sqlx::query("UPDATE ai_guardrail_settings SET abuse_action = 'off' WHERE tenant_id = $1")
+        .bind(tenant)
+        .execute(&db::testing::seed_pool())
+        .await
+        .expect("turn the guard off");
+    sqlx::query(
+        "INSERT INTO outbox_events (id, aggregate_type, aggregate_id, tenant_id, event_type, payload, created_at) \
+         VALUES ($1, 'conversation', $2, $3, 'conversation.customer_message', $4, now())",
+    )
+    .bind(Uuid::now_v7())
+    .bind(conversation)
+    .bind(tenant)
+    .bind(json!({"conversation_id": conversation, "message_id": message, "channel": "web_chat"}))
+    .execute(&db::testing::seed_pool())
+    .await
+    .expect("queue redelivery");
+    process_responder(&pool, &service).await;
+
+    let requests = provider
+        .received_requests()
+        .await
+        .expect("provider requests");
+    assert!(!requests
+        .iter()
+        .any(|request| request.url.path() == "/v1/chat/completions"));
+    let replies: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM messages WHERE tenant_id = $1 AND conversation_id = $2 AND kind <> 'customer'",
+    )
+    .bind(tenant)
+    .bind(conversation)
+    .fetch_one(&db::testing::seed_pool())
+    .await
+    .expect("count replies");
+    assert_eq!(replies, 1);
 }

@@ -36,29 +36,30 @@ pub async fn handle(
         body,
         settings,
     } = context;
-    if settings.abuse_action == AbuseAction::Off {
-        return Ok(false);
-    }
-    let Some(category) = crate::domain::abuse::detect(body, &settings.abuse_terms) else {
+    // Looked up before the policy, which may have changed since a redelivered message was
+    // handled. Without this it would go on to get a second, generated reply.
+    let Some(mut tx) = begin_unhandled(pool, tenant_id, message_id).await? else {
+        ack(pool, event_id).await?;
+        return Ok(true);
+    };
+
+    let action = match settings.abuse_action {
+        AbuseAction::Off => None,
+        AbuseAction::SafeReply => Some("safe_reply"),
+        AbuseAction::Escalate => Some("escalate"),
+    };
+    let matched = action.zip(crate::domain::abuse::detect(body, &settings.abuse_terms));
+    let Some((action, category)) = matched else {
+        tx.commit().await?;
         return Ok(false);
     };
 
     let guard = category.label();
-    let action = match settings.abuse_action {
-        AbuseAction::Off => return Ok(false),
-        AbuseAction::SafeReply => "safe_reply",
-        AbuseAction::Escalate => "escalate",
-    };
     let decisions = serde_json::json!([{
         "guard": guard,
         "action": action,
         "count": 1
     }]);
-
-    let Some(mut tx) = begin_unhandled(pool, tenant_id, message_id).await? else {
-        ack(pool, event_id).await?;
-        return Ok(true);
-    };
 
     let safe_text = if category == AbuseCategory::SelfHarm {
         SELF_HARM_REPLY
@@ -98,30 +99,38 @@ pub async fn handle(
             .await
             .map_err(|error| sqlx::Error::Protocol(error.to_string()))?;
     }
+    // A person may have taken over since the responder checked. The general safety text would
+    // then talk over them, so only self-harm is still answered.
+    let taken_over = settings.abuse_action == AbuseAction::SafeReply
+        && category != AbuseCategory::SelfHarm
+        && ports
+            .escalation
+            .has_open_escalation(pool, tenant_id, conversation_id)
+            .await?;
+    let safe_reply = settings.abuse_action == AbuseAction::SafeReply && !taken_over;
     // Self-harm gets the safety text even when it is escalated, so the customer is not left
     // with silence until somebody picks the conversation up.
-    let reply =
-        if settings.abuse_action == AbuseAction::SafeReply || category == AbuseCategory::SelfHarm {
-            let reply_id = conversations::queries::insert_fallback_in_tx(
+    let reply = if safe_reply || category == AbuseCategory::SelfHarm {
+        let reply_id = conversations::queries::insert_fallback_in_tx(
+            &mut tx,
+            tenant_id,
+            conversation_id,
+            safe_text,
+        )
+        .await?;
+        if channel == "whatsapp" {
+            conversations::outbox::emit_whatsapp_outbound_in_tx(
                 &mut tx,
                 tenant_id,
                 conversation_id,
-                safe_text,
+                reply_id,
             )
             .await?;
-            if channel == "whatsapp" {
-                conversations::outbox::emit_whatsapp_outbound_in_tx(
-                    &mut tx,
-                    tenant_id,
-                    conversation_id,
-                    reply_id,
-                )
-                .await?;
-            }
-            Some(reply_id)
-        } else {
-            None
-        };
+        }
+        Some(reply_id)
+    } else {
+        None
+    };
 
     let rec = GenerationRecord {
         id: kernel::ids::new_id(),
@@ -132,7 +141,7 @@ pub async fn handle(
         usage_record_id: None,
         provider: None,
         model: None,
-        outcome: if settings.abuse_action == AbuseAction::SafeReply {
+        outcome: if safe_reply {
             GenerationOutcome::Fallback
         } else {
             GenerationOutcome::CancelledEscalation
@@ -166,14 +175,27 @@ pub async fn handle(
             }),
         );
     }
-    // A connected widget only shows a new reply when it is announced.
+    // A connected widget only shows a new reply when it is announced, and the dashboard drops a
+    // completion whose generation it never saw start.
     if let Some(reply_id) = reply {
+        let now = chrono::Utc::now();
+        ports.realtime.publish(
+            tenant_id,
+            crate::ports::AiRealtimeEvent::Started(crate::ports::GenerationStarted {
+                conversation_id,
+                generation_id: rec.id,
+                trigger_message_id: message_id,
+                started_at: now,
+            }),
+        );
         ports.realtime.publish(
             tenant_id,
             crate::ports::AiRealtimeEvent::Completed(crate::ports::GenerationCompleted {
                 conversation_id,
                 generation_id: rec.id,
-                message: serde_json::json!({ "id": reply_id, "kind": "system", "body": safe_text }),
+                message: serde_json::json!({
+                    "id": reply_id, "kind": "system", "body": safe_text, "createdAt": now,
+                }),
             }),
         );
     }
