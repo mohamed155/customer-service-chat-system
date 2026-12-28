@@ -15,7 +15,7 @@
 
 ## Slice 3: abuse guard
 
-- [ ] T008 Phrase and tenant-term matching; safe reply or escalation; its own generation record
+- [x] T008 Phrase and tenant-term matching; safe reply or escalation; its own generation record
 
 ## Slice 4: dashboard
 

@@ -75,6 +75,12 @@ The responder consumes `conversation.customer_message` and tool approval outcome
 When tenant masking is enabled, one per-turn `Masker` protects conversation data at chat and
 embedding provider boundaries, restores email and phone placeholders in model replies and tool
 arguments, and records category counts without values. Summary requests use the same masking policy.
+
+The inbound abuse guard runs after responder state, channel and escalation rules and before billing,
+embedding or provider calls. Tenants can leave it off, return a fixed safe reply, or route a new
+escalation. Self-harm detection also returns its fixed safety text when escalation is selected.
+Generation records contain only the category label, action and count; customer text and matched
+tenant terms are never logged or stored by the guard.
 It publishes `ai.tool_approval_requested` and `ai.response_failed` for Notifications.
 
 ## Permissions and configuration
