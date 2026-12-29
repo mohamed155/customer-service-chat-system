@@ -6,6 +6,8 @@ use std::time::Duration;
 
 use ai::agent_responder::process_agent_responder_once;
 use ai::crypto::{self, MasterKey};
+use ai::ports::{KnowledgeRetrieval, RetrievedChunk};
+use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use http_body_util::BodyExt;
@@ -215,6 +217,24 @@ async fn mock_openai(mock: &MockServer, api_key: &str, body: serde_json::Value) 
         .await;
 }
 
+#[derive(Clone)]
+struct FixedKnowledge(Vec<RetrievedChunk>);
+
+#[async_trait]
+impl KnowledgeRetrieval for FixedKnowledge {
+    async fn search(
+        &self,
+        _pool: &sqlx::PgPool,
+        _tenant_id: Uuid,
+        _question: &str,
+        _query_embedding: &[f32],
+        _top_k: i32,
+        _threshold: f32,
+    ) -> sqlx::Result<Vec<RetrievedChunk>> {
+        Ok(self.0.clone())
+    }
+}
+
 // ── HTTP Helpers ───────────────────────────────────────────────────────────────
 
 async fn send(state: &AppState, request: Request<Body>) -> axum::response::Response {
@@ -260,11 +280,46 @@ async fn engine_respond_answers_widget_conversations_when_web_chat_is_enabled() 
     respond_on_channel("widget").await;
 }
 
+#[tokio::test]
+async fn engine_respond_uses_highest_retrieval_similarity_for_confidence() {
+    respond_on_channel_with_retrieval(
+        "web_chat",
+        Some(vec![retrieved_chunk(0.2), retrieved_chunk(0.9)]),
+        Some((Some(0.9), 0.35 + 0.45 * 0.9 + 0.10 * (2.0 / 3.0))),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn engine_respond_records_zero_confidence_grounding_without_passages() {
+    respond_on_channel_with_retrieval("web_chat", Some(vec![]), Some((None, 0.35))).await;
+}
+
+fn retrieved_chunk(similarity: f64) -> RetrievedChunk {
+    RetrievedChunk {
+        chunk_id: Uuid::new_v4(),
+        item_id: Uuid::new_v4(),
+        tenant_id: Uuid::nil(),
+        content: "Relevant support passage".into(),
+        content_hash: "test-content-hash".into(),
+        similarity,
+        item_title: "Support".into(),
+    }
+}
+
 // Both tests reset the same tables (`setup` truncates them), so they must not overlap when
 // `cargo test` runs them on separate threads.
 static DB_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 async fn respond_on_channel(channel: &str) {
+    respond_on_channel_with_retrieval(channel, None, None).await;
+}
+
+async fn respond_on_channel_with_retrieval(
+    channel: &str,
+    retrieved_chunks: Option<Vec<RetrievedChunk>>,
+    expected_metrics: Option<(Option<f32>, f32)>,
+) {
     let _serial = DB_LOCK.lock().await;
     let pool = match get_pool().await {
         Some(p) => p,
@@ -309,6 +364,26 @@ async fn respond_on_channel(channel: &str) {
         openai_response("Hello! I'm your AI assistant. How can I help you today?"),
     )
     .await;
+    if retrieved_chunks.is_some() {
+        sqlx::query(
+            "UPDATE ai_configurations SET embedding_model = 'text-embedding-3-small' \
+             WHERE tenant_id IS NULL AND deleted_at IS NULL",
+        )
+        .execute(&db::testing::seed_pool())
+        .await
+        .unwrap();
+        Mock::given(wm_method("POST"))
+            .and(wm_path("/v1/embeddings"))
+            .respond_with(
+                wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "data": [{"embedding": vec![0.0_f32; 1536], "index": 0}],
+                    "model": "text-embedding-3-small",
+                    "usage": {"prompt_tokens": 1, "total_tokens": 1}
+                })),
+            )
+            .mount(&openai_mock)
+            .await;
+    }
 
     // Create a customer for the conversation
     let customer_id = sqlx::query_scalar::<_, Uuid>(
@@ -363,8 +438,12 @@ async fn respond_on_channel(channel: &str) {
 
     // Run process_agent_responder_once until idle (max 20 iterations)
     let mut processed = false;
+    let mut ports = state.ai_ports();
+    if let Some(chunks) = retrieved_chunks {
+        ports.knowledge = Arc::new(FixedKnowledge(chunks));
+    }
     for i in 0..20 {
-        match process_agent_responder_once(&pool, &state.ai, &state.ai_ports()).await {
+        match process_agent_responder_once(&pool, &state.ai, &ports).await {
             Ok(true) => {
                 processed = true;
             }
@@ -412,4 +491,29 @@ async fn respond_on_channel(channel: &str) {
         "response_message_id should match the stored ai message id"
     );
     assert!(*latency_ms >= 0, "latency_ms should be non-negative");
+    if let Some((expected_top_similarity, expected_confidence)) = expected_metrics {
+        let metrics: (Option<f32>, Option<f32>) = sqlx::query_as(
+            "SELECT retrieval_top_similarity, confidence_score FROM ai_generations \
+             WHERE tenant_id = $1 AND conversation_id = $2",
+        )
+        .bind(tenant_id)
+        .bind(conversation_id)
+        .fetch_one(&db::testing::seed_pool())
+        .await
+        .unwrap();
+        assert_eq!(metrics.0, expected_top_similarity);
+        let recorded_confidence = metrics.1.expect("generation confidence is recorded");
+        assert!((recorded_confidence - expected_confidence).abs() < 0.00001);
+        let message_confidence: Option<f32> =
+            sqlx::query_scalar("SELECT ai_confidence_score FROM messages WHERE id = $1")
+                .bind(ai_message_id)
+                .fetch_one(&db::testing::seed_pool())
+                .await
+                .unwrap();
+        assert!(
+            (message_confidence.expect("message confidence is recorded") - expected_confidence)
+                .abs()
+                < 0.00001
+        );
+    }
 }

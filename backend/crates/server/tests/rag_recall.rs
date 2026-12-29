@@ -614,6 +614,10 @@ async fn only_the_newest_distinct_words_are_searched() {
     for (question, expected) in [
         (format!("{filler} zeta"), "zeta note"),
         (format!("zeta {filler}"), "alpha passage"),
+        (
+            format!("{} {filler} zeta", vec!["zeta"; 300].join(" ")),
+            "zeta note",
+        ),
     ] {
         let found = retrieval::search(&pool, tenant, &question, &query, 2, 0.0)
             .await

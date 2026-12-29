@@ -50,8 +50,10 @@ pub const SEARCH_SQL: &str = "WITH candidates AS MATERIALIZED ( \
 /// Each word costs a count over the tenant's passages and the text is customer-controlled, so only
 /// the newest 32 distinct words are searched.
 const LEXICAL_SQL: &str = "WITH terms AS ( \
-         SELECT lexeme FROM unnest(to_tsvector('simple', $2)) \
-         ORDER BY positions[cardinality(positions)] DESC, lexeme LIMIT 32 \
+         SELECT word.lexeme \
+         FROM regexp_split_to_table($2, '[[:space:],،؛؟!?:;()''\"…]+') WITH ORDINALITY AS token(value, ordinal) \
+         CROSS JOIN LATERAL unnest(to_tsvector('simple', token.value)) AS word(lexeme, positions, weights) \
+         GROUP BY word.lexeme ORDER BY max(token.ordinal) DESC, word.lexeme LIMIT 32 \
      ), words AS ( \
          SELECT lexeme, phraseto_tsquery('simple', lexeme) AS query FROM terms \
          WHERE numnode(phraseto_tsquery('simple', lexeme)) > 0 \
@@ -200,11 +202,17 @@ fn tail_utf8(value: &str, max_bytes: usize) -> &str {
         start += 1;
     }
     let (head, tail) = value.split_at(start);
-    if head.is_empty() || head.ends_with(char::is_whitespace) {
+    let is_word = |character: char| character.is_alphanumeric() || matches!(character, '-' | '_');
+    if head
+        .chars()
+        .next_back()
+        .is_none_or(|character| !is_word(character))
+    {
         return tail;
     }
-    tail.find(char::is_whitespace)
-        .map_or("", |space| &tail[space..])
+    tail.char_indices()
+        .find(|(_, character)| !is_word(*character))
+        .map_or("", |(boundary, _)| &tail[boundary..])
 }
 
 #[cfg(test)]
@@ -236,6 +244,11 @@ mod tests {
         assert_eq!(tail_utf8("old new", 3), "new");
         assert_eq!(tail_utf8("XE4042 then", 10), " then");
         assert_eq!(tail_utf8("XE4042", 5), "");
+        assert_eq!(tail_utf8("ERR-4042", 5), "");
+        assert_eq!(tail_utf8("old,new", 4), ",new");
+        let punctuation_text = format!("{}E404", "ab,".repeat(1400));
+        let punctuation_tail = tail_utf8(&punctuation_text, MAX_LEXICAL_TEXT_BYTES);
+        assert!(punctuation_tail.ends_with("E404"));
         // Never splits a character: these Arabic letters are two bytes each.
         assert_eq!(tail_utf8("طلب جديد", 9), " جديد");
         assert_eq!(tail_utf8("طلب", 3), "");
