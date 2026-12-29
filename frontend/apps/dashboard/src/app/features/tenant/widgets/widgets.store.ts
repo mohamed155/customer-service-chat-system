@@ -10,14 +10,13 @@ import {
 import { rxMethod } from '@ngrx/signals/rxjs-interop';
 import { catchError, EMPTY, pipe, switchMap, tap } from 'rxjs';
 import { ApiError } from '../../../core/api/api.models';
+import type { components } from '../../../core/api/generated/api';
 import { toApiError } from '../../../core/errors/api-error';
-import {
-  WidgetInstance,
-  CreateWidgetInstancePayload,
-  UpdateWidgetInstancePayload,
-} from '../../../core/api/widget.models';
+import { WidgetInstance } from '../../../core/api/widget.models';
 import { WidgetApiService } from './widget-api.service';
 import { withTenantScope } from '../../../core/state/tenant-scope';
+
+type Schemas = components['schemas'];
 
 interface WidgetsState {
   instances: WidgetInstance[];
@@ -87,7 +86,7 @@ export const WidgetsStore = signalStore(
         formState: current ? { ...current, ...partial } : partial,
       });
     },
-    createInstance(payload: CreateWidgetInstancePayload): void {
+    createInstance(payload: Schemas['CreateWidgetInstancePayload']): void {
       patchState(store, { saving: true, error: null });
       api.create(payload).subscribe({
         next: (res) => {
@@ -103,7 +102,7 @@ export const WidgetsStore = signalStore(
           }),
       });
     },
-    updateInstance(id: string, payload: UpdateWidgetInstancePayload): void {
+    updateInstance(id: string, payload: Schemas['UpdateWidgetInstancePayload']): void {
       patchState(store, { saving: true, error: null });
       api.update(id, payload).subscribe({
         next: (res) => {

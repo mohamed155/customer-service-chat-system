@@ -1,13 +1,12 @@
 import { TestBed } from '@angular/core/testing';
 import { of, Subject, throwError } from 'rxjs';
 import { provideZonelessChangeDetection } from '@angular/core';
+import type { components } from '../../../core/api/generated/api';
 import { WidgetsStore } from './widgets.store';
 import { WidgetApiService } from './widget-api.service';
-import {
-  WidgetInstance,
-  CreateWidgetInstancePayload,
-  UpdateWidgetInstancePayload,
-} from '../../../core/api/widget.models';
+import { WidgetInstance } from '../../../core/api/widget.models';
+
+type Schemas = components['schemas'];
 
 describe('WidgetsStore', () => {
   let mockApi: {
@@ -160,7 +159,7 @@ describe('WidgetsStore', () => {
     const store = configureStore();
     TestBed.flushEffects();
 
-    const payload: CreateWidgetInstancePayload = { name: 'Support Widget' };
+    const payload: Schemas['CreateWidgetInstancePayload'] = { name: 'Support Widget' };
     store.createInstance(payload);
 
     expect(store.saving()).toBe(false);
@@ -176,7 +175,12 @@ describe('WidgetsStore', () => {
     const store = configureStore();
     TestBed.flushEffects();
 
-    const payload: UpdateWidgetInstancePayload = { displayName: 'Updated Name' };
+    const payload: Schemas['UpdateWidgetInstancePayload'] = {
+      name: 'Support Widget',
+      displayName: 'Updated Name',
+      enabled: true,
+      allowedDomains: ['example.com'],
+    };
     store.updateInstance('wgt-1', payload);
 
     expect(store.saving()).toBe(false);
