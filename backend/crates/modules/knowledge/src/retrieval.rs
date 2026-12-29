@@ -32,30 +32,39 @@ struct Candidate {
 /// Vector candidate query. The threshold is applied after vector and lexical ranks are fused.
 pub const SEARCH_SQL: &str = "WITH candidates AS MATERIALIZED ( \
          SELECT kc.id AS chunk_id, kc.item_id, kc.tenant_id, kc.content, kc.content_hash, \
-                ki.title AS item_title, kc.embedding <=> $2::vector AS distance \
+                ki.title AS item_title, kc.embedding <=> $2::vector AS distance, kc.tsv \
          FROM knowledge_chunks kc \
          JOIN knowledge_items ki ON ki.id = kc.item_id AND ki.tenant_id = kc.tenant_id \
          WHERE kc.tenant_id = $1 AND ki.status = 'published' \
          ORDER BY kc.embedding <=> $2::vector ASC LIMIT 50 \
      ) \
      SELECT chunk_id, item_id, tenant_id, content, content_hash, \
-            GREATEST(1 - distance, 0) AS similarity, item_title, false AS holds_identifier \
+            GREATEST(1 - distance, 0) AS similarity, item_title, \
+            EXISTS (SELECT 1 FROM unnest($3::text[]) AS ident(value) \
+                    WHERE candidates.tsv @@ phraseto_tsquery('simple', ident.value)) AS holds_identifier \
      FROM candidates ORDER BY distance + 0";
 
 /// Lexical candidates for any word in the question, with identifier matches first. The `simple`
 /// dictionary has no stop words, so words held by more than half of the tenant's passages are
 /// left out (in any language), unless that would leave no word at all. Identifiers always stay.
+/// Each word costs a count over the tenant's passages and the text is customer-controlled, so only
+/// the newest 32 distinct words are searched.
 const LEXICAL_SQL: &str = "WITH terms AS ( \
-         SELECT unnest(tsvector_to_array(to_tsvector('simple', $2))) AS lexeme \
+         SELECT lexeme FROM unnest(to_tsvector('simple', $2)) \
+         ORDER BY positions[cardinality(positions)] DESC, lexeme LIMIT 32 \
      ), words AS ( \
          SELECT lexeme, phraseto_tsquery('simple', lexeme) AS query FROM terms \
          WHERE numnode(phraseto_tsquery('simple', lexeme)) > 0 \
      ), corpus AS ( \
-         SELECT count(*) AS size FROM knowledge_chunks WHERE tenant_id = $1 \
+         SELECT count(*) AS size FROM knowledge_chunks kc \
+         JOIN knowledge_items ki ON ki.id = kc.item_id AND ki.tenant_id = kc.tenant_id \
+         WHERE kc.tenant_id = $1 AND ki.status = 'published' \
      ), rare AS ( \
          SELECT words.query FROM words CROSS JOIN corpus \
          WHERE (SELECT count(*) FROM knowledge_chunks kc \
-                WHERE kc.tenant_id = $1 AND kc.tsv @@ words.query) * 2 <= corpus.size \
+                JOIN knowledge_items ki ON ki.id = kc.item_id AND ki.tenant_id = kc.tenant_id \
+                WHERE kc.tenant_id = $1 AND ki.status = 'published' \
+                      AND kc.tsv @@ words.query) * 2 <= corpus.size \
      ), chosen AS ( \
          SELECT query FROM rare \
          UNION ALL SELECT query FROM words WHERE NOT EXISTS (SELECT 1 FROM rare) \
@@ -115,6 +124,7 @@ pub async fn search(
         let vector_candidates = sqlx::query_as::<_, Candidate>(SEARCH_SQL)
             .bind(tenant_id)
             .bind(&vector)
+            .bind(&identifiers)
             .fetch_all(uow.conn())
             .await?;
         let mut lexical_candidates = Vec::new();
@@ -182,13 +192,19 @@ fn fused_order(left: (f64, &Candidate), right: (f64, &Candidate)) -> Ordering {
         .then_with(|| left.1.chunk_id.cmp(&right.1.chunk_id))
 }
 
-/// The last `max_bytes` of `value`, moved forward to a character boundary.
+/// The whole words in the last `max_bytes` of `value`. A word cut in two is dropped: the tail of
+/// one identifier can be a different identifier.
 fn tail_utf8(value: &str, max_bytes: usize) -> &str {
     let mut start = value.len().saturating_sub(max_bytes);
     while !value.is_char_boundary(start) {
         start += 1;
     }
-    &value[start..]
+    let (head, tail) = value.split_at(start);
+    if head.is_empty() || head.ends_with(char::is_whitespace) {
+        return tail;
+    }
+    tail.find(char::is_whitespace)
+        .map_or("", |space| &tail[space..])
 }
 
 #[cfg(test)]
@@ -218,7 +234,10 @@ mod tests {
     fn a_long_question_keeps_its_end() {
         assert_eq!(tail_utf8("short", 16), "short");
         assert_eq!(tail_utf8("old new", 3), "new");
+        assert_eq!(tail_utf8("XE4042 then", 10), " then");
+        assert_eq!(tail_utf8("XE4042", 5), "");
         // Never splits a character: these Arabic letters are two bytes each.
-        assert_eq!(tail_utf8("طلب", 3), "ب");
+        assert_eq!(tail_utf8("طلب جديد", 9), " جديد");
+        assert_eq!(tail_utf8("طلب", 3), "");
     }
 }
