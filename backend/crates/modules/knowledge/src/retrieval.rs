@@ -53,7 +53,7 @@ const LEXICAL_SQL: &str = "WITH terms AS ( \
          SELECT word.lexeme \
          FROM regexp_split_to_table($2, '[[:space:],،؛؟!?:;()''\"…]+') WITH ORDINALITY AS token(value, ordinal) \
          CROSS JOIN LATERAL unnest(to_tsvector('simple', token.value)) AS word(lexeme, positions, weights) \
-         GROUP BY word.lexeme ORDER BY max(token.ordinal) DESC, word.lexeme LIMIT 32 \
+         GROUP BY word.lexeme ORDER BY max(ARRAY[token.ordinal, word.positions[cardinality(word.positions)]]) DESC, word.lexeme LIMIT 32 \
      ), words AS ( \
          SELECT lexeme, phraseto_tsquery('simple', lexeme) AS query FROM terms \
          WHERE numnode(phraseto_tsquery('simple', lexeme)) > 0 \

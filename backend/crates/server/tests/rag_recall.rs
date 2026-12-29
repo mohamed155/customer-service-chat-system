@@ -610,9 +610,14 @@ async fn only_the_newest_distinct_words_are_searched() {
         .map(|n| format!("filler{n}"))
         .collect::<Vec<_>>()
         .join(" ");
+    let punctuation_joined_filler = (0..32)
+        .map(|n| format!("filler{n}"))
+        .collect::<Vec<_>>()
+        .join("][");
 
     for (question, expected) in [
         (format!("{filler} zeta"), "zeta note"),
+        (format!("{punctuation_joined_filler}][zeta"), "zeta note"),
         (format!("zeta {filler}"), "alpha passage"),
         (
             format!("{} {filler} zeta", vec!["zeta"; 300].join(" ")),
