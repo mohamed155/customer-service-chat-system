@@ -1,7 +1,7 @@
 import { TestBed } from '@angular/core/testing';
 import { of, throwError } from 'rxjs';
 import { ApiResponse } from '../../../core/api/api.models';
-import { IntegrationDetail, IntegrationEventList } from '../../../core/api/tenant-api.models';
+import { IntegrationDetail, IntegrationEventList } from '../../../core/api/integration.models';
 import { IntegrationsApiService } from './integrations-api.service';
 import { IntegrationDetailStore } from './integration-detail.store';
 
@@ -39,7 +39,7 @@ const MOCK_EVENTS_PAGE_1: IntegrationEventList = {
     {
       id: 'evt_1',
       eventType: 'connected',
-      outcome: null,
+      outcome: 'success',
       reason: null,
       actorMembershipId: 'mem_1',
       createdAt: '2026-07-22T10:00:00Z',
