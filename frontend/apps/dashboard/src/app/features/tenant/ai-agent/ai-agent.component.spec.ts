@@ -42,7 +42,7 @@ describe('AiAgentComponent', () => {
     channels: ['web_chat', 'email'],
     avatarPresets: ['bot-1', 'bot-2'],
     providers: [],
-    aiLayerDefault: { provider: null, model: null },
+    aiLayerDefault: null,
     promptMaxLength: 8000,
     limits: { businessRulesMax: 10, escalationRulesMax: 5 },
   };

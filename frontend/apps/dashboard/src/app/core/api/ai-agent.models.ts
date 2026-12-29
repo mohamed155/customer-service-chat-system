@@ -1,172 +1,165 @@
 import type { components } from './generated/api';
 
-export type GuardrailSettings = components['schemas']['GuardrailSettings'];
-export type GuardrailSettingsPayload = components['schemas']['GuardrailSettingsPayload'];
+type Schemas = components['schemas'];
 
-export interface AgentConfigResponse {
-  configured: boolean;
-  agent: AgentDetail;
-}
-
-export interface AgentDetail {
+export type GuardrailSettings = Schemas['GuardrailSettings'];
+export type GuardrailSettingsPayload = Schemas['GuardrailSettingsPayload'];
+export type ActivePromptSummary = Schemas['ActivePromptSummary'];
+export type AgentDetail = Omit<
+  Schemas['AgentDetail'],
+  'id' | 'version' | 'updatedAt' | 'activePrompt' | 'avatar' | 'providerSelection'
+> & {
   id: string | null;
-  name: string;
-  isDefault: boolean;
-  avatar: AvatarInfo;
-  tone: string;
-  activePrompt: ActivePromptInfo | null;
-  businessRules: string[];
-  escalationRules: EscalationRuleDetail[];
-  enabledChannels: string[];
-  providerSelection: ProviderSelectionInfo;
   version: number | null;
   updatedAt: string | null;
-}
-
-export interface ActivePromptInfo {
-  version: number;
-  updatedAt: string | null;
-  updatedBy: string | null;
-  excerpt: string;
-}
-
-export interface AvatarInfo {
+  activePrompt: ActivePromptSummary | null;
+  avatar: AvatarInfo;
+  providerSelection: ProviderSelectionInfo;
+};
+export type AgentConfigResponse = Omit<Schemas['AgentConfigResponse'], 'agent'> & {
+  agent: AgentDetail;
+};
+export type AvatarInfo = Omit<Schemas['AvatarInfo'], 'kind' | 'preset' | 'uploadUrl'> & {
   kind: 'preset' | 'upload';
   preset: string | null;
   uploadUrl: string | null;
-}
-
-export interface EscalationRuleDetail {
-  id: string;
-  name: string;
-  trigger: 'human_request' | 'topic_keywords';
-  keywords: string[];
-  requiredSkillIds: string[];
-  brokenSkillRefs: string[];
-}
-
-export interface ProviderSelectionInfo {
+};
+export type EscalationRuleDetail = Schemas['EscalationRuleDetail'];
+export type ProviderSelectionInfo = Omit<Schemas['ProviderSelectionInfo'], 'provider' | 'model'> & {
   provider: string | null;
   model: string | null;
-  stale: boolean;
-}
-
-export interface AgentConfigPayload {
-  name: string;
-  avatar: { kind: 'preset'; preset: string } | { kind: 'upload' };
-  tone: string;
-  businessRules: string[];
-  escalationRules: EscalationRulePayload[];
-  enabledChannels: string[];
-  providerSelection?: { provider: string; model: string } | null;
-  version?: number | null;
-}
-
-export interface EscalationRulePayload {
-  id?: string;
-  name: string;
-  trigger: 'human_request' | 'topic_keywords';
-  keywords: string[];
-  requiredSkillIds: string[];
-}
-
-export interface AgentOptionsResponse {
-  tones: string[];
-  channels: string[];
-  avatarPresets: string[];
-  providers: ProviderOption[];
-  aiLayerDefault: AiLayerDefaultInfo;
-  promptMaxLength: number;
-  limits: LimitsInfo;
-}
-
-export interface ProviderOption {
-  provider: string;
-  credentialAvailable: boolean;
-  models: string[];
-}
-
-export interface AiLayerDefaultInfo {
-  provider: string | null;
-  model: string | null;
-}
-
-export interface LimitsInfo {
-  businessRulesMax: number;
-  escalationRulesMax: number;
-}
-
-export interface AvatarUpdateResponse {
+};
+export type AgentConfigPayload = Schemas['AgentConfigPayload'];
+export type EscalationRulePayload = Schemas['EscalationRulePayload'];
+export type ProviderOption = Schemas['ProviderOption'];
+export type LimitsInfo = Schemas['LimitsInfo'];
+export type AgentOptionsResponse = Omit<Schemas['AgentOptionsResponse'], 'aiLayerDefault'> & {
+  aiLayerDefault: Schemas['AiLayerDefaultInfo'] | null;
+};
+export type AvatarUpdateResponse = Omit<Schemas['AvatarUpdateResponse'], 'avatar'> & {
   avatar: AvatarInfo;
-  version: number;
-}
-
-export interface AiHandlingPayload {
-  mode: 'platform_ai' | 'human';
-}
-
-export interface PromptVariable {
-  name: string;
-  description: string;
-  sample: string;
-}
-
-export interface PromptLimits {
-  maxContentLength: number;
-  maxChangeNoteLength: number;
-}
-
-export interface PromptBootstrapResponse {
-  prompt: {
-    exists: boolean;
-    activeVersion: number;
-    content: string;
+};
+export type PromptVariable = Schemas['VariableDto'];
+export type PromptLimits = Schemas['LimitsDto'];
+export type PromptBootstrapResponse = Omit<Schemas['PromptBootstrapResponse'], 'prompt'> & {
+  prompt: Omit<Schemas['PromptSummaryDto'], 'updatedAt' | 'updatedBy'> & {
     updatedAt: string | null;
     updatedBy: string | null;
   };
-  variables: PromptVariable[];
-  limits: PromptLimits;
-}
-
-export interface PromptSavePayload {
-  content: string;
-  changeNote: string | null;
-  baseVersion: number;
-}
-
-export interface PromptSaveResponse {
-  version: number;
-  created: boolean;
-  updatedAt: string;
-  updatedBy: string;
-  restoredFrom?: number;
-}
-
-export interface PromptVersionListItem {
-  versionNumber: number;
-  contentPreview: string;
+};
+export type PromptSavePayload = Schemas['PromptSavePayload'];
+export type PromptSaveResponse = Omit<
+  Schemas['PromptSaveResponse'],
+  'updatedAt' | 'updatedBy' | 'restoredFrom'
+> & {
+  updatedAt: string | null;
+  updatedBy: string | null;
+  restoredFrom: number | null;
+};
+export type PromptVersionListItem = Omit<
+  Schemas['PromptVersionListItemDto'],
+  'changeNote' | 'restoredFrom'
+> & {
   changeNote: string | null;
   restoredFrom: number | null;
-  createdAt: string;
-  createdBy: string;
-  isActive: boolean;
-}
-
-export interface PromptVersionListResponse {
+};
+export type PromptVersionListResponse = Omit<Schemas['PromptVersionListResponse'], 'items'> & {
   items: PromptVersionListItem[];
-  hasMore: boolean;
-}
-
-export interface PromptVersionDetail {
-  versionNumber: number;
-  content: string;
+};
+export type PromptVersionDetail = Omit<
+  Schemas['PromptVersionDetailResponse'],
+  'changeNote' | 'restoredFrom'
+> & {
   changeNote: string | null;
   restoredFrom: number | null;
-  createdAt: string;
-  createdBy: string;
-  isActive: boolean;
+};
+export type RestorePayload = Schemas['RestorePayload'];
+
+export function avatarInfoFromWire(wire: Schemas['AvatarInfo']): AvatarInfo {
+  return {
+    kind: wire.kind === 'preset' ? 'preset' : 'upload',
+    preset: wire.preset ?? null,
+    uploadUrl: wire.uploadUrl ?? null,
+  };
 }
 
-export interface RestorePayload {
-  baseVersion: number;
+export function agentDetailFromWire(wire: Schemas['AgentDetail']): AgentDetail {
+  return {
+    ...wire,
+    id: wire.id ?? null,
+    version: wire.version ?? null,
+    updatedAt: wire.updatedAt ?? null,
+    activePrompt: wire.activePrompt ?? null,
+    avatar: avatarInfoFromWire(wire.avatar),
+    providerSelection: {
+      ...wire.providerSelection,
+      provider: wire.providerSelection.provider ?? null,
+      model: wire.providerSelection.model ?? null,
+    },
+  };
+}
+
+export function agentConfigResponseFromWire(
+  wire: Schemas['AgentConfigResponse'],
+): AgentConfigResponse {
+  return { ...wire, agent: agentDetailFromWire(wire.agent) };
+}
+
+export function agentOptionsResponseFromWire(
+  wire: Schemas['AgentOptionsResponse'],
+): AgentOptionsResponse {
+  return { ...wire, aiLayerDefault: wire.aiLayerDefault ?? null };
+}
+
+export function avatarUpdateResponseFromWire(
+  wire: Schemas['AvatarUpdateResponse'],
+): AvatarUpdateResponse {
+  return { ...wire, avatar: avatarInfoFromWire(wire.avatar) };
+}
+
+export function promptBootstrapResponseFromWire(
+  wire: Schemas['PromptBootstrapResponse'],
+): PromptBootstrapResponse {
+  return {
+    ...wire,
+    prompt: {
+      ...wire.prompt,
+      updatedAt: wire.prompt.updatedAt ?? null,
+      updatedBy: wire.prompt.updatedBy ?? null,
+    },
+  };
+}
+
+export function promptSaveResponseFromWire(
+  wire: Schemas['PromptSaveResponse'],
+): PromptSaveResponse {
+  return {
+    ...wire,
+    updatedAt: wire.updatedAt ?? null,
+    updatedBy: wire.updatedBy ?? null,
+    restoredFrom: wire.restoredFrom ?? null,
+  };
+}
+
+export function promptVersionListResponseFromWire(
+  wire: Schemas['PromptVersionListResponse'],
+): PromptVersionListResponse {
+  return {
+    ...wire,
+    items: wire.items.map((item) => ({
+      ...item,
+      changeNote: item.changeNote ?? null,
+      restoredFrom: item.restoredFrom ?? null,
+    })),
+  };
+}
+
+export function promptVersionDetailFromWire(
+  wire: Schemas['PromptVersionDetailResponse'],
+): PromptVersionDetail {
+  return {
+    ...wire,
+    changeNote: wire.changeNote ?? null,
+    restoredFrom: wire.restoredFrom ?? null,
+  };
 }

@@ -4,14 +4,20 @@ import { Observable } from 'rxjs';
 import { map } from 'rxjs/operators';
 import { ApiService } from '../../../core/api/api.service';
 import { ApiResponse } from '../../../core/api/api.models';
+import type { components } from '../../../core/api/generated/api';
 import {
   AgentConfigPayload,
   AgentConfigResponse,
   AgentOptionsResponse,
   AvatarUpdateResponse,
+  agentConfigResponseFromWire,
+  agentOptionsResponseFromWire,
+  avatarUpdateResponseFromWire,
 } from '../../../core/api/ai-agent.models';
 import { APP_CONFIG } from '../../../core/config/app-config';
 import { noTimeout } from '../../../core/http/http-resilience';
+
+type Schemas = components['schemas'];
 
 @Injectable({ providedIn: 'root' })
 export class AiAgentApiService {
@@ -20,31 +26,41 @@ export class AiAgentApiService {
   private readonly config = inject(APP_CONFIG);
 
   getAgent(): Observable<ApiResponse<AgentConfigResponse>> {
-    return this.api.get<AgentConfigResponse>('tenant/ai/agent');
+    return this.api
+      .get<Schemas['AgentConfigResponse']>('tenant/ai/agent')
+      .pipe(map((response) => ({ ...response, data: agentConfigResponseFromWire(response.data) })));
   }
 
   saveAgent(payload: AgentConfigPayload): Observable<ApiResponse<AgentConfigResponse>> {
-    return this.api.put<AgentConfigResponse>('tenant/ai/agent', payload);
+    return this.api
+      .put<Schemas['AgentConfigResponse']>('tenant/ai/agent', payload)
+      .pipe(map((response) => ({ ...response, data: agentConfigResponseFromWire(response.data) })));
   }
 
   getOptions(): Observable<ApiResponse<AgentOptionsResponse>> {
-    return this.api.get<AgentOptionsResponse>('tenant/ai/agent/options');
+    return this.api
+      .get<Schemas['AgentOptionsResponse']>('tenant/ai/agent/options')
+      .pipe(
+        map((response) => ({ ...response, data: agentOptionsResponseFromWire(response.data) })),
+      );
   }
 
   uploadAvatar(blob: Blob, contentType: string): Observable<ApiResponse<AvatarUpdateResponse>> {
     return this.http
-      .put<AvatarUpdateResponse>(
+      .put<Schemas['AvatarUpdateResponse']>(
         `${this.config.apiBaseUrl.replace(/\/$/, '')}/tenant/ai/agent/avatar`,
         blob,
         { headers: { 'Content-Type': contentType }, observe: 'response', context: noTimeout() },
       )
       .pipe(
-        map((response) => ({
-          data: response.body as AvatarUpdateResponse,
-          ...(response.headers.get('X-Request-Id')
-            ? { requestId: response.headers.get('X-Request-Id') as string }
-            : {}),
-        })),
+        map((response) => {
+          if (response.body === null) throw new Error('Avatar upload returned an empty response');
+          const requestId = response.headers.get('X-Request-Id');
+          return {
+            data: avatarUpdateResponseFromWire(response.body),
+            ...(requestId ? { requestId } : {}),
+          };
+        }),
       );
   }
 
@@ -56,6 +72,7 @@ export class AiAgentApiService {
     conversationId: string,
     mode: 'platform_ai' | 'human',
   ): Observable<ApiResponse<unknown>> {
-    return this.api.post<unknown>(`tenant/conversations/${conversationId}/ai-handling`, { mode });
+    const payload: Schemas['AiHandlingPayload'] = { mode };
+    return this.api.post<unknown>(`tenant/conversations/${conversationId}/ai-handling`, payload);
   }
 }

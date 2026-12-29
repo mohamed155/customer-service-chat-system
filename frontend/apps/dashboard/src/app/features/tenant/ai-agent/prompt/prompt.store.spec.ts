@@ -114,6 +114,7 @@ describe('PromptStore', () => {
       created: true,
       updatedAt: '2026-07-16T12:00:00Z',
       updatedBy: 'Dana Ops',
+      restoredFrom: null,
     };
     saveSubject.next({ data: saveResponse });
     saveSubject.complete();
@@ -141,6 +142,7 @@ describe('PromptStore', () => {
       created: false,
       updatedAt: '2026-07-16T12:00:00Z',
       updatedBy: 'Dana Ops',
+      restoredFrom: null,
     };
     saveSubject.next({ data: noopResponse });
     saveSubject.complete();
@@ -238,6 +240,7 @@ describe('PromptStore', () => {
       created: false,
       updatedAt: '2026-07-16T12:00:00Z',
       updatedBy: 'Dana Ops',
+      restoredFrom: null,
     };
     saveSubject.next({ data: noopResponse });
     saveSubject.complete();
