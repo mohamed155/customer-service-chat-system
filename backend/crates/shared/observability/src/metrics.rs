@@ -116,6 +116,21 @@ pub fn init() {
         "backup_last_success_timestamp_seconds",
         "Unix timestamp of last successful backup"
     );
+    metrics::describe_gauge!(
+        "db_table_size_bytes",
+        "Total PostgreSQL table size in bytes, including indexes and TOAST"
+    );
+    metrics::describe_gauge!(
+        "db_table_estimated_rows",
+        "Estimated live row count from PostgreSQL table statistics"
+    );
+}
+
+/// Set catalog-derived size and estimated row count for one monitored table.
+pub fn set_db_table_size(table: &str, total_bytes: i64, estimated_rows: i64) {
+    metrics::gauge!("db_table_size_bytes", "table" => table.to_owned()).set(total_bytes as f64);
+    metrics::gauge!("db_table_estimated_rows", "table" => table.to_owned())
+        .set(estimated_rows as f64);
 }
 
 /// Count browser errors reported by the dashboard. `kind` is one of a closed set and `release` is
@@ -235,5 +250,23 @@ mod tests {
             ),
             "request duration must not be a summary"
         );
+    }
+
+    #[test]
+    fn database_table_gauges_expose_only_the_table_label() {
+        init();
+        set_db_table_size("audit_logs", 1234, 56);
+
+        let body = prometheus_handle().render();
+        for (metric, value) in [
+            ("db_table_size_bytes", "1234"),
+            ("db_table_estimated_rows", "56"),
+        ] {
+            let sample = body
+                .lines()
+                .find(|line| line.starts_with(&format!("{metric}{{table=\"audit_logs\"}}")))
+                .unwrap_or_else(|| panic!("missing {metric} sample in:\n{body}"));
+            assert_eq!(sample, format!("{metric}{{table=\"audit_logs\"}} {value}"));
+        }
     }
 }

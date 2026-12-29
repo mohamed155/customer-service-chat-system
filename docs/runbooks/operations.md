@@ -669,9 +669,23 @@ port can read it:
 
 None of `messages`, `audit_logs`, `ai_generations`, `ai_usage_records` or `outbox_events` is
 partitioned, and [ADR-018](../adr/0018-partition-large-append-only-tables-on-measured-triggers.md)
-gives each a trigger that says when that changes. Nothing watches the numbers yet (MOH-202 adds the
-metrics and alerts), so this is the check until it does. Run it once a month, and before any
-capacity review.
+gives each a trigger that says when that changes. Prometheus exports
+`db_table_size_bytes{table}` and `db_table_estimated_rows{table}` and evaluates these alerts after
+15 minutes:
+
+| Alert | Gauge | Threshold |
+|---|---|---|
+| `MessagesTableSizeTrigger` | `db_table_size_bytes{table="messages"}` | ≥ 100 GiB |
+| `AiGenerationsTableSizeTrigger` | `db_table_size_bytes{table="ai_generations"}` | ≥ 50 GiB |
+| `AiUsageRecordsTableSizeTrigger` | `db_table_size_bytes{table="ai_usage_records"}` | ≥ 50 GiB |
+| `AuditLogsRowCountTrigger` | `db_table_estimated_rows{table="audit_logs"}` | ≥ 50 million rows |
+| `OutboxBacklogAboveNormal` | `db_table_estimated_rows{table="outbox_events"}` | > 100,000 rows |
+
+The size gauges include the heap, indexes and TOAST. Row counts are estimates from PostgreSQL
+statistics. These gauges measure each named table directly; converting one to partitions requires
+updating the catalog query because `pg_total_relation_size` of a partitioned parent is 0. When an alert fires, follow
+[When a threshold is crossed](#when-a-threshold-is-crossed), which leads to the ADR-018
+conversion steps (decision 4). Still run the check below monthly and before any capacity review.
 
 ### Steps
 
@@ -724,7 +738,7 @@ capacity review.
   It scans the table, so run it on a restored copy. A result other than 0 changes the method.
 - **`ai_usage_records` grows faster than its rows suggest**: a tenant has turned on content
   capture (`request_content` and `response_content` make a row about 22 times larger, 4,875 bytes
-  against 219). Partitioning does not fix that; the content needs its own retention (MOH-142).
+  against 219). Follow the content retention steps first (MOH-142). Partitioning does not fix that.
 - **`outbox_events` is above 100,000 rows**: workers are behind or dead letters are piling up. Look
   at `dead_lettered_at IS NOT NULL` rows and the queue-depth metrics; it is not a partitioning
   question while processed rows are deleted (ADR-007 Q3).

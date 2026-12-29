@@ -1,4 +1,61 @@
 groups:
+  - name: append_only_table_triggers
+    rules:
+      - alert: MessagesTableSizeTrigger
+        expr: max by (table) (db_table_size_bytes{table="messages"}) >= 107374182400
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Messages table reached the ADR-018 size trigger"
+          description: >
+            The messages table is {{ $value | humanize1024 }}B. Check UUIDv7 coverage, rehearse
+            the ADR-018 decision 4 conversion on a production restore, and plan the migration.
+          runbook_url: "https://github.com/mohamed155/customer-service-chat-system/blob/master/docs/runbooks/operations.md"
+      - alert: AiGenerationsTableSizeTrigger
+        expr: max by (table) (db_table_size_bytes{table="ai_generations"}) >= 53687091200
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "AI generations table reached the ADR-018 size trigger"
+          description: >
+            The ai_generations table is {{ $value | humanize1024 }}B. Check UUIDv7 coverage,
+            rehearse the ADR-018 decision 4 conversion on a production restore, and plan the migration.
+          runbook_url: "https://github.com/mohamed155/customer-service-chat-system/blob/master/docs/runbooks/operations.md"
+      - alert: AiUsageRecordsTableSizeTrigger
+        expr: max by (table) (db_table_size_bytes{table="ai_usage_records"}) >= 53687091200
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "AI usage records table reached the ADR-018 size trigger"
+          description: >
+            The ai_usage_records table is {{ $value | humanize1024 }}B. Check content capture and
+            apply its retention steps first, then check UUIDv7 coverage and rehearse conversion.
+          runbook_url: "https://github.com/mohamed155/customer-service-chat-system/blob/master/docs/runbooks/operations.md"
+      - alert: AuditLogsRowCountTrigger
+        expr: max by (table) (db_table_estimated_rows{table="audit_logs"}) >= 50000000
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Audit logs reached the ADR-018 row trigger"
+          description: >
+            The audit_logs row estimate is {{ $value | printf "%.0f" }}. Rehearse the ADR-018
+            decision 4 conversion on a production restore and plan the migration.
+          runbook_url: "https://github.com/mohamed155/customer-service-chat-system/blob/master/docs/runbooks/operations.md"
+      - alert: OutboxBacklogAboveNormal
+        expr: max by (table) (db_table_estimated_rows{table="outbox_events"}) > 100000
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Outbox backlog is above normal"
+          description: >
+            The outbox_events row estimate is {{ $value | printf "%.0f" }}. Check worker health,
+            queue backlog and dead-lettered rows; processed rows should be deleted.
+          runbook_url: "https://github.com/mohamed155/customer-service-chat-system/blob/master/docs/runbooks/operations.md"
   - name: paddle_billing
     rules:
       - alert: PaddleBillingEventQueueStale

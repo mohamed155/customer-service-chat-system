@@ -18,6 +18,7 @@
 //! # Extension Points
 //! - `PgHealthCheck` is one of many possible `HealthCheck` implementations.
 
+pub mod table_size;
 pub mod tenant;
 pub mod testing;
 pub use tenant::{set_tenant_in_tx, TenantScoped, UnitOfWork};

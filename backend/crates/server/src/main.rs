@@ -193,6 +193,20 @@ async fn main() {
                 if let Ok((pending, age)) = identity::login_lockout::queue_health(&pool).await {
                     observability::metrics::set_login_lockout_queue_health(pending, age);
                 }
+                match db::table_size::monitored_table_sizes(&pool).await {
+                    Ok(tables) => {
+                        for table in tables {
+                            observability::metrics::set_db_table_size(
+                                &table.name,
+                                table.total_bytes,
+                                table.estimated_rows,
+                            );
+                        }
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, "failed to collect database table size metrics")
+                    }
+                }
             }
         });
     }
