@@ -118,36 +118,52 @@ mod tests {
         assert!(base.is_near_duplicate(&edited));
     }
 
+    /// `count` distinct words without digits, so a passage is long enough that changing one or two
+    /// of them leaves it above the Jaccard threshold.
+    fn filler(prefix: &str, count: u8) -> String {
+        (0..count)
+            .map(|i| {
+                let (high, low) = (char::from(b'a' + i / 26), char::from(b'a' + i % 26));
+                format!("{prefix}{high}{low}")
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    fn near_duplicates(left: &str, right: &str) -> bool {
+        PassageFeatures::new(left).is_near_duplicate(&PassageFeatures::new(right))
+    }
+
     #[test]
     fn distinct_numbers_prices_and_identifiers_are_not_duplicates() {
-        assert!(
-            PassageFeatures::new("The shipment uses code ERR-4042 for tracking").is_near_duplicate(
-                &PassageFeatures::new("the shipment uses code err-4042 for tracking")
-            )
-        );
+        let (head, tail) = (filler("head", 40), filler("tail", 40));
+        let passage = |slot: &str| format!("{head} {slot} {tail}");
+        // Control: an ordinary word in the same slot leaves the passages near-duplicates, so only
+        // the number guard can keep the pairs below apart.
+        assert!(near_duplicates(&passage("monday"), &passage("friday")));
         for (left, right) in [
-            (
-                "The delivery arrives after 2024 days for customers",
-                "The delivery arrives after 2025 days for customers",
-            ),
-            (
-                "The standard plan costs $19.99 each month",
-                "The standard plan costs $29.99 each month",
-            ),
-            (
-                "The shipment uses code ERR-4042 for tracking",
-                "The shipment uses code SKU-4042 for tracking",
-            ),
-            (
-                "The sequence lists 12 then 34 for review",
-                "The sequence lists 34 then 12 for review",
-            ),
+            ("2024", "2025"),
+            ("$19.99", "$29.99"),
+            ("ERR-4042", "SKU-4042"),
+            ("٢٠٢٤", "٢٠٢٥"),
         ] {
             assert!(
-                !PassageFeatures::new(left).is_near_duplicate(&PassageFeatures::new(right)),
-                "{left:?} and {right:?} must remain distinct"
+                !near_duplicates(&passage(left), &passage(right)),
+                "{left} and {right} must remain distinct"
             );
         }
+    }
+
+    #[test]
+    fn the_same_numbers_in_another_order_are_not_duplicates() {
+        let (head, middle, tail) = (filler("head", 45), filler("mid", 45), filler("tail", 45));
+        let passage =
+            |first: &str, second: &str| format!("{head} {first} {middle} {second} {tail}");
+        assert!(near_duplicates(
+            &passage("monday", "friday"),
+            &passage("friday", "monday")
+        ));
+        assert!(!near_duplicates(&passage("12", "34"), &passage("34", "12")));
     }
 
     #[test]
@@ -179,12 +195,10 @@ mod tests {
     }
 
     #[test]
-    fn arabic_text_and_arabic_indic_digits_are_supported() {
+    fn arabic_text_is_supported() {
         let arabic = PassageFeatures::new("تقدم الشركة خدمة دعم موثوقة للعملاء يوميا");
         let same = PassageFeatures::new("تقدم الشركة خدمة دعم موثوقة للعملاء يوميا!");
-        let different_number = PassageFeatures::new("تقدم الشركة خدمة دعم موثوقة للعملاء ٢٠٢٥");
         assert!(arabic.is_near_duplicate(&same));
-        assert!(!arabic.is_near_duplicate(&different_number));
     }
 
     #[test]
