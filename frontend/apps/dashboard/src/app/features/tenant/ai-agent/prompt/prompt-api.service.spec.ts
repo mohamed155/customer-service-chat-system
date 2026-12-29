@@ -2,7 +2,7 @@ import { TestBed } from '@angular/core/testing';
 import { firstValueFrom, of } from 'rxjs';
 import { provideZonelessChangeDetection } from '@angular/core';
 import { ApiService } from '../../../../core/api/api.service';
-import { PromptBootstrapResponse, PromptSavePayload } from '../../../../core/api/ai-agent.models';
+import { PromptSavePayload } from '../../../../core/api/ai-agent.models';
 import { PromptApiService } from './prompt-api.service';
 
 describe('PromptApiService', () => {
@@ -26,23 +26,27 @@ describe('PromptApiService', () => {
 
   describe('getPrompt', () => {
     it('calls api.get with tenant/ai/agent/prompt', async () => {
-      const mockResponse: PromptBootstrapResponse = {
+      const mockResponse = {
         prompt: {
           exists: true,
           activeVersion: 4,
           content: 'You are {{agent_name}}.',
-          updatedAt: '2026-07-16T10:12:00Z',
-          updatedBy: 'Dana Ops',
         },
         variables: [{ name: 'agent_name', description: 'The AI agent name', sample: 'Aria' }],
         limits: { maxContentLength: 8000, maxChangeNoteLength: 500 },
       };
-      api.get.mockReturnValue(of({ data: mockResponse }));
+      api.get.mockReturnValue(of({ data: mockResponse, requestId: 'req-prompt' }));
 
       const result = await firstValueFrom(service.getPrompt());
 
       expect(api.get).toHaveBeenCalledWith('tenant/ai/agent/prompt');
-      expect(result.data).toEqual(mockResponse);
+      expect(result).toEqual({
+        data: {
+          ...mockResponse,
+          prompt: { ...mockResponse.prompt, updatedAt: null, updatedBy: null },
+        },
+        requestId: 'req-prompt',
+      });
     });
   });
 
@@ -53,20 +57,15 @@ describe('PromptApiService', () => {
         changeNote: 'Updated greeting',
         baseVersion: 4,
       };
-      const response = {
-        data: {
-          version: 5,
-          created: true,
-          updatedAt: '2026-07-16T12:00:00Z',
-          updatedBy: 'Dana Ops',
-        },
-      };
+      const response = { data: { version: 5, created: true } };
       api.put.mockReturnValue(of(response));
 
       const result = await firstValueFrom(service.savePrompt(payload));
 
       expect(api.put).toHaveBeenCalledWith('tenant/ai/agent/prompt', payload);
-      expect(result).toEqual(response);
+      expect(result).toEqual({
+        data: { version: 5, created: true, updatedAt: null, updatedBy: null, restoredFrom: null },
+      });
     });
   });
 });
