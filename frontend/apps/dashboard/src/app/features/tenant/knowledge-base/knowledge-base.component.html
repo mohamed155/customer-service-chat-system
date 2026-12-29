@@ -4,7 +4,10 @@
     [description]="'knowledge-base.page.description' | transloco"
   >
     @if (canManage()) {
-      <a class="new-btn" [routerLink]="APP_PATHS.tenant.knowledgeBaseNew">
+      <a
+        class="new-btn"
+        [routerLink]="'/' + APP_PATHS.tenant.base + '/' + APP_PATHS.tenant.knowledgeBaseNew"
+      >
         <tui-icon icon="@tui.plus" />
         {{ 'knowledge-base.page.newArticle' | transloco }}
       </a>
@@ -105,7 +108,12 @@
                 </div>
                 <a
                   class="detail-link"
-                  [routerLink]="APP_PATHS.tenant.knowledgeBaseDetail(article.id)"
+                  [routerLink]="
+                    '/' +
+                    APP_PATHS.tenant.base +
+                    '/' +
+                    APP_PATHS.tenant.knowledgeBaseDetail(article.id)
+                  "
                   [attr.aria-label]="
                     'knowledge-base.page.viewArticle' | transloco: { title: article.title }
                   "
@@ -137,7 +145,12 @@
                 <div class="card-actions" card-footer>
                   <a
                     class="action-link"
-                    [routerLink]="APP_PATHS.tenant.knowledgeBaseEdit(article.id)"
+                    [routerLink]="
+                      '/' +
+                      APP_PATHS.tenant.base +
+                      '/' +
+                      APP_PATHS.tenant.knowledgeBaseEdit(article.id)
+                    "
                   >
                     <tui-icon icon="@tui.edit" />
                     {{ 'knowledge-base.page.edit' | transloco }}
