@@ -3,7 +3,7 @@ import { TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 import { provideTaiga } from '@taiga-ui/core';
 import { of, throwError } from 'rxjs';
-import { IntegrationDetail, IntegrationEventList } from '../../../core/api/tenant-api.models';
+import { IntegrationDetail, IntegrationEventList } from '../../../core/api/integration.models';
 import { PermissionsService } from '../../../core/authz/permissions.service';
 import { provideTenantStore } from '../../../core/state/testing/tenant-store.testing';
 import { IntegrationDetailComponent } from './integration-detail.component';

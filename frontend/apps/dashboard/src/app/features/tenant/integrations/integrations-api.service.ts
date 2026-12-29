@@ -1,31 +1,26 @@
 import { HttpParams } from '@angular/common/http';
 import { inject, Injectable } from '@angular/core';
 import { map, Observable } from 'rxjs';
+import type { components } from '../../../core/api/generated/api';
 import { ApiResponse } from '../../../core/api/api.models';
 import { ApiService } from '../../../core/api/api.service';
 import {
   IntegrationDetail,
-  IntegrationDetailWire,
   integrationDetailFromWire,
   IntegrationEventList,
-  IntegrationEventListWire,
   integrationEventListFromWire,
   IntegrationList,
-  IntegrationListWire,
   integrationListFromWire,
-} from '../../../core/api/tenant-api.models';
+} from '../../../core/api/integration.models';
 
-export interface IntegrationConfigPayload {
-  readonly config: Record<string, string>;
-  readonly secrets?: Record<string, string>;
-}
+type Schemas = components['schemas'];
 
 @Injectable({ providedIn: 'root' })
 export class IntegrationsApiService {
   private readonly api = inject(ApiService);
 
   list(): Observable<ApiResponse<IntegrationList>> {
-    return this.api.get<IntegrationListWire>('/tenant/integrations').pipe(
+    return this.api.get<Schemas['IntegrationListResponse']>('/tenant/integrations').pipe(
       map(({ data, ...response }) => ({
         ...response,
         data: integrationListFromWire(data),
@@ -34,7 +29,7 @@ export class IntegrationsApiService {
   }
 
   detail(slug: string): Observable<ApiResponse<IntegrationDetail>> {
-    return this.api.get<IntegrationDetailWire>(`/tenant/integrations/${slug}`).pipe(
+    return this.api.get<Schemas['IntegrationDetailDto']>(`/tenant/integrations/${slug}`).pipe(
       map(({ data, ...response }) => ({
         ...response,
         data: integrationDetailFromWire(data),
@@ -44,41 +39,47 @@ export class IntegrationsApiService {
 
   connect(
     slug: string,
-    body: IntegrationConfigPayload,
+    body: Schemas['ConnectPayload'],
   ): Observable<ApiResponse<IntegrationDetail>> {
-    return this.api.post<IntegrationDetailWire>(`/tenant/integrations/${slug}/connect`, body).pipe(
-      map(({ data, ...response }) => ({
-        ...response,
-        data: integrationDetailFromWire(data),
-      })),
-    );
+    return this.api
+      .post<Schemas['IntegrationDetailDto']>(`/tenant/integrations/${slug}/connect`, body)
+      .pipe(
+        map(({ data, ...response }) => ({
+          ...response,
+          data: integrationDetailFromWire(data),
+        })),
+      );
   }
 
   updateConfig(
     slug: string,
-    body: IntegrationConfigPayload,
+    body: Schemas['UpdateConfigPayload'],
   ): Observable<ApiResponse<IntegrationDetail>> {
-    return this.api.put<IntegrationDetailWire>(`/tenant/integrations/${slug}/config`, body).pipe(
-      map(({ data, ...response }) => ({
-        ...response,
-        data: integrationDetailFromWire(data),
-      })),
-    );
+    return this.api
+      .put<Schemas['IntegrationDetailDto']>(`/tenant/integrations/${slug}/config`, body)
+      .pipe(
+        map(({ data, ...response }) => ({
+          ...response,
+          data: integrationDetailFromWire(data),
+        })),
+      );
   }
 
   disconnect(slug: string): Observable<ApiResponse<IntegrationDetail>> {
-    return this.api.post<IntegrationDetailWire>(`/tenant/integrations/${slug}/disconnect`, {}).pipe(
-      map(({ data, ...response }) => ({
-        ...response,
-        data: integrationDetailFromWire(data),
-      })),
-    );
+    return this.api
+      .post<Schemas['IntegrationDetailDto']>(`/tenant/integrations/${slug}/disconnect`, {})
+      .pipe(
+        map(({ data, ...response }) => ({
+          ...response,
+          data: integrationDetailFromWire(data),
+        })),
+      );
   }
 
   events(slug: string, cursor: string | null): Observable<ApiResponse<IntegrationEventList>> {
     const params = cursor ? new HttpParams().set('cursor', cursor) : undefined;
     return this.api
-      .get<IntegrationEventListWire>(`/tenant/integrations/${slug}/events`, params)
+      .get<Schemas['IntegrationEventListResponse']>(`/tenant/integrations/${slug}/events`, params)
       .pipe(
         map(({ data, ...response }) => ({
           ...response,

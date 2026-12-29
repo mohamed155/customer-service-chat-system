@@ -29,10 +29,6 @@ import type {
   CustomerDetailWire,
   CustomerWire,
   FeedbackSummaryWire,
-  IntegrationConnectionWire,
-  IntegrationEventWire,
-  IntegrationListItemWire,
-  IntegrationSecretRefWire,
   MessageAttachmentWire,
   MessageDeliveryWire,
   MessageWire,
@@ -112,8 +108,6 @@ type AssertAll<T extends Record<keyof T, true>> = T;
 // until the server sends something else; widen the wire type when touching the code that uses it):
 //   - AuditEntry.details: the contract says `unknown` (any JSON), the wire type says an object.
 //     AuditList and the audit screens depend on it.
-//   - IntegrationConfigField.kind: the contract says `string`, the wire type says 'text' | 'secret'.
-//     IntegrationDetail depends on it.
 type Responses = {
   AddMessageResponse: Accepts<AddMessageResponseWire, Schema['AddMessageResponse']>;
   AnalyticsSummary: Accepts<AnalyticsSummaryWire, Schema['AnalyticsSummaryDto']>;
@@ -132,10 +126,6 @@ type Responses = {
   CustomerDetail: Accepts<CustomerDetailWire, Schema['CustomerDetail']>;
   Customer: Accepts<CustomerWire, Schema['CustomerListItem']>;
   FeedbackSummary: Accepts<FeedbackSummaryWire, Schema['FeedbackSummaryDto']>;
-  IntegrationConnection: Accepts<IntegrationConnectionWire, Schema['IntegrationConnectionDto']>;
-  IntegrationEvent: Accepts<IntegrationEventWire, Schema['IntegrationEventDto']>;
-  IntegrationListItem: Accepts<IntegrationListItemWire, Schema['IntegrationListItemDto']>;
-  IntegrationSecretRef: Accepts<IntegrationSecretRefWire, Schema['IntegrationSecretRefDto']>;
   MessageAttachment: Accepts<MessageAttachmentWire, Schema['AttachmentInfo']>;
   MessageDelivery: Accepts<MessageDeliveryWire, Schema['DeliveryInfo']>;
   Message: Accepts<MessageWire, Schema['Message']>;

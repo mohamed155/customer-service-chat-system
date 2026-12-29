@@ -1,7 +1,7 @@
 import { TestBed } from '@angular/core/testing';
 import { of, throwError } from 'rxjs';
 import { ApiResponse } from '../../../core/api/api.models';
-import { IntegrationList, IntegrationListItem } from '../../../core/api/tenant-api.models';
+import { IntegrationList, IntegrationListItem } from '../../../core/api/integration.models';
 import { IntegrationsApiService } from './integrations-api.service';
 import { IntegrationsStore } from './integrations.store';
 
