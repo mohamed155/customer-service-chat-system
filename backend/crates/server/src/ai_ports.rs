@@ -29,13 +29,20 @@ impl KnowledgeRetrieval for KnowledgeAdapter {
         &self,
         pool: &PgPool,
         tenant_id: Uuid,
+        question: &str,
         query_embedding: &[f32],
         top_k: i32,
         threshold: f32,
     ) -> sqlx::Result<Vec<RetrievedChunk>> {
-        let chunks =
-            knowledge::retrieval::search(pool, tenant_id, query_embedding, top_k, threshold)
-                .await?;
+        let chunks = knowledge::retrieval::search(
+            pool,
+            tenant_id,
+            question,
+            query_embedding,
+            top_k,
+            threshold,
+        )
+        .await?;
         Ok(chunks
             .into_iter()
             .map(|chunk| RetrievedChunk {

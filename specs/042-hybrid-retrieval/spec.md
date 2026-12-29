@@ -14,7 +14,9 @@ architecture §10.3, and closes its gaps R1 to R4.
   Arabic included.
 - **FR-003 Fusion.** Each request runs both searches (top 50 each) and fuses them with Reciprocal Rank
   Fusion, `score = Σ 1 / (60 + rank)`. The lexical query matches any of the question's words, not all
-  of them: with no stop words, requiring every word would almost never match. Fusion, admission and
+  of them: with no stop words, requiring every word would almost never match. Words held by more
+  than half of the tenant's passages are ignored (in any language) unless that would leave none;
+  identifiers are always searched. Without this the eval's mean reciprocal rank fell. Fusion, admission and
   the duplicate filter run in that order, before the list is cut to the requested size.
 - **FR-004 Diversity.** A passage that nearly duplicates a higher-ranked one is dropped, and the next
   one takes its place. Passages that differ in an identifier or a number are not duplicates.

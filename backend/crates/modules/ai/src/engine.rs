@@ -156,7 +156,7 @@ async fn assemble_context_with_masker(
         let provider_query = if masking_enabled {
             masker.mask(&query_string)
         } else {
-            query_string
+            query_string.clone()
         };
 
         let retrieval_result =
@@ -168,7 +168,7 @@ async fn assemble_context_with_masker(
                     .ok_or_else(|| AiCallError::Internal("empty embedding result".into()))?;
                 ports
                     .knowledge
-                    .search(pool, tenant_id, &embedding, 5, 0.70)
+                    .search(pool, tenant_id, &query_string, &embedding, 5, 0.70)
                     .await
                     .map_err(|e| AiCallError::Internal(e.to_string()))
             })
@@ -187,8 +187,9 @@ async fn assemble_context_with_masker(
 
         let candidates = retrieved_chunks.len();
         let top_score = retrieved_chunks
-            .first()
+            .iter()
             .map(|c| c.similarity)
+            .max_by(f64::total_cmp)
             .unwrap_or(0.0);
         tracing::info!(
             target: "rag",
@@ -1114,8 +1115,9 @@ pub async fn run_generation(
                 retrieval_chunk_count: assembled.retrieved_chunks.len() as i16,
                 retrieval_top_similarity: assembled
                     .retrieved_chunks
-                    .first()
-                    .map(|c| c.similarity as f32),
+                    .iter()
+                    .map(|c| c.similarity as f32)
+                    .max_by(f32::total_cmp),
                 retrieval_degraded: assembled.retrieval_degraded,
                 confidence_score: None,
                 latency_ms,
@@ -1239,8 +1241,9 @@ pub async fn run_generation(
             let confidence_inputs = crate::confidence::ConfidenceInputs {
                 top_chunk_similarity: assembled
                     .retrieved_chunks
-                    .first()
+                    .iter()
                     .map(|c| c.similarity as f32)
+                    .max_by(f32::total_cmp)
                     .unwrap_or(0.0),
                 chunk_count: assembled.retrieved_chunks.len() as u32,
                 finish_length: output.finish_length,
@@ -1294,8 +1297,9 @@ pub async fn run_generation(
 
             let retrieval_top = assembled
                 .retrieved_chunks
-                .first()
-                .map(|c| c.similarity as f32);
+                .iter()
+                .map(|c| c.similarity as f32)
+                .max_by(f32::total_cmp);
             let confidence_band_label = if confidence_score >= 0.70 {
                 "high"
             } else if confidence_score >= 0.40 {
@@ -1384,8 +1388,9 @@ pub async fn run_generation(
                 retrieval_chunk_count: assembled.retrieved_chunks.len() as i16,
                 retrieval_top_similarity: assembled
                     .retrieved_chunks
-                    .first()
-                    .map(|c| c.similarity as f32),
+                    .iter()
+                    .map(|c| c.similarity as f32)
+                    .max_by(f32::total_cmp),
                 retrieval_degraded: assembled.retrieval_degraded,
                 confidence_score: None,
                 latency_ms,
@@ -1542,8 +1547,9 @@ pub async fn run_generation(
                 retrieval_chunk_count: assembled.retrieved_chunks.len() as i16,
                 retrieval_top_similarity: assembled
                     .retrieved_chunks
-                    .first()
-                    .map(|c| c.similarity as f32),
+                    .iter()
+                    .map(|c| c.similarity as f32)
+                    .max_by(f32::total_cmp),
                 retrieval_degraded: assembled.retrieval_degraded,
                 confidence_score: None,
                 latency_ms,
@@ -1934,8 +1940,9 @@ pub async fn run_followup_generation(
         retrieval_chunk_count: assembled.retrieved_chunks.len() as i16,
         retrieval_top_similarity: assembled
             .retrieved_chunks
-            .first()
-            .map(|c| c.similarity as f32),
+            .iter()
+            .map(|c| c.similarity as f32)
+            .max_by(f32::total_cmp),
         retrieval_degraded: assembled.retrieval_degraded,
         confidence_score: None,
         latency_ms,

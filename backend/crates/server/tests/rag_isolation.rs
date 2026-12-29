@@ -97,8 +97,11 @@ async fn seed_item_with_chunk(
     (item_id, chunk_id)
 }
 
-/// Execute the same retrieval query pattern that `knowledge::retrieval::search` uses,
-/// returning (chunk_id, item_id, tenant_id, similarity).
+/// Words every seeded passage in this file shares.
+const QUESTION: &str = "chunk content";
+
+/// Run the production retrieval for one tenant, returning (chunk_id, item_id, tenant_id,
+/// similarity). The question shares words with the seeded passages, so the lexical query runs too.
 async fn retrieve_for_tenant(
     pool: &PgPool,
     tenant_id: Uuid,
@@ -106,45 +109,13 @@ async fn retrieve_for_tenant(
     threshold: f32,
     limit: i32,
 ) -> Vec<(Uuid, Uuid, Uuid, f64)> {
-    let v = make_vec(query_vec_val);
-    // The retrieval under test runs as the runtime role in the tenant's Unit of Work, so both the
-    // query's own tenant filter and the row-level policy apply.
-    let mut uow = db::UnitOfWork::begin_for_tenant(pool, tenant_id)
+    let embedding = vec![query_vec_val; 1536];
+    knowledge::retrieval::search(pool, tenant_id, QUESTION, &embedding, limit, threshold)
         .await
-        .unwrap();
-    sqlx::query("SET LOCAL hnsw.iterative_scan = 'relaxed_order'")
-        .execute(uow.conn())
-        .await
-        .unwrap();
-    sqlx::query("SET LOCAL hnsw.ef_search = 100")
-        .execute(uow.conn())
-        .await
-        .unwrap();
-    sqlx::query_as::<_, (Uuid, Uuid, Uuid, f64)>(
-        "WITH candidates AS MATERIALIZED ( \
-             SELECT kc.id AS chunk_id, kc.item_id, kc.tenant_id, \
-                    kc.embedding <=> $2::vector AS distance \
-             FROM knowledge_chunks kc \
-             JOIN knowledge_items ki \
-               ON ki.id = kc.item_id \
-              AND ki.tenant_id = kc.tenant_id \
-             WHERE kc.tenant_id = $1 \
-               AND ki.status = 'published' \
-             ORDER BY kc.embedding <=> $2::vector ASC \
-             LIMIT $4 \
-         ) \
-         SELECT chunk_id, item_id, tenant_id, 1 - distance AS similarity \
-         FROM candidates \
-         WHERE 1 - distance >= $3 \
-         ORDER BY distance + 0",
-    )
-    .bind(tenant_id)
-    .bind(v)
-    .bind(threshold)
-    .bind(limit)
-    .fetch_all(uow.conn())
-    .await
-    .unwrap()
+        .unwrap()
+        .into_iter()
+        .map(|c| (c.chunk_id, c.item_id, c.tenant_id, c.similarity))
+        .collect()
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════

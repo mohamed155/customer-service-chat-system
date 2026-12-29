@@ -331,10 +331,10 @@ async fn rag_retrieval_indexing_and_ai_resolution_return_nothing_for_the_wrong_t
     let query = vec![0.1_f32; 1536];
 
     // Retrieval: each tenant finds only its own chunk, even though the content is identical.
-    let found_a = knowledge::retrieval::search(&pool, a.tenant, &query, 10, 0.0)
+    let found_a = knowledge::retrieval::search(&pool, a.tenant, "tenant A", &query, 10, 0.0)
         .await
         .unwrap();
-    let found_b = knowledge::retrieval::search(&pool, b.tenant, &query, 10, 0.0)
+    let found_b = knowledge::retrieval::search(&pool, b.tenant, "tenant B", &query, 10, 0.0)
         .await
         .unwrap();
     assert!(

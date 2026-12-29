@@ -112,12 +112,13 @@ async fn the_adapter_returns_what_the_knowledge_module_finds() {
     let tenant = seed_tenant(&pool).await;
     let chunk = seed_item_with_chunk(tenant, "published", "Shipping", "Ships in 5-7 days.").await;
 
-    let direct = knowledge::retrieval::search(&pool, tenant, &query(), 5, 0.70)
-        .await
-        .unwrap();
+    let direct =
+        knowledge::retrieval::search(&pool, tenant, "Ships in 5-7 days", &query(), 5, 0.70)
+            .await
+            .unwrap();
     let through_port = ports(&pool)
         .knowledge
-        .search(&pool, tenant, &query(), 5, 0.70)
+        .search(&pool, tenant, "Ships in 5-7 days", &query(), 5, 0.70)
         .await
         .unwrap();
 
@@ -156,7 +157,7 @@ async fn the_adapter_never_returns_another_tenants_passages() {
 
     let for_a = ports
         .knowledge
-        .search(&pool, a, &query(), 5, 0.70)
+        .search(&pool, a, "A's policy", &query(), 5, 0.70)
         .await
         .unwrap();
     assert_eq!(
@@ -167,7 +168,7 @@ async fn the_adapter_never_returns_another_tenants_passages() {
 
     let for_b = ports
         .knowledge
-        .search(&pool, b, &query(), 5, 0.70)
+        .search(&pool, b, "B's policy", &query(), 5, 0.70)
         .await
         .unwrap();
     assert_eq!(
@@ -177,7 +178,7 @@ async fn the_adapter_never_returns_another_tenants_passages() {
 
     let for_empty = ports
         .knowledge
-        .search(&pool, empty, &query(), 5, 0.70)
+        .search(&pool, empty, "knowledge", &query(), 5, 0.70)
         .await
         .unwrap();
     assert!(
@@ -198,7 +199,7 @@ async fn the_adapter_skips_drafts_and_matches_below_the_threshold() {
 
     let found = ports
         .knowledge
-        .search(&pool, tenant, &query(), 5, 0.70)
+        .search(&pool, tenant, "Approved", &query(), 5, 0.70)
         .await
         .unwrap();
     assert_eq!(
@@ -210,7 +211,7 @@ async fn the_adapter_skips_drafts_and_matches_below_the_threshold() {
     let far = vec![-0.5_f32; 1536];
     let none = ports
         .knowledge
-        .search(&pool, tenant, &far, 5, 0.70)
+        .search(&pool, tenant, "Approved", &far, 5, 0.70)
         .await
         .unwrap();
     assert!(none.is_empty());
