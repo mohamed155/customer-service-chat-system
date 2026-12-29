@@ -112,10 +112,11 @@ describe('AiAgentApiService', () => {
     it('calls api.get with tenant/ai/agent/options', async () => {
       const response = {
         data: {
-          tones: [],
-          channels: [],
-          avatarPresets: [],
-          providers: [],
+          tones: ['warm'],
+          channels: ['web_chat'],
+          avatarPresets: ['spark'],
+          providers: [{ provider: 'openai', models: ['gpt-test'], credentialAvailable: true }],
+          aiLayerDefault: { provider: 'openai', model: 'gpt-test' },
           promptMaxLength: 2000,
           limits: { businessRulesMax: 10, escalationRulesMax: 5 },
         },
@@ -125,7 +126,7 @@ describe('AiAgentApiService', () => {
       const result = await firstValueFrom(service.getOptions());
 
       expect(api.get).toHaveBeenCalledWith('tenant/ai/agent/options');
-      expect(result.data.aiLayerDefault).toBeNull();
+      expect(result).toEqual(response);
     });
   });
 

@@ -48,6 +48,26 @@ describe('PromptApiService', () => {
         requestId: 'req-prompt',
       });
     });
+
+    it('keeps populated update metadata', async () => {
+      const response = {
+        data: {
+          prompt: {
+            exists: true,
+            activeVersion: 4,
+            content: 'Hello',
+            updatedAt: '2026-01-03T00:00:00Z',
+            updatedBy: 'Agent',
+          },
+          variables: [],
+          limits: { maxContentLength: 8000, maxChangeNoteLength: 500 },
+        },
+        requestId: 'req-prompt',
+      };
+      api.get.mockReturnValue(of(response));
+
+      await expect(firstValueFrom(service.getPrompt())).resolves.toEqual(response);
+    });
   });
 
   describe('savePrompt', () => {
@@ -66,6 +86,23 @@ describe('PromptApiService', () => {
       expect(result).toEqual({
         data: { version: 5, created: true, updatedAt: null, updatedBy: null, restoredFrom: null },
       });
+    });
+
+    it('keeps populated update metadata', async () => {
+      const response = {
+        data: {
+          version: 5,
+          created: true,
+          updatedAt: '2026-01-03T00:00:00Z',
+          updatedBy: 'Agent',
+          restoredFrom: 2,
+        },
+      };
+      api.put.mockReturnValue(of(response));
+
+      await expect(
+        firstValueFrom(service.savePrompt({ content: 'Hello', baseVersion: 4 })),
+      ).resolves.toEqual(response);
     });
   });
 });

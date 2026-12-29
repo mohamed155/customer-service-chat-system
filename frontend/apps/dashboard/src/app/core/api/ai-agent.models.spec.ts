@@ -105,6 +105,84 @@ describe('AI agent wire mappers', () => {
     ).toMatchObject({ updatedAt: null, updatedBy: null, restoredFrom: null });
   });
 
+  it('passes populated agent, options and avatar values through', () => {
+    const agent: Schemas['AgentDetail'] = {
+      id: 'agent-1',
+      version: 3,
+      updatedAt: '2026-01-03T00:00:00Z',
+      activePrompt: {
+        version: 2,
+        excerpt: 'Hello',
+        updatedAt: '2026-01-02T00:00:00Z',
+        updatedBy: 'Agent',
+      },
+      isDefault: false,
+      name: 'Support agent',
+      avatar: { kind: 'upload', preset: 'spark', uploadUrl: '/avatar.png' },
+      tone: 'warm',
+      businessRules: ['Be polite'],
+      escalationRules: [],
+      enabledChannels: ['web_chat'],
+      providerSelection: { provider: 'openai', model: 'gpt-test', stale: true },
+    };
+    const options: Schemas['AgentOptionsResponse'] = {
+      tones: ['warm'],
+      channels: ['web_chat'],
+      avatarPresets: ['spark'],
+      providers: [],
+      aiLayerDefault: { provider: 'openai', model: 'gpt-test' },
+      promptMaxLength: 8000,
+      limits: { businessRulesMax: 10, escalationRulesMax: 5 },
+    };
+
+    expect(agentDetailFromWire(agent)).toEqual(agent);
+    expect(agentOptionsResponseFromWire(options)).toEqual(options);
+    expect(avatarInfoFromWire(agent.avatar)).toEqual(agent.avatar);
+  });
+
+  it('passes populated prompt values through', () => {
+    const metadata = { updatedAt: '2026-01-03T00:00:00Z', updatedBy: 'Agent' };
+    const bootstrap: Schemas['PromptBootstrapResponse'] = {
+      prompt: { exists: true, activeVersion: 2, content: 'Hello', ...metadata },
+      variables: [],
+      limits: { maxContentLength: 8000, maxChangeNoteLength: 500 },
+    };
+    const save: Schemas['PromptSaveResponse'] = {
+      version: 3,
+      created: true,
+      restoredFrom: 1,
+      ...metadata,
+    };
+    const detail: Schemas['PromptVersionDetailResponse'] = {
+      versionNumber: 3,
+      content: 'Hello',
+      changeNote: 'Restored greeting',
+      restoredFrom: 1,
+      createdAt: '2026-01-03T00:00:00Z',
+      createdBy: 'Agent',
+      isActive: true,
+    };
+    const list: Schemas['PromptVersionListResponse'] = {
+      items: [
+        {
+          versionNumber: 3,
+          contentPreview: 'Hello',
+          changeNote: 'Restored greeting',
+          restoredFrom: 1,
+          createdAt: '2026-01-03T00:00:00Z',
+          createdBy: 'Agent',
+          isActive: true,
+        },
+      ],
+      hasMore: false,
+    };
+
+    expect(promptBootstrapResponseFromWire(bootstrap)).toEqual(bootstrap);
+    expect(promptSaveResponseFromWire(save)).toEqual(save);
+    expect(promptVersionDetailFromWire(detail)).toEqual(detail);
+    expect(promptVersionListResponseFromWire(list)).toEqual(list);
+  });
+
   it('maps unknown avatar kinds to upload and normalizes nullable fields', () => {
     expect(avatarInfoFromWire({ kind: 'future-kind' })).toEqual({
       kind: 'upload',
