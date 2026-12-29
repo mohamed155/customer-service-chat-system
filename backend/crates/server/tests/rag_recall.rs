@@ -566,6 +566,79 @@ async fn hybrid_retrieval_admits_identifiers_fuses_ranks_and_preserves_scope() {
 }
 
 #[tokio::test]
+async fn near_duplicate_filter_backfills_only_from_admitted_passages() {
+    let _guard = RAG_TEST_LOCK.lock().await;
+    let Some(pool) = get_pool_with_max(2).await else {
+        return;
+    };
+    setup(&pool).await;
+    let tenant = seed_tenant(&pool).await;
+    let item = seed_published_item(&pool, tenant, "Near duplicate backfill").await;
+    let mut best = [0.0_f32; 1536];
+    best[0] = 1.0;
+    let mut duplicate = [0.0_f32; 1536];
+    duplicate[0] = 0.99;
+    duplicate[1] = 0.1;
+    let mut distinct = [0.0_f32; 1536];
+    distinct[0] = 0.9;
+    distinct[1] = (1.0_f32 - 0.9 * 0.9).sqrt();
+    let mut below_threshold = [0.0_f32; 1536];
+    below_threshold[0] = -1.0;
+
+    seed_chunk(
+        &pool,
+        tenant,
+        item,
+        0,
+        "Copper Finch provides customers with account billing details and clear invoice history through the online dashboard.",
+        &best,
+    )
+    .await;
+    seed_chunk(
+        &pool,
+        tenant,
+        item,
+        1,
+        "COPPER finch provides customers with account billing details and clear invoice history through the online dashboard!",
+        &duplicate,
+    )
+    .await;
+    seed_chunk(
+        &pool,
+        tenant,
+        item,
+        2,
+        "Shipping schedules list delivery windows and package tracking details for every order.",
+        &distinct,
+    )
+    .await;
+    seed_chunk(
+        &pool,
+        tenant,
+        item,
+        3,
+        "Below threshold passage mentions account billing details and customer orders.",
+        &below_threshold,
+    )
+    .await;
+
+    let found = retrieval::search(&pool, tenant, "", &query_vector(), 2, 0.70)
+        .await
+        .unwrap();
+    assert_eq!(found.len(), 2);
+    assert_eq!(
+        found[0].content,
+        "Copper Finch provides customers with account billing details and clear invoice history through the online dashboard."
+    );
+    assert_eq!(
+        found[1].content,
+        "Shipping schedules list delivery windows and package tracking details for every order."
+    );
+    assert!(found.iter().all(|chunk| chunk.content
+        != "Below threshold passage mentions account billing details and customer orders."));
+}
+
+#[tokio::test]
 async fn words_held_by_most_passages_do_not_reorder_results() {
     let _guard = RAG_TEST_LOCK.lock().await;
     let Some(pool) = get_pool_with_max(2).await else {
