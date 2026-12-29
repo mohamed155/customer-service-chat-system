@@ -6,7 +6,7 @@ import { marker } from '../../../core/i18n/marker';
 import { ErrorReferenceComponent } from '../../../shared/components/error-reference/error-reference.component';
 import { ChangeDetectionStrategy, Component, inject, signal } from '@angular/core';
 import { TuiIcon } from '@taiga-ui/core';
-import { WidgetInstance } from '../../../core/api/widget.models';
+import { updateWidgetPayload, WidgetInstance } from '../../../core/api/widget.models';
 import { PermissionsService } from '../../../core/authz/permissions.service';
 import { DashboardCardComponent } from '../../../shared/components/dashboard-card/dashboard-card.component';
 import { EmptyStateComponent } from '../../../shared/components/empty-state/empty-state.component';
@@ -222,6 +222,7 @@ const WIDGET_ERRORS: ErrorKeyOverrides = { 422: marker('integrations.widgets.inv
 export class WidgetsComponent {
   protected readonly store = inject(WidgetsStore);
   private readonly permissions = inject(PermissionsService);
+  protected readonly defaultWidgetColor = DEFAULT_WIDGET_COLOR;
 
   protected readonly editing = signal<{ isNew: boolean } | null>(null);
   protected readonly deleteTarget = signal<WidgetInstance | null>(null);
@@ -277,17 +278,9 @@ export class WidgetsComponent {
       this.editing.set(null);
     } else {
       const selectedId = this.store.selectedId();
-      if (selectedId) {
-        this.store.updateInstance(selectedId, {
-          name: form.name,
-          displayName: form.displayName,
-          primaryColor: form.primaryColor,
-          welcomeMessage: form.welcomeMessage,
-          position: form.position,
-          theme: form.theme,
-          enabled: form.enabled,
-          allowedDomains: form.allowedDomains,
-        });
+      const selected = this.store.selectedInstance();
+      if (selectedId && selected) {
+        this.store.updateInstance(selectedId, updateWidgetPayload(selected, form));
       }
     }
   }
