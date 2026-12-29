@@ -56,6 +56,7 @@
 //!   S3-compatible or local store without touching indexing or search logic.
 
 pub mod chunking;
+pub mod hybrid;
 pub mod index_state;
 pub mod indexer;
 pub mod retrieval;

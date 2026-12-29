@@ -7,9 +7,9 @@
   },
   "new_groups": {
     "idn": {
-      "recall_at_5": 0.625,
-      "mean_reciprocal_rank": 0.625,
-      "citation_precision": 0.625
+      "recall_at_5": 1.0,
+      "mean_reciprocal_rank": 0.9375,
+      "citation_precision": 0.7272
     },
     "idnone": {
       "unanswerable_no_source": 0.0

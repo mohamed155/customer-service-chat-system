@@ -29,15 +29,17 @@ pub struct RetrievedChunk {
     pub item_title: String,
 }
 
-/// Finds the passages of a tenant's knowledge base closest to an embedded question.
+/// Finds passages through tenant-scoped vector and lexical retrieval.
 #[async_trait]
 pub trait KnowledgeRetrieval: Send + Sync {
-    /// The up-to-`top_k` passages of `tenant_id`'s knowledge base whose similarity to
-    /// `query_embedding` is at least `threshold`, closest first. Only that tenant's passages.
+    /// Fuse the top vector and lexical candidates for `question`, then admit passages whose
+    /// similarity clears `threshold` or which contain a question identifier. Only published
+    /// passages belonging to `tenant_id` are returned.
     async fn search(
         &self,
         pool: &PgPool,
         tenant_id: Uuid,
+        question: &str,
         query_embedding: &[f32],
         top_k: i32,
         threshold: f32,

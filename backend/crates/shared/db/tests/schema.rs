@@ -190,6 +190,8 @@ async fn run_migrations_succeeds() {
         (146, "ai guardrail settings"),
         (147, "ai guardrail masking"),
         (148, "ai guardrail abuse"),
+        (149, "knowledge chunk search"),
+        (150, "knowledge chunk search idx"),
     ];
     assert_eq!(
         rows.len(),

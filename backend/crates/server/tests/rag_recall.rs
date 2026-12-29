@@ -272,9 +272,16 @@ async fn recall_target_tenant_chunk_among_noise() {
     );
 
     // Exercise the production retrieval path under the runtime role and tenant RLS policy.
-    let results = retrieval::search(&pool, target_tenant, &query_vector(), TOP_K, THRESHOLD)
-        .await
-        .unwrap();
+    let results = retrieval::search(
+        &pool,
+        target_tenant,
+        "149.6 million kilometers",
+        &query_vector(),
+        TOP_K,
+        THRESHOLD,
+    )
+    .await
+    .unwrap();
 
     // ── Assert ──────────────────────────────────────────────────────────
     assert!(
@@ -362,7 +369,7 @@ async fn retrieval_threshold_order_query_settings_and_hnsw_plan() {
     .await
     .unwrap();
 
-    let results = retrieval::search(&pool, tenant_id, &query_vector(), 3, 0.75)
+    let results = retrieval::search(&pool, tenant_id, "", &query_vector(), 3, 0.75)
         .await
         .unwrap();
     assert_eq!(results.len(), 2, "the weak passage should be filtered out");
@@ -407,8 +414,7 @@ async fn retrieval_threshold_order_query_settings_and_hnsw_plan() {
     )))
     .bind(tenant_id)
     .bind(fmt_vec(&query_vector()))
-    .bind(0.75_f32)
-    .bind(3_i32)
+    .bind(Vec::<String>::new())
     .fetch_all(uow.conn())
     .await
     .unwrap();
@@ -424,4 +430,306 @@ async fn retrieval_threshold_order_query_settings_and_hnsw_plan() {
             .any(|line| line.contains("Sort Key:") && line.contains("distance + ")),
         "expected a final sort over the relaxed-order candidates, got: {plan:?}"
     );
+}
+
+async fn seed_chunk(
+    pool: &PgPool,
+    tenant: Uuid,
+    item: Uuid,
+    ordinal: i32,
+    content: &str,
+    vector: &[f32; 1536],
+) {
+    sqlx::query(
+        "INSERT INTO knowledge_chunks (tenant_id, item_id, ordinal, content, embedding, content_hash) \
+         VALUES ($1, $2, $3, $4, $5::vector, $6)",
+    )
+    .bind(tenant)
+    .bind(item)
+    .bind(ordinal)
+    .bind(content)
+    .bind(fmt_vec(vector))
+    .bind(format!("hybrid-{ordinal}-{}", Uuid::new_v4()))
+    .execute(&db::testing::seed_pool())
+    .await
+    .unwrap();
+    let _ = pool;
+}
+
+#[tokio::test]
+async fn hybrid_retrieval_admits_identifiers_fuses_ranks_and_preserves_scope() {
+    let _guard = RAG_TEST_LOCK.lock().await;
+    let Some(pool) = get_pool_with_max(2).await else {
+        return;
+    };
+    setup(&pool).await;
+    let tenant = seed_tenant(&pool).await;
+    let other_tenant = seed_tenant(&pool).await;
+    let live = seed_published_item(&pool, tenant, "Hybrid live").await;
+    let other_live = seed_published_item(&pool, other_tenant, "Hybrid other tenant").await;
+
+    let mut opposite = [0.0_f32; 1536];
+    opposite[0] = -1.0;
+    let mut middle = [0.0_f32; 1536];
+    middle[0] = 0.8;
+    middle[1] = 0.6;
+    let query = query_vector();
+    seed_chunk(
+        &pool,
+        tenant,
+        live,
+        0,
+        "ordinary shared word and E4042",
+        &opposite,
+    )
+    .await;
+    seed_chunk(&pool, tenant, live, 1, "rareword passage", &opposite).await;
+    seed_chunk(&pool, tenant, live, 2, "common rareword passage", &middle).await;
+    seed_chunk(&pool, tenant, live, 3, "common passage", &query).await;
+    seed_chunk(&pool, tenant, live, 6, "2024 costs 100 dollars", &opposite).await;
+    seed_chunk(
+        &pool,
+        other_tenant,
+        other_live,
+        4,
+        "E4042 cross-tenant probe",
+        &opposite,
+    )
+    .await;
+    let draft: Uuid = sqlx::query_scalar(
+        "INSERT INTO knowledge_items (tenant_id, item_type, title, body, status, source, created_by_display) \
+         VALUES ($1, 'article', 'Hybrid draft', 'body', 'draft', 'authored', 'Test User') RETURNING id",
+    )
+    .bind(tenant)
+    .fetch_one(&db::testing::seed_pool()).await.unwrap();
+    seed_chunk(
+        &pool,
+        tenant,
+        draft,
+        5,
+        "E4042 unpublished probe",
+        &opposite,
+    )
+    .await;
+
+    let by_identifier = retrieval::search(&pool, tenant, "What about E4042?", &query, 5, 0.75)
+        .await
+        .unwrap();
+    assert!(by_identifier
+        .iter()
+        .any(|chunk| chunk.content == "ordinary shared word and E4042"));
+    assert!(by_identifier.iter().all(|chunk| chunk.tenant_id == tenant));
+    assert!(by_identifier
+        .iter()
+        .all(|chunk| !chunk.content.contains("cross-tenant probe")));
+    assert!(by_identifier
+        .iter()
+        .all(|chunk| !chunk.content.contains("unpublished probe")));
+
+    let ordinary = retrieval::search(&pool, tenant, "ordinary", &query, 5, 0.75)
+        .await
+        .unwrap();
+    assert!(ordinary
+        .iter()
+        .all(|chunk| !chunk.content.contains("ordinary shared word")));
+    let numeric = retrieval::search(&pool, tenant, "2024 costs 100 dollars", &query, 5, 0.75)
+        .await
+        .unwrap();
+    assert!(numeric.iter().all(|chunk| chunk.similarity >= 0.75));
+    assert!(numeric
+        .iter()
+        .all(|chunk| chunk.content != "2024 costs 100 dollars"));
+
+    let reordered = retrieval::search(&pool, tenant, "rareword", &query, 5, 0.0)
+        .await
+        .unwrap();
+    let position = |content: &str| {
+        reordered
+            .iter()
+            .position(|chunk| chunk.content == content)
+            .unwrap()
+    };
+    // The closest vector match has no lexical match, so both matching passages overtake it.
+    assert_eq!(position("common rareword passage"), 0);
+    assert!(position("rareword passage") < position("common passage"));
+
+    let hostile = retrieval::search(&pool, tenant, r#"' | & ! :* \"#, &query, 5, 0.0).await;
+    assert!(
+        hostile.is_ok(),
+        "hostile full-text syntax must be treated as plain text"
+    );
+    let clipped = retrieval::search(&pool, tenant, "ordinary", &query, 10, 0.0)
+        .await
+        .unwrap();
+    assert!(clipped.iter().all(|chunk| chunk.similarity >= 0.0));
+    assert!(clipped.iter().any(|chunk| chunk.similarity == 0.0));
+}
+
+#[tokio::test]
+async fn words_held_by_most_passages_do_not_reorder_results() {
+    let _guard = RAG_TEST_LOCK.lock().await;
+    let Some(pool) = get_pool_with_max(2).await else {
+        return;
+    };
+    setup(&pool).await;
+    let tenant = seed_tenant(&pool).await;
+    let item = seed_published_item(&pool, tenant, "Common words").await;
+    let mut middle = [0.0_f32; 1536];
+    middle[0] = 0.8;
+    middle[1] = 0.6;
+    let query = query_vector();
+    seed_chunk(&pool, tenant, item, 0, "alpha passage", &query).await;
+    seed_chunk(&pool, tenant, item, 1, "the beta passage", &middle).await;
+    seed_chunk(&pool, tenant, item, 2, "the gamma passage", &middle).await;
+
+    let found = retrieval::search(&pool, tenant, "the delta", &query, 3, 0.0)
+        .await
+        .unwrap();
+    assert_eq!(
+        found.first().map(|chunk| chunk.content.as_str()),
+        Some("alpha passage")
+    );
+}
+
+#[tokio::test]
+async fn only_the_newest_distinct_words_are_searched() {
+    let _guard = RAG_TEST_LOCK.lock().await;
+    let Some(pool) = get_pool_with_max(2).await else {
+        return;
+    };
+    setup(&pool).await;
+    let tenant = seed_tenant(&pool).await;
+    let item = seed_published_item(&pool, tenant, "Word cap").await;
+    let mut middle = [0.0_f32; 1536];
+    middle[0] = 0.8;
+    middle[1] = 0.6;
+    let query = query_vector();
+    seed_chunk(&pool, tenant, item, 0, "alpha passage", &query).await;
+    seed_chunk(&pool, tenant, item, 1, "zeta note", &middle).await;
+    let filler = (0..32)
+        .map(|n| format!("filler{n}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let punctuation_joined_filler = (0..32)
+        .map(|n| format!("filler{n}"))
+        .collect::<Vec<_>>()
+        .join("][");
+
+    for (question, expected) in [
+        (format!("{filler} zeta"), "zeta note"),
+        (format!("{punctuation_joined_filler}][zeta"), "zeta note"),
+        (format!("zeta {filler}"), "alpha passage"),
+        (
+            format!("{} {filler} zeta", vec!["zeta"; 300].join(" ")),
+            "zeta note",
+        ),
+    ] {
+        let found = retrieval::search(&pool, tenant, &question, &query, 2, 0.0)
+            .await
+            .unwrap();
+        assert_eq!(
+            found.first().map(|chunk| chunk.content.as_str()),
+            Some(expected),
+            "{question}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn identifier_holders_found_only_by_vector_search_are_admitted() {
+    let _guard = RAG_TEST_LOCK.lock().await;
+    let Some(pool) = get_pool_with_max(2).await else {
+        return;
+    };
+    setup(&pool).await;
+    let tenant = seed_tenant(&pool).await;
+    let item = seed_published_item(&pool, tenant, "Identifier holders").await;
+    let mut near = [0.0_f32; 1536];
+    near[0] = 0.69;
+    near[1] = (1.0_f32 - 0.69 * 0.69).sqrt();
+    let mut opposite = [0.0_f32; 1536];
+    opposite[0] = -1.0;
+    seed_chunk(&pool, tenant, item, 0, "target E4042", &near).await;
+    // Enough stronger text matches to push the target out of the lexical top 50.
+    for ordinal in 1..=50 {
+        seed_chunk(&pool, tenant, item, ordinal, "E4042 E4042 E4042", &opposite).await;
+    }
+
+    let found = retrieval::search(&pool, tenant, "E4042", &query_vector(), 60, 0.75)
+        .await
+        .unwrap();
+    assert!(found.iter().any(|chunk| chunk.content == "target E4042"));
+}
+
+#[tokio::test]
+async fn unpublished_passages_do_not_change_which_words_are_common() {
+    let _guard = RAG_TEST_LOCK.lock().await;
+    let Some(pool) = get_pool_with_max(2).await else {
+        return;
+    };
+    setup(&pool).await;
+    let tenant = seed_tenant(&pool).await;
+    let item = seed_published_item(&pool, tenant, "Published words").await;
+    let draft: Uuid = sqlx::query_scalar(
+        "INSERT INTO knowledge_items (tenant_id, item_type, title, body, status, source, created_by_display) \
+         VALUES ($1, 'article', 'Draft words', 'body', 'draft', 'authored', 'Test User') RETURNING id",
+    )
+    .bind(tenant)
+    .fetch_one(&db::testing::seed_pool())
+    .await
+    .unwrap();
+    let mut middle = [0.0_f32; 1536];
+    middle[0] = 0.8;
+    middle[1] = 0.6;
+    let query = query_vector();
+    seed_chunk(&pool, tenant, item, 0, "alpha passage", &query).await;
+    seed_chunk(&pool, tenant, item, 1, "zeta note", &middle).await;
+    for ordinal in 0..3 {
+        seed_chunk(&pool, tenant, draft, ordinal, "zeta draft", &middle).await;
+    }
+
+    // "delta" is rare, so "zeta" is searched only if it counts as rare among published passages.
+    let found = retrieval::search(&pool, tenant, "zeta delta", &query, 2, 0.0)
+        .await
+        .unwrap();
+    assert_eq!(
+        found.first().map(|chunk| chunk.content.as_str()),
+        Some("zeta note")
+    );
+}
+
+#[tokio::test]
+async fn hyphen_and_underscore_identifiers_admit_only_their_own_passage() {
+    let _guard = RAG_TEST_LOCK.lock().await;
+    let Some(pool) = get_pool_with_max(2).await else {
+        return;
+    };
+    setup(&pool).await;
+    let tenant = seed_tenant(&pool).await;
+    let item = seed_published_item(&pool, tenant, "Identifier shapes").await;
+    // Orthogonal to the query: no passage clears the threshold, only an identifier admits one.
+    let mut far = [0.0_f32; 1536];
+    far[1] = 1.0;
+    let passages = [
+        "fault ERR-4042 shown",
+        "part SKU_12 stocked",
+        "ERR without a number",
+        "invoice 4042 paid",
+        "SKU without a number",
+        "shelf 12 empty",
+    ];
+    for (ordinal, content) in (0..).zip(passages) {
+        seed_chunk(&pool, tenant, item, ordinal, content, &far).await;
+    }
+
+    for (question, expected) in [
+        ("What is ERR-4042?", "fault ERR-4042 shown"),
+        ("Is SKU_12 available?", "part SKU_12 stocked"),
+    ] {
+        let found = retrieval::search(&pool, tenant, question, &query_vector(), 10, 0.75)
+            .await
+            .unwrap();
+        let contents: Vec<&str> = found.iter().map(|chunk| chunk.content.as_str()).collect();
+        assert_eq!(contents, [expected], "{question}");
+    }
 }
