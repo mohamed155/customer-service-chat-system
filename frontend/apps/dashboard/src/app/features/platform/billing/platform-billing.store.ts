@@ -6,7 +6,7 @@ import { rxMethod } from '@ngrx/signals/rxjs-interop';
 import { pipe, switchMap, tap } from 'rxjs';
 import { catchError, map, of } from 'rxjs';
 import { PlatformPlan, PlatformSubscriptionRow } from '../../../core/api/tenant-api.models';
-import { CreatePlanRequest, PlatformBillingApiService } from './platform-billing-api.service';
+import { CreatePlanInput, PlatformBillingApiService } from './platform-billing-api.service';
 import type { ProviderIssue } from './platform-billing-api.service';
 
 export interface PlatformBillingState {
@@ -72,7 +72,7 @@ export const PlatformBillingStore = signalStore(
       ),
     );
 
-    const createPlan = rxMethod<CreatePlanRequest>(
+    const createPlan = rxMethod<CreatePlanInput>(
       pipe(
         tap(() => patchState(store, { saving: true, error: null })),
         switchMap((req) =>
@@ -288,7 +288,7 @@ export const PlatformBillingStore = signalStore(
       loadAll(): void {
         loadAll();
       },
-      createPlan(req: CreatePlanRequest): void {
+      createPlan(req: CreatePlanInput): void {
         createPlan(req);
       },
       retirePlan(planId: string): void {
