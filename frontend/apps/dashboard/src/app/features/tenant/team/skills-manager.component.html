@@ -7,12 +7,13 @@
           #newName
           type="text"
           [placeholder]="'team.skills.newPlaceholder' | transloco"
-          (keydown.enter)="addSkill(newName); $event.preventDefault()"
+          (keydown.enter)="addSkill(newName, $event)"
         />
         <button
           type="button"
           class="add-btn"
           [attr.aria-label]="'team.skills.add' | transloco"
+          [disabled]="creating() || loading() || loadError()"
           (click)="addSkill(newName)"
         >
           <tui-icon icon="@tui.plus" />
@@ -39,11 +40,8 @@
             <input
               #editInput
               [value]="skill.name"
-              (keydown.enter)="
-                renameSkill(skill.id, editInput.value);
-                focusRename(skill.id);
-                $event.preventDefault()
-              "
+              [attr.aria-label]="'team.skills.renameLabel' | transloco: { name: skill.name }"
+              (keydown.enter)="handleRenameEnter(skill.id, editInput, $event)"
               (keydown.escape)="cancelEdit(skill.id, $event)"
               (blur)="renameSkill(skill.id, editInput.value)"
             />

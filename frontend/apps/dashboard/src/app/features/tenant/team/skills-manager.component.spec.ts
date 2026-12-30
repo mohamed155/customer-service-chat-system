@@ -189,6 +189,87 @@ describe('SkillsManagerComponent', () => {
     expect(input.value).toBe('next skill');
   });
 
+  it('does not create while skills are loading or failed to load', async () => {
+    setup(true);
+    const pendingLoad = new Subject<{ data: { data: typeof wireSkills } }>();
+    const error: ApiError = {
+      code: 'service_unavailable',
+      message: 'unavailable',
+      status: 503,
+    };
+    api.get.mockReturnValueOnce(pendingLoad).mockReturnValueOnce(throwError(() => error));
+    api.post.mockReturnValue(of({ data: { id: 's-3', name: 'new skill', agentCount: 0 } }));
+    await TestBed.compileComponents();
+    const fixture = TestBed.createComponent(SkillsManagerComponent);
+    fixture.detectChanges();
+
+    const input = fixture.nativeElement.querySelector('.add-form input') as HTMLInputElement;
+    input.value = 'new skill';
+    fixture.componentInstance.addSkill(input);
+    expect(api.post).not.toHaveBeenCalled();
+
+    pendingLoad.error(error);
+    await vi.waitFor(() => expect(fixture.componentInstance.loadError()).toEqual(error));
+    input.value = 'new skill';
+    fixture.componentInstance.addSkill(input);
+    expect(api.post).not.toHaveBeenCalled();
+  });
+
+  it('ignores Enter while an IME is composing a skill name', async () => {
+    setup(true);
+    api.post.mockReturnValue(of({ data: { id: 's-3', name: 'new skill', agentCount: 0 } }));
+    await TestBed.compileComponents();
+    const fixture = TestBed.createComponent(SkillsManagerComponent);
+    fixture.detectChanges();
+    await vi.waitFor(() => expect(fixture.nativeElement.textContent).toContain('billing'));
+
+    const input = fixture.nativeElement.querySelector('.add-form input') as HTMLInputElement;
+    input.value = 'new skill';
+    const event = new KeyboardEvent('keydown', {
+      key: 'Enter',
+      isComposing: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    input.dispatchEvent(event);
+
+    expect(api.post).not.toHaveBeenCalled();
+    expect(event.defaultPrevented).toBe(false);
+    expect(input.value).toBe('new skill');
+  });
+
+  it('blocks duplicate create submits while pending and allows retry after failure', async () => {
+    setup(true);
+    const pendingCreate = new Subject<{ data: { id: string; name: string; agentCount: number } }>();
+    api.post
+      .mockReturnValueOnce(pendingCreate)
+      .mockReturnValueOnce(of({ data: { id: 's-3', name: 'new skill', agentCount: 0 } }));
+    await TestBed.compileComponents();
+    const fixture = TestBed.createComponent(SkillsManagerComponent);
+    fixture.detectChanges();
+    await vi.waitFor(() => expect(fixture.nativeElement.textContent).toContain('billing'));
+
+    const input = fixture.nativeElement.querySelector('.add-form input') as HTMLInputElement;
+    const addButton = fixture.nativeElement.querySelector('.add-btn') as HTMLButtonElement;
+    input.value = 'new skill';
+    fixture.componentInstance.addSkill(input);
+    fixture.detectChanges();
+    expect(addButton.disabled).toBe(true);
+    fixture.componentInstance.addSkill(input);
+    expect(api.post).toHaveBeenCalledTimes(1);
+
+    pendingCreate.error({ code: 'conflict', message: 'duplicate', status: 409 });
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(fixture.componentInstance.actionError()?.code).toBe('conflict');
+    });
+    expect(addButton.disabled).toBe(false);
+    expect(input.value).toBe('new skill');
+
+    fixture.componentInstance.addSkill(input);
+    expect(api.post).toHaveBeenCalledTimes(2);
+  });
+
   it('renames a skill via PATCH', async () => {
     setup(true);
     api.patch.mockReturnValue(of({ data: { id: 's-1', name: 'billing-v2', agentCount: 3 } }));
@@ -234,6 +315,46 @@ describe('SkillsManagerComponent', () => {
 
     expect(api.patch).toHaveBeenCalledWith('tenant/skills/s-1', { name: 'billing-v2' });
     expect(document.activeElement).toBe(renameButton);
+  });
+
+  it('labels the rename input with the skill name', async () => {
+    setup(true);
+    await TestBed.compileComponents();
+    const fixture = TestBed.createComponent(SkillsManagerComponent);
+    fixture.detectChanges();
+    await vi.waitFor(() => expect(fixture.nativeElement.textContent).toContain('billing'));
+
+    (fixture.nativeElement.querySelector('.rename-btn') as HTMLButtonElement).click();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    const input = fixture.nativeElement.querySelector('.skill-item input') as HTMLInputElement;
+    expect(input.getAttribute('aria-label')).toBe('Rename skill billing');
+  });
+
+  it('ignores Enter while an IME is composing a renamed skill', async () => {
+    setup(true);
+    await TestBed.compileComponents();
+    const fixture = TestBed.createComponent(SkillsManagerComponent);
+    fixture.detectChanges();
+    await vi.waitFor(() => expect(fixture.nativeElement.textContent).toContain('billing'));
+
+    (fixture.nativeElement.querySelector('.rename-btn') as HTMLButtonElement).click();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    const input = fixture.nativeElement.querySelector('.skill-item input') as HTMLInputElement;
+    const event = new KeyboardEvent('keydown', {
+      key: 'Enter',
+      isComposing: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    input.dispatchEvent(event);
+
+    expect(api.patch).not.toHaveBeenCalled();
+    expect(fixture.componentInstance.editingId()).toBe('s-1');
+    expect(document.activeElement).toBe(input);
+    expect(event.defaultPrevented).toBe(false);
   });
 
   it('focuses the rename input when editing starts', async () => {

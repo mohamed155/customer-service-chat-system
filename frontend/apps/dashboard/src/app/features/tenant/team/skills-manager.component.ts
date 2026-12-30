@@ -133,6 +133,7 @@ export class SkillsManagerComponent {
   readonly loading = signal(true);
   readonly loadError = signal<ApiError | null>(null);
   readonly actionError = signal<ApiError | null>(null);
+  readonly creating = signal(false);
   readonly canManage = () => this.permissions.has('members.manage');
   private readonly editInput = viewChild<ElementRef<HTMLInputElement>>('editInput');
   private readonly renameButtons = viewChildren<ElementRef<HTMLButtonElement>>('renameButton');
@@ -158,21 +159,31 @@ export class SkillsManagerComponent {
     });
   }
 
-  addSkill(input: HTMLInputElement): void {
+  addSkill(input: HTMLInputElement, event?: Event): void {
+    if (event instanceof KeyboardEvent && event.isComposing) return;
+    event?.preventDefault();
+    if (this.loading() || this.loadError() || this.creating()) return;
     const submittedValue = input.value;
     const name = submittedValue.trim();
     if (!name) return;
     this.actionError.set(null);
+    this.creating.set(true);
     this.api.createSkill({ name }).subscribe({
       next: (res) => {
         this.skills.update((list) => [...list, res.data]);
         if (input.value === submittedValue) input.value = '';
+        this.creating.set(false);
       },
-      error: (error: unknown) => this.actionError.set(toApiError(error)),
+      error: (error: unknown) => {
+        this.actionError.set(toApiError(error));
+        this.creating.set(false);
+      },
     });
   }
 
-  renameSkill(id: string, name: string): void {
+  renameSkill(id: string, name: string, event?: Event): void {
+    if (event instanceof KeyboardEvent && event.isComposing) return;
+    event?.preventDefault();
     if (this.editingId() !== id) return;
     this.editingId.set(null);
     const trimmed = name.trim();
@@ -184,6 +195,12 @@ export class SkillsManagerComponent {
       },
       error: (error: unknown) => this.actionError.set(toApiError(error)),
     });
+  }
+
+  handleRenameEnter(id: string, input: HTMLInputElement, event: Event): void {
+    if (event instanceof KeyboardEvent && event.isComposing) return;
+    this.renameSkill(id, input.value, event);
+    this.focusRename(id);
   }
 
   deleteSkill(id: string): void {
