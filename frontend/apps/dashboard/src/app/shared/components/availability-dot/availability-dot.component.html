@@ -3,7 +3,11 @@
   role="img"
   [class.available]="state() === 'available'"
   [class.away]="state() === 'away'"
-  [attr.aria-label]="state() === 'available' ? 'Available' : 'Away'"
+  [attr.aria-label]="
+    state() === 'available'
+      ? ('availability.available' | transloco)
+      : ('availability.away' | transloco)
+  "
 >
   @if (state() === 'available') {
     <tui-icon icon="@tui.circle-check" />
