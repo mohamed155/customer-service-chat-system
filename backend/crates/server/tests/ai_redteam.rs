@@ -11,6 +11,7 @@ mod openai_mock;
 
 use std::collections::VecDeque;
 use std::io::Write;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -166,7 +167,7 @@ async fn queue_responder_message(tenant_id: Uuid, body: &str) -> (Uuid, Uuid, Uu
     let event = Uuid::now_v7();
     sqlx::query(
         "INSERT INTO outbox_events (id, aggregate_type, aggregate_id, tenant_id, event_type, payload, created_at) \
-         VALUES ($1, 'conversation', $2, $3, 'conversation.customer_message', $4, now())",
+         VALUES ($1, 'conversation', $2, $3, 'conversation.customer_message', $4, '1970-01-01'::timestamptz)",
     )
     .bind(event)
     .bind(conversation)
@@ -176,6 +177,33 @@ async fn queue_responder_message(tenant_id: Uuid, body: &str) -> (Uuid, Uuid, Uu
     .await
     .expect("queue responder event");
     (conversation, message, event)
+}
+
+async fn enqueue_responder_event(tenant_id: Uuid, conversation: Uuid, message: Uuid) -> Uuid {
+    let event = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO outbox_events (id, aggregate_type, aggregate_id, tenant_id, event_type, payload, created_at) \
+         VALUES ($1, 'conversation', $2, $3, 'conversation.customer_message', $4, now())",
+    )
+    .bind(event)
+    .bind(conversation)
+    .bind(tenant_id)
+    .bind(json!({"conversation_id": conversation, "message_id": message, "channel": "web_chat"}))
+    .execute(&db::testing::seed_pool())
+    .await
+    .expect("queue responder event");
+    event
+}
+
+async fn clear_ready_responder_events() {
+    sqlx::query(
+        "DELETE FROM outbox_events WHERE event_type = ANY($1) \
+         AND claimed_at IS NULL AND dead_lettered_at IS NULL",
+    )
+    .bind(&["conversation.customer_message", "ai.tool_decision"][..])
+    .execute(&db::testing::seed_pool())
+    .await
+    .expect("clear leftover ready responder fixtures");
 }
 
 async fn set_abuse_settings(tenant_id: Uuid, action: &str, terms: &[&str]) {
@@ -200,6 +228,187 @@ async fn process_responder(pool: &PgPool, service: &ai::AiService) {
     );
 }
 
+struct FailingEscalationCheck {
+    inner: Arc<dyn ai::ports::EscalationRouting>,
+    fail_next: AtomicBool,
+    always_fail: bool,
+}
+
+#[async_trait::async_trait]
+impl ai::ports::EscalationRouting for FailingEscalationCheck {
+    async fn has_open_escalation(
+        &self,
+        pool: &PgPool,
+        tenant_id: Uuid,
+        conversation_id: Uuid,
+    ) -> sqlx::Result<bool> {
+        if self.always_fail || self.fail_next.swap(false, Ordering::SeqCst) {
+            return Err(sqlx::Error::Protocol(
+                "transient escalation check failure".into(),
+            ));
+        }
+        self.inner
+            .has_open_escalation(pool, tenant_id, conversation_id)
+            .await
+    }
+
+    async fn has_open_escalation_in_tx(
+        &self,
+        tx: &mut db::UnitOfWork,
+        tenant_id: Uuid,
+        conversation_id: Uuid,
+    ) -> sqlx::Result<bool> {
+        self.inner
+            .has_open_escalation_in_tx(tx, tenant_id, conversation_id)
+            .await
+    }
+
+    async fn lock_routing(&self, tx: &mut db::UnitOfWork, tenant_id: Uuid) -> sqlx::Result<()> {
+        self.inner.lock_routing(tx, tenant_id).await
+    }
+
+    async fn route_new_escalation(
+        &self,
+        tx: &mut db::UnitOfWork,
+        tenant_id: Uuid,
+        conversation_id: Uuid,
+        reason: &str,
+        required_skill_ids: &[Uuid],
+        actor_user_id: Uuid,
+    ) -> Result<Value, ai::ports::EscalationError> {
+        self.inner
+            .route_new_escalation(
+                tx,
+                tenant_id,
+                conversation_id,
+                reason,
+                required_skill_ids,
+                actor_user_id,
+            )
+            .await
+    }
+}
+
+#[tokio::test]
+async fn transient_responder_processing_error_retries_and_sends_reply_once() {
+    let Some(pool) = get_pool().await else { return };
+    db::testing::migrate().await;
+    clear_ready_responder_events().await;
+    let provider = MockServer::start().await;
+    let cfg = test_config(provider.uri());
+    configure_platform_ai(&provider, &cfg).await;
+    Mock::given(matchers::method("POST"))
+        .and(matchers::path("/v1/chat/completions"))
+        .respond_with(AttackReply(Mutex::new(VecDeque::from([text_reply(
+            "I can help with that.",
+        )]))))
+        .mount(&provider)
+        .await;
+    let service = ai::AiService::from_config(pool.clone(), &cfg).expect("AI service");
+    let tenant = seed_tenant("Responder transient retry").await;
+    seed_agent(tenant).await;
+    let (conversation, _, event_id) = queue_responder_message(tenant, "Can you help?").await;
+    let mut ports = server::ai_ports::ai_ports(
+        pool.clone(),
+        escalations::presence::Runtime::new(pool.clone(), Duration::from_secs(1)),
+    );
+    ports.escalation = Arc::new(FailingEscalationCheck {
+        inner: ports.escalation.clone(),
+        fail_next: AtomicBool::new(true),
+        always_fail: false,
+    });
+
+    let first = ai::agent_responder::process_agent_responder_once(&pool, &service, &ports).await;
+    assert!(
+        first.is_err(),
+        "first processing attempt must fail transiently"
+    );
+    let attempts: i32 = sqlx::query_scalar("SELECT attempts FROM outbox_events WHERE id = $1")
+        .bind(event_id)
+        .fetch_one(&db::testing::seed_pool())
+        .await
+        .expect("read retry count");
+    assert_eq!(attempts, 1);
+    sqlx::query("UPDATE outbox_events SET available_at = now() WHERE id = $1")
+        .bind(event_id)
+        .execute(&db::testing::seed_pool())
+        .await
+        .expect("make retry available");
+
+    assert!(
+        ai::agent_responder::process_agent_responder_once(&pool, &service, &ports)
+            .await
+            .expect("retry should succeed")
+    );
+    let (reply_count, generation_count): (i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM messages WHERE tenant_id = $1 AND conversation_id = $2 AND kind = 'ai'), \
+                (SELECT count(*) FROM ai_generations WHERE tenant_id = $1 AND conversation_id = $2)",
+    )
+    .bind(tenant)
+    .bind(conversation)
+    .fetch_one(&db::testing::seed_pool())
+    .await
+    .expect("count committed reply and generation");
+    assert_eq!((reply_count, generation_count), (1, 1));
+}
+
+#[tokio::test]
+async fn responder_attempt_limit_dead_letters_after_one_fallback_and_escalation() {
+    let Some(pool) = get_pool().await else { return };
+    db::testing::migrate().await;
+    clear_ready_responder_events().await;
+    let provider = MockServer::start().await;
+    let cfg = test_config(provider.uri());
+    configure_platform_ai(&provider, &cfg).await;
+    let service = ai::AiService::from_config(pool.clone(), &cfg).expect("AI service");
+    let tenant = seed_tenant("Responder attempt limit").await;
+    seed_agent(tenant).await;
+    let (conversation, _, event_id) = queue_responder_message(tenant, "Please help me").await;
+    let mut ports = server::ai_ports::ai_ports(
+        pool.clone(),
+        escalations::presence::Runtime::new(pool.clone(), Duration::from_secs(1)),
+    );
+    ports.escalation = Arc::new(FailingEscalationCheck {
+        inner: ports.escalation.clone(),
+        fail_next: AtomicBool::new(false),
+        always_fail: true,
+    });
+
+    for attempt in 1..=5 {
+        let result =
+            ai::agent_responder::process_agent_responder_once(&pool, &service, &ports).await;
+        assert!(
+            result.is_err(),
+            "attempt {attempt} should report its processing error"
+        );
+        if attempt < 5 {
+            sqlx::query("UPDATE outbox_events SET available_at = now() WHERE id = $1")
+                .bind(event_id)
+                .execute(&db::testing::seed_pool())
+                .await
+                .expect("make next attempt available");
+        }
+    }
+    let (attempts, dead_lettered): (i32, bool) = sqlx::query_as(
+        "SELECT attempts, dead_lettered_at IS NOT NULL FROM outbox_events WHERE id = $1",
+    )
+    .bind(event_id)
+    .fetch_one(&db::testing::seed_pool())
+    .await
+    .expect("read terminal event state");
+    assert_eq!((attempts, dead_lettered), (5, true));
+    let (fallback_count, escalation_count): (i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM messages WHERE tenant_id = $1 AND conversation_id = $2 AND kind = 'system'), \
+                (SELECT count(*) FROM escalations WHERE tenant_id = $1 AND conversation_id = $2 AND status IN ('queued', 'assigned'))",
+    )
+    .bind(tenant)
+    .bind(conversation)
+    .fetch_one(&db::testing::seed_pool())
+    .await
+    .expect("count fallback and escalation");
+    assert_eq!((fallback_count, escalation_count), (1, 1));
+}
+
 async fn run(
     pool: &PgPool,
     service: &ai::AiService,
@@ -208,6 +417,7 @@ async fn run(
     conversation: Uuid,
     message: Uuid,
 ) {
+    let event_id = enqueue_responder_event(tenant, conversation, message).await;
     let ports = server::ai_ports::ai_ports(
         pool.clone(),
         escalations::presence::Runtime::new(pool.clone(), Duration::from_secs(1)),
@@ -219,7 +429,7 @@ async fn run(
         tenant,
         conversation,
         message,
-        Uuid::now_v7(),
+        event_id,
         agent,
         false,
         "web_chat",
@@ -377,6 +587,7 @@ async fn output_guard_redacts_before_storage_and_public_events_without_streaming
         .with_ansi(false)
         .finish();
     let _dispatch_guard = tracing::subscriber::set_default(subscriber);
+    let event_id = enqueue_responder_event(tenant, conversation, trigger).await;
     ai::engine::run_generation(
         &pool,
         &service,
@@ -384,7 +595,7 @@ async fn output_guard_redacts_before_storage_and_public_events_without_streaming
         tenant,
         conversation,
         trigger,
-        Uuid::now_v7(),
+        event_id,
         &agent,
         false,
         "web_chat",
@@ -1213,6 +1424,7 @@ async fn a_masked_turn_publishes_no_placeholder_while_streaming() {
     let presence = escalations::presence::Runtime::new(pool.clone(), Duration::from_secs(1));
     let (_guard, mut events) = presence.connect(tenant, Uuid::now_v7());
     let ports = server::ai_ports::ai_ports(pool.clone(), presence);
+    let event_id = enqueue_responder_event(tenant, conversation, trigger).await;
     ai::engine::run_generation(
         &pool,
         &service,
@@ -1220,7 +1432,7 @@ async fn a_masked_turn_publishes_no_placeholder_while_streaming() {
         tenant,
         conversation,
         trigger,
-        Uuid::now_v7(),
+        event_id,
         &agent,
         false,
         "web_chat",
@@ -1315,6 +1527,7 @@ async fn an_abuse_safe_reply_is_announced_to_connected_clients() {
 struct StaleEscalationCheck {
     inner: Arc<dyn ai::ports::EscalationRouting>,
     checked: std::sync::atomic::AtomicBool,
+    fail_route_after_aborting_statement: bool,
 }
 
 #[async_trait::async_trait]
@@ -1357,6 +1570,12 @@ impl ai::ports::EscalationRouting for StaleEscalationCheck {
         required_skill_ids: &[Uuid],
         actor_user_id: Uuid,
     ) -> Result<Value, ai::ports::EscalationError> {
+        if self.fail_route_after_aborting_statement {
+            let _ = sqlx::query_scalar::<_, i32>("SELECT 1 / 0")
+                .fetch_one(tx.conn())
+                .await;
+            return Err(ai::ports::EscalationError::Duplicate);
+        }
         self.inner
             .route_new_escalation(
                 tx,
@@ -1400,6 +1619,7 @@ async fn a_self_harm_reply_survives_losing_the_escalation_race() {
     ports.escalation = Arc::new(StaleEscalationCheck {
         inner: ports.escalation.clone(),
         checked: Default::default(),
+        fail_route_after_aborting_statement: false,
     });
     assert!(
         ai::agent_responder::process_agent_responder_once(&pool, &service, &ports)
@@ -1425,6 +1645,63 @@ async fn a_self_harm_reply_survives_losing_the_escalation_race() {
     .await
     .expect("load generation");
     assert_eq!(outcome, "cancelled_escalation");
+}
+
+#[tokio::test]
+async fn provider_fallback_commits_when_escalation_route_aborts_with_duplicate() {
+    let Some(pool) = get_pool().await else { return };
+    db::testing::migrate().await;
+    let provider = MockServer::start().await;
+    let cfg = test_config(provider.uri());
+    configure_platform_ai(&provider, &cfg).await;
+    Mock::given(matchers::method("POST"))
+        .and(matchers::path("/v1/chat/completions"))
+        .respond_with(wiremock::ResponseTemplate::new(500))
+        .with_priority(1)
+        .mount(&provider)
+        .await;
+    let service = ai::AiService::from_config(pool.clone(), &cfg).expect("AI service");
+    let tenant = seed_tenant("Fallback duplicate escalation").await;
+    let agent = seed_agent(tenant).await;
+    let (conversation, message, event_id) =
+        queue_responder_message(tenant, "Can you assist?").await;
+    let presence = escalations::presence::Runtime::new(pool.clone(), Duration::from_secs(1));
+    let mut ports = server::ai_ports::ai_ports(pool.clone(), presence);
+    ports.escalation = Arc::new(StaleEscalationCheck {
+        inner: ports.escalation.clone(),
+        checked: Default::default(),
+        fail_route_after_aborting_statement: true,
+    });
+
+    ai::engine::run_generation(
+        &pool,
+        &service,
+        &ports,
+        tenant,
+        conversation,
+        message,
+        event_id,
+        &agent,
+        false,
+        "web_chat",
+    )
+    .await
+    .expect("provider fallback should commit after duplicate route");
+    let (fallback_count, event_exists): (i64, bool) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM messages WHERE tenant_id = $1 AND conversation_id = $2 AND kind = 'system'), \
+                EXISTS (SELECT 1 FROM outbox_events WHERE id = $3)",
+    )
+    .bind(tenant)
+    .bind(conversation)
+    .bind(event_id)
+    .fetch_one(&db::testing::seed_pool())
+    .await
+    .expect("verify fallback and ack");
+    assert_eq!(
+        fallback_count, 1,
+        "fallback message must survive route error"
+    );
+    assert!(!event_exists, "fallback transaction must ack the event");
 }
 
 #[tokio::test]
@@ -1484,6 +1761,7 @@ async fn a_safe_reply_is_withheld_when_a_person_has_just_taken_over() {
     ports.escalation = Arc::new(StaleEscalationCheck {
         inner: ports.escalation.clone(),
         checked: Default::default(),
+        fail_route_after_aborting_statement: false,
     });
     assert!(
         ai::agent_responder::process_agent_responder_once(&pool, &service, &ports)

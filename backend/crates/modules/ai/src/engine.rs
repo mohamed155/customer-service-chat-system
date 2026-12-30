@@ -1519,6 +1519,9 @@ pub async fn run_generation(
                         .has_open_escalation_in_tx(&mut tx, tenant_id, conversation_id)
                         .await?
                     {
+                        sqlx::query("SAVEPOINT responder_fallback_escalation")
+                            .execute(tx.conn())
+                            .await?;
                         let route = ports
                             .escalation
                             .route_new_escalation(
@@ -1531,14 +1534,25 @@ pub async fn run_generation(
                             )
                             .await;
                         match route {
-                            Ok(_)
-                            | Err(
+                            Ok(_) => {
+                                sqlx::query("RELEASE SAVEPOINT responder_fallback_escalation")
+                                    .execute(tx.conn())
+                                    .await?;
+                            }
+                            Err(
                                 crate::ports::EscalationError::Duplicate
                                 | crate::ports::EscalationError::InvalidState
                                 | crate::ports::EscalationError::ConversationNotFound,
-                            ) => {}
+                            ) => {
+                                sqlx::query("ROLLBACK TO SAVEPOINT responder_fallback_escalation")
+                                    .execute(tx.conn())
+                                    .await?;
+                                sqlx::query("RELEASE SAVEPOINT responder_fallback_escalation")
+                                    .execute(tx.conn())
+                                    .await?;
+                            }
                             Err(crate::ports::EscalationError::Internal(error)) => {
-                                return Err(sqlx::Error::Protocol(error.into()))
+                                return Err(sqlx::Error::Protocol(error))
                             }
                         }
                     }
@@ -1745,9 +1759,8 @@ pub async fn run_followup_generation(
                     .unwrap_or_else(|| "The tool failed without an error detail.".into()),
                 "timed_out" => "The tool execution timed out.".into(),
                 "executing" => {
-                    let error = Some(
-                        "Tool execution outcome is unconfirmed; it was not repeated.".to_string(),
-                    );
+                    let error_text =
+                        "Tool execution outcome is unconfirmed; it was not repeated.".to_string();
                     let _ = mark_tool_terminal_with_retry(
                         ports,
                         pool,
@@ -1755,10 +1768,10 @@ pub async fn run_followup_generation(
                         tenant_id,
                         "failed",
                         None,
-                        error.clone(),
+                        Some(error_text.clone()),
                     )
                     .await?;
-                    format!("Error: {}", error.unwrap_or_default())
+                    format!("Error: {error_text}")
                 }
                 _ => format!(
                     "The request to use tool '{}' was cancelled or is no longer executable.",

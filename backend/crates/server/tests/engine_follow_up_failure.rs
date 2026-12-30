@@ -4,7 +4,7 @@
 //! no longer asks `notifications` itself. Set up like `engine_tool_approval_approve.rs`.
 #[path = "support/openai_mock.rs"]
 mod openai_mock;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -251,19 +251,23 @@ fn tool_call_response(tool_name: &str, arguments: &str) -> serde_json::Value {
     })
 }
 
-// Returns the tool call once, then a server error for every further request, so the follow-up
-// generation after the approval cannot succeed.
+// Returns the tool call once, then exhausts the first follow-up generation with server errors,
+// and succeeds on the outbox retry.
 struct ToolCallThenFailure {
-    call_count: AtomicU8,
+    allow_follow_up: Arc<AtomicBool>,
     tool_call: ResponseTemplate,
     success_reply: ResponseTemplate,
 }
 
 impl Respond for ToolCallThenFailure {
-    fn respond(&self, _request: &Request) -> ResponseTemplate {
-        if self.call_count.fetch_add(1, Ordering::SeqCst) == 0 {
+    fn respond(&self, request: &Request) -> ResponseTemplate {
+        let is_follow_up = serde_json::from_slice::<serde_json::Value>(&request.body)
+            .ok()
+            .and_then(|body| body["messages"].as_array().cloned())
+            .is_some_and(|messages| messages.iter().any(|message| message["role"] == "tool"));
+        if !is_follow_up {
             self.tool_call.clone()
-        } else if self.call_count.load(Ordering::SeqCst) == 2 {
+        } else if !self.allow_follow_up.load(Ordering::SeqCst) {
             ResponseTemplate::new(500).set_body_string(
                 r#"{"error":{"message":"provider rejected card 4111111111111111"}}"#,
             )
@@ -395,8 +399,9 @@ async fn a_failed_follow_up_retries_with_the_stored_tool_result_without_reexecut
         r#"{"field": "email", "value": "anna.new@example.com"}"#,
     );
 
+    let allow_follow_up = Arc::new(AtomicBool::new(false));
     let responder = ToolCallThenFailure {
-        call_count: AtomicU8::new(0),
+        allow_follow_up: allow_follow_up.clone(),
         tool_call: openai_mock::streaming_template(&tool_resp),
         success_reply: openai_mock::streaming_template(&serde_json::json!({
             "model": "gpt-4",
@@ -494,9 +499,27 @@ async fn a_failed_follow_up_retries_with_the_stored_tool_result_without_reexecut
         .with_ansi(false)
         .finish();
     let _dispatch_guard = tracing::subscriber::set_default(subscriber);
-    let retry_error = process_agent_responder_once(&pool, &state.ai, &state.ai_ports())
+    let retry_result = process_agent_responder_once(&pool, &state.ai, &state.ai_ports()).await;
+    let provider_requests = openai_mock
+        .received_requests()
         .await
-        .expect_err("the failed follow-up must release the event for retry");
+        .expect("record provider requests");
+    let follow_up_requests = provider_requests
+        .iter()
+        .filter(|request| {
+            serde_json::from_slice::<serde_json::Value>(&request.body)
+                .ok()
+                .and_then(|body| body["messages"].as_array().cloned())
+                .is_some_and(|messages| messages.iter().any(|message| message["role"] == "tool"))
+        })
+        .count();
+    let retry_error = match retry_result {
+        Err(error) => error,
+        Ok(processed) => panic!(
+            "follow-up unexpectedly returned {processed} after {} provider requests ({follow_up_requests} follow-up)",
+            provider_requests.len(),
+        ),
+    };
     assert!(retry_error
         .to_string()
         .contains("follow-up generation failed"));
@@ -510,6 +533,7 @@ async fn a_failed_follow_up_retries_with_the_stored_tool_result_without_reexecut
         !logs.contains("4111111111111111"),
         "provider echoed raw card data into logs: {logs}"
     );
+    allow_follow_up.store(true, Ordering::SeqCst);
 
     // The event is rescheduled, and the approved tool is already terminal.
     let event_state: (i32, bool) = sqlx::query_as(

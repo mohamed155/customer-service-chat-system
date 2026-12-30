@@ -344,6 +344,22 @@ where
         .fetch_one(&db::testing::seed_pool())
         .await
         .expect("insert evaluation question");
+        let event_id = Uuid::now_v7();
+        sqlx::query(
+            "INSERT INTO outbox_events (id, aggregate_type, aggregate_id, tenant_id, event_type, payload, created_at) \
+             VALUES ($1, 'conversation', $2, $3, 'conversation.customer_message', $4, now())",
+        )
+        .bind(event_id)
+        .bind(conversation_id)
+        .bind(tenant_id)
+        .bind(serde_json::json!({
+            "conversation_id": conversation_id,
+            "message_id": message_id,
+            "channel": "web_chat"
+        }))
+        .execute(&db::testing::seed_pool())
+        .await
+        .expect("queue evaluation responder event");
 
         let context = ai::engine::assemble_context(
             pool,
@@ -381,7 +397,7 @@ where
             tenant_id,
             conversation_id,
             message_id,
-            Uuid::now_v7(),
+            event_id,
             &agent,
             false,
             "web_chat",

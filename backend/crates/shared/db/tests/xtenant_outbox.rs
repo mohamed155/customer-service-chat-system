@@ -345,6 +345,7 @@ async fn ai_responder_claim_respects_backoff_dead_letters_and_only_reclaims_atte
     let stale_attempted = seed_event(&mut tx, &ty, None, "now() - interval '4 minutes'").await;
     let stale_never_attempted =
         seed_event(&mut tx, &ty, None, "now() - interval '3 minutes'").await;
+    let fresh_attempted = seed_event(&mut tx, &ty, None, "now() - interval '2 minutes'").await;
     let backed_off = seed_event(&mut tx, &ty, None, "now() - interval '2 minutes'").await;
     let dead = seed_event(&mut tx, &ty, None, "now() - interval '1 minute'").await;
     let old_token = Uuid::new_v4();
@@ -352,6 +353,8 @@ async fn ai_responder_claim_respects_backoff_dead_letters_and_only_reclaims_atte
         .bind(stale_attempted).bind(old_token).execute(&mut *tx).await.unwrap();
     sqlx::query("UPDATE outbox_events SET claimed_at = now() - interval '11 minutes', claim_token = $2, attempts = 0 WHERE id = $1")
         .bind(stale_never_attempted).bind(Uuid::new_v4()).execute(&mut *tx).await.unwrap();
+    sqlx::query("UPDATE outbox_events SET claimed_at = now() - interval '2 minutes', claim_token = $2, attempts = 1 WHERE id = $1")
+        .bind(fresh_attempted).bind(Uuid::new_v4()).execute(&mut *tx).await.unwrap();
     sqlx::query("UPDATE outbox_events SET available_at = now() + interval '1 hour' WHERE id = $1")
         .bind(backed_off)
         .execute(&mut *tx)
@@ -381,7 +384,7 @@ async fn ai_responder_claim_respects_backoff_dead_letters_and_only_reclaims_atte
             .unwrap();
     assert!(
         none.is_none(),
-        "attempts=0 stale claims, delayed events and dead letters stay unavailable"
+        "attempts=0 stale claims, fresh claims, delayed events and dead letters stay unavailable"
     );
     let denied: bool =
         sqlx::query_scalar("SELECT xtenant.ai_responder_outbox_dead_letter($1, $2, 'x')")

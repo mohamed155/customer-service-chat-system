@@ -97,11 +97,11 @@ pub async fn process_agent_responder_once(
 
     // 2a. Claim-time coalescing: delete older unclaimed events for the same
     // conversation (their content is already in the history the engine loads)
-    let _ = sqlx::query("SELECT xtenant.outbox_coalesce_customer_messages($1, $2)")
+    sqlx::query("SELECT xtenant.outbox_coalesce_customer_messages($1, $2)")
         .bind(conversation_id)
         .bind(event_id)
         .execute(pool)
-        .await;
+        .await?;
 
     // 2b. Load live agent config
     let live_config = agent_config::load_live(pool, tenant_id).await?;
@@ -229,6 +229,9 @@ pub async fn process_agent_responder_once(
         match rule_match {
             RuleMatch::Baseline => {
                 let mut tx = db::UnitOfWork::begin_for_tenant(pool, tenant_id).await?;
+                sqlx::query("SAVEPOINT responder_rule_escalation")
+                    .execute(tx.conn())
+                    .await?;
                 let outcome = ports
                     .escalation
                     .route_new_escalation(
@@ -240,6 +243,7 @@ pub async fn process_agent_responder_once(
                         Uuid::nil(),
                     )
                     .await;
+                release_expected_escalation_conflict(&mut tx, &outcome).await?;
                 // Cancel any pending tool requests for this conversation
                 let ids = ports
                     .tools
@@ -269,6 +273,9 @@ pub async fn process_agent_responder_once(
                 ..
             } => {
                 let mut tx = db::UnitOfWork::begin_for_tenant(pool, tenant_id).await?;
+                sqlx::query("SAVEPOINT responder_rule_escalation")
+                    .execute(tx.conn())
+                    .await?;
                 let outcome = ports
                     .escalation
                     .route_new_escalation(
@@ -280,6 +287,7 @@ pub async fn process_agent_responder_once(
                         Uuid::nil(),
                     )
                     .await;
+                release_expected_escalation_conflict(&mut tx, &outcome).await?;
                 // Cancel any pending tool requests for this conversation
                 let ids = ports
                     .tools
@@ -432,7 +440,11 @@ pub async fn process_agent_responder_once(
                 }
                 return Err(error);
             }
-            let tool_request_exists = detail.contains("tool request already exists");
+            // Follow-up events may safely retry generation after the approved tool has reached
+            // a terminal state: run_followup_generation gates execution with mark_executing and
+            // reuses the persisted result when the claim has already been consumed.
+            let tool_request_exists =
+                event_type != "ai.tool_decision" && detail.contains("tool request already exists");
             if tool_request_exists {
                 match provider_unavailable_fallback(
                     pool,
@@ -506,9 +518,7 @@ async fn record_open_escalation_and_ack(
         request_id: None,
         created_at: Some(chrono::Utc::now()),
     };
-    if let Err(error) = crate::generation_record::insert(pool, &rec).await {
-        tracing::warn!(error = %error, "failed to record cancelled_escalation generation");
-    }
+    crate::generation_record::insert(pool, &rec).await?;
     ack_event(pool, tenant_id, event_id).await?;
     Ok(())
 }
@@ -583,6 +593,9 @@ async fn provider_unavailable_fallback(
             .has_open_escalation_in_tx(&mut tx, tenant_id, conversation_id)
             .await?
         {
+            sqlx::query("SAVEPOINT responder_unavailable_escalation")
+                .execute(tx.conn())
+                .await?;
             match ports
                 .escalation
                 .route_new_escalation(
@@ -595,14 +608,25 @@ async fn provider_unavailable_fallback(
                 )
                 .await
             {
-                Ok(_)
-                | Err(
+                Ok(_) => {
+                    sqlx::query("RELEASE SAVEPOINT responder_unavailable_escalation")
+                        .execute(tx.conn())
+                        .await?;
+                }
+                Err(
                     crate::ports::EscalationError::Duplicate
                     | crate::ports::EscalationError::InvalidState
                     | crate::ports::EscalationError::ConversationNotFound,
-                ) => {}
+                ) => {
+                    sqlx::query("ROLLBACK TO SAVEPOINT responder_unavailable_escalation")
+                        .execute(tx.conn())
+                        .await?;
+                    sqlx::query("RELEASE SAVEPOINT responder_unavailable_escalation")
+                        .execute(tx.conn())
+                        .await?;
+                }
                 Err(crate::ports::EscalationError::Internal(error)) => {
-                    return Err(sqlx::Error::Protocol(error.into()))
+                    return Err(sqlx::Error::Protocol(error))
                 }
             }
         }
@@ -624,6 +648,26 @@ async fn provider_unavailable_fallback(
         ));
     }
     tx.commit().await
+}
+
+async fn release_expected_escalation_conflict(
+    tx: &mut db::UnitOfWork,
+    outcome: &Result<serde_json::Value, crate::ports::EscalationError>,
+) -> sqlx::Result<()> {
+    if matches!(
+        outcome,
+        Err(crate::ports::EscalationError::Duplicate
+            | crate::ports::EscalationError::InvalidState
+            | crate::ports::EscalationError::ConversationNotFound)
+    ) {
+        sqlx::query("ROLLBACK TO SAVEPOINT responder_rule_escalation")
+            .execute(tx.conn())
+            .await?;
+    }
+    sqlx::query("RELEASE SAVEPOINT responder_rule_escalation")
+        .execute(tx.conn())
+        .await?;
+    Ok(())
 }
 
 async fn handle_routing_outcome(
@@ -649,7 +693,7 @@ async fn handle_routing_outcome(
         Err(e @ crate::ports::EscalationError::Internal(_)) => {
             tracing::warn!(?e, "agent responder: escalation routing failed");
             let _ = tx.rollback().await;
-            Err(sqlx::Error::Protocol(e.to_string().into()))
+            Err(sqlx::Error::Protocol(e.to_string()))
         }
     }
 }
