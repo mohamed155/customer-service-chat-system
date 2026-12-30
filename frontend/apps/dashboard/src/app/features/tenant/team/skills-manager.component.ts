@@ -1,10 +1,10 @@
 import { ChangeDetectionStrategy, Component, inject, signal } from '@angular/core';
 import { TuiIcon } from '@taiga-ui/core';
 import { FormsModule } from '@angular/forms';
-import { ApiService } from '../../../core/api/api.service';
 import { Skill } from '../../../core/api/tenant-api.models';
 import { PermissionsService } from '../../../core/authz/permissions.service';
 import { TranslocoPipe, provideTranslocoScope } from '@jsverse/transloco';
+import { TeamApiService } from './team-api.service';
 
 @Component({
   selector: 'app-skills-manager',
@@ -105,7 +105,7 @@ import { TranslocoPipe, provideTranslocoScope } from '@jsverse/transloco';
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class SkillsManagerComponent {
-  private readonly api = inject(ApiService);
+  private readonly api = inject(TeamApiService);
   private readonly permissions = inject(PermissionsService);
   readonly skills = signal<Skill[]>([]);
   readonly editingId = signal<string | null>(null);
@@ -116,7 +116,7 @@ export class SkillsManagerComponent {
   }
 
   private loadSkills(): void {
-    this.api.get<Skill[]>('tenant/skills').subscribe((res) => {
+    this.api.getSkills().subscribe((res) => {
       this.skills.set(res.data);
     });
   }
@@ -124,7 +124,7 @@ export class SkillsManagerComponent {
   addSkill(name: string): void {
     const trimmed = name.trim();
     if (!trimmed) return;
-    this.api.post<Skill>('tenant/skills', { name: trimmed }).subscribe({
+    this.api.createSkill({ name: trimmed }).subscribe({
       next: (res) => {
         this.skills.update((list) => [...list, res.data]);
       },
@@ -135,7 +135,7 @@ export class SkillsManagerComponent {
     this.editingId.set(null);
     const trimmed = name.trim();
     if (!trimmed) return;
-    this.api.patch<Skill>(`tenant/skills/${id}`, { name: trimmed }).subscribe({
+    this.api.renameSkill(id, { name: trimmed }).subscribe({
       next: (res) => {
         this.skills.update((list) => list.map((s) => (s.id === id ? res.data : s)));
       },
@@ -143,7 +143,7 @@ export class SkillsManagerComponent {
   }
 
   deleteSkill(id: string): void {
-    this.api.delete<void>(`tenant/skills/${id}`).subscribe({
+    this.api.deleteSkill(id).subscribe({
       next: () => {
         this.skills.update((list) => list.filter((s) => s.id !== id));
       },

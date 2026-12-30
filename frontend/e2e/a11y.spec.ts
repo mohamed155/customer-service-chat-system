@@ -93,6 +93,8 @@ const member = {
   role: 'agent',
   status: 'active',
   joinedAt: '2026-10-01T00:00:00Z',
+  skills: [],
+  availability: 'available',
 };
 
 const knowledgeItem = {

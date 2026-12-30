@@ -174,10 +174,7 @@ export interface InvitationPreview {
   readonly accountExists: boolean;
 }
 
-export interface AcceptInvitationRequest {
-  readonly displayName?: string;
-  readonly password?: string;
-}
+export type AcceptInvitationRequest = Schemas['AcceptInvitationPayload'];
 
 /** The sign-up body: the generated type, so a change of the contract is a type error here. */
 export type SignupRequest = Schemas['SignupRequest'];
@@ -357,6 +354,71 @@ export interface Skill {
   readonly id: string;
   readonly name: string;
   readonly agentCount: number;
+}
+
+export function skillFromWire(wire: Schemas['Skill']): Skill {
+  return { id: wire.id, name: wire.name, agentCount: wire.agentCount };
+}
+
+export function teamMemberFromWire(
+  wire: Schemas['TeamMemberWithSkills'] | Schemas['TeamMemberResponse'],
+): TeamMember {
+  return {
+    id: wire.id,
+    userId: wire.userId,
+    displayName: wire.displayName,
+    email: wire.email,
+    role: wire.role as MembershipRole,
+    status: wire.status as MemberStatus,
+    joinedAt: wire.joinedAt,
+    ...('skills' in wire
+      ? { skills: wire.skills.map(skillFromWire), availability: wire.availability }
+      : {}),
+  };
+}
+
+export function invitationFromWire(
+  wire: Schemas['InvitationListItem'] | Schemas['InvitationResponse'],
+): TenantInvitation {
+  return {
+    id: wire.id,
+    email: wire.email,
+    role: wire.role as MembershipRole,
+    status: wire.status as InvitationStatus,
+    invitedByName: wire.invitedByName,
+    createdAt: wire.createdAt,
+    expiresAt: wire.expiresAt,
+    emailDeliveryStatus: wire.emailDeliveryStatus as InvitationDeliveryStatus,
+  };
+}
+
+export function createInvitationFromWire(
+  wire: Schemas['CreateInvitationResponse'],
+): CreateInvitationResponse {
+  return {
+    invitation: invitationFromWire(wire.invitation),
+    acceptUrl: wire.acceptUrl,
+    emailSent: wire.emailSent,
+    emailDeliveryStatus: wire.emailDeliveryStatus as InvitationDeliveryStatus,
+  };
+}
+
+export function invitationDeliveryFromWire(
+  wire: Schemas['InvitationDeliveryResponse'],
+): InvitationDeliveryResponse {
+  return { emailDeliveryStatus: wire.emailDeliveryStatus as InvitationDeliveryStatus };
+}
+
+export function invitationPreviewFromWire(
+  wire: Schemas['PreviewInvitationResponse'],
+): InvitationPreview {
+  return {
+    tenantName: wire.tenantName,
+    email: wire.email,
+    role: wire.role as MembershipRole,
+    expiresAt: wire.expiresAt,
+    accountExists: wire.accountExists,
+  };
 }
 
 export type AvailabilityState = Schemas['AvailabilityState'];

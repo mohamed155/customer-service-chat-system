@@ -168,12 +168,29 @@ async function installEscalationApi(page: Page) {
     const method = route.request().method();
 
     if (path === '/me') return json(route, agentAIdentity());
+    if (path === '/tenant/members' && method === 'GET')
+      return json(route, {
+        items: [
+          {
+            id: AGENT_A_MEMBERSHIP,
+            userId: 'user-agent-a',
+            displayName: 'Alice Agent',
+            email: 'agent-a@test.com',
+            role: 'agent',
+            status: 'active',
+            joinedAt: '2026-07-01T09:00:00Z',
+            skills: [{ id: 'skill-1', name: 'billing', agentCount: 1 }],
+            availability: 'available',
+          },
+        ],
+        nextCursor: null,
+        hasMore: false,
+      });
     if (path === '/tenant/routing/capacity' && method === 'GET')
       return json(route, routingCapacity());
 
     // Skills
-    if (path === '/tenant/skills' && method === 'GET')
-      return json(route, { data: skillsStore, pagination: { nextCursor: null, hasMore: false } });
+    if (path === '/tenant/skills' && method === 'GET') return json(route, { data: skillsStore });
     if (path === '/tenant/skills' && method === 'POST') {
       const body = route.request().postDataJSON() as { name: string };
       const existing = skillsStore.find((s) => s.name.toLowerCase() === body.name.toLowerCase());

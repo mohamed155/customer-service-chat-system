@@ -30,6 +30,7 @@ import {
   patchPayloadToWire,
   TeamMember,
   ToolRequest,
+  teamMemberFromWire,
 } from '../../../core/api/tenant-api.models';
 
 interface ConversationListWireResponse {
@@ -88,10 +89,11 @@ export class ConversationsApiService {
   }
 
   listAssignableMembers(): Observable<ApiResponse<TeamMember[]>> {
-    // The endpoint returns a page ({ items, nextCursor, hasMore }), not a bare array.
     return this.api
-      .get<PaginatedResponse<TeamMember>>('/tenant/members')
-      .pipe(map(({ data, ...response }) => ({ ...response, data: data?.items ?? [] })));
+      .get<components['schemas']['Page_TeamMemberWithSkills']>('/tenant/members')
+      .pipe(
+        map(({ data, ...response }) => ({ ...response, data: data.items.map(teamMemberFromWire) })),
+      );
   }
 
   getFeedbackSummary(): Observable<ApiResponse<FeedbackSummary>> {

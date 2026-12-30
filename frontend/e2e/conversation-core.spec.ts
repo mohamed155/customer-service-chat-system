@@ -203,6 +203,8 @@ async function installApi(page: Page, identity: ReturnType<typeof agentIdentity>
             role: 'agent',
             status: 'active',
             joinedAt: '2026-07-01T09:00:00Z',
+            skills: [],
+            availability: 'available',
           },
           {
             id: VIEWER_MEMBERSHIP_ID,
@@ -212,6 +214,8 @@ async function installApi(page: Page, identity: ReturnType<typeof agentIdentity>
             role: 'viewer',
             status: 'active',
             joinedAt: '2026-07-01T09:00:00Z',
+            skills: [],
+            availability: 'available',
           },
         ],
         nextCursor: null,

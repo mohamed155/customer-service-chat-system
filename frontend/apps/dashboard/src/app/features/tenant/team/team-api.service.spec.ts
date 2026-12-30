@@ -1,21 +1,14 @@
 import { TestBed } from '@angular/core/testing';
 import { firstValueFrom, of, throwError } from 'rxjs';
-import { ApiResponse, PaginatedResponse } from '../../../core/api/api.models';
+import type { components } from '../../../core/api/generated/api';
 import { ApiService } from '../../../core/api/api.service';
-import {
-  CreateInvitationPayload,
-  CreateInvitationResponse,
-  PatchMemberPayload,
-  TeamMember,
-  TenantInvitation,
-  Skill,
-} from '../../../core/api/tenant-api.models';
 import { TeamApiService } from './team-api.service';
+
+type Schemas = components['schemas'];
 
 describe('TeamApiService', () => {
   let service: TeamApiService;
   let api: {
-    list: ReturnType<typeof vi.fn>;
     get: ReturnType<typeof vi.fn>;
     post: ReturnType<typeof vi.fn>;
     patch: ReturnType<typeof vi.fn>;
@@ -23,196 +16,192 @@ describe('TeamApiService', () => {
     put: ReturnType<typeof vi.fn>;
   };
 
-  const mockInvitation: TenantInvitation = {
-    id: 'i-1',
-    email: 'user@test.com',
-    role: 'agent',
-    status: 'pending',
-    invitedByName: 'Admin',
-    emailDeliveryStatus: 'unconfigured',
-    createdAt: '2026-01-01T00:00:00Z',
-    expiresAt: '2026-02-01T00:00:00Z',
-  };
-
   beforeEach(() => {
-    api = {
-      list: vi.fn(),
-      get: vi.fn(),
-      post: vi.fn(),
-      patch: vi.fn(),
-      delete: vi.fn(),
-      put: vi.fn(),
-    };
+    api = { get: vi.fn(), post: vi.fn(), patch: vi.fn(), delete: vi.fn(), put: vi.fn() };
     TestBed.configureTestingModule({
       providers: [TeamApiService, { provide: ApiService, useValue: api }],
     });
     service = TestBed.inject(TeamApiService);
   });
 
-  describe('getMembers', () => {
-    it('calls api.list with tenant/members and the query', async () => {
-      const response: ApiResponse<PaginatedResponse<TeamMember>> = {
-        data: { items: [], nextCursor: null, hasMore: false },
-      };
-      api.list.mockReturnValue(of(response));
+  it('maps generated team member pages and normalizes an omitted cursor', async () => {
+    const member: Schemas['TeamMemberWithSkills'] = {
+      id: 'm-1',
+      userId: 'u-1',
+      displayName: 'Alice',
+      email: 'alice@test.com',
+      role: 'agent',
+      status: 'active',
+      joinedAt: '2026-01-01T00:00:00Z',
+      skills: [{ id: 's-1', name: 'billing', agentCount: 1 }],
+      availability: 'available',
+    };
+    api.get.mockReturnValue(of({ data: { items: [member], hasMore: true } }));
 
-      const result = await firstValueFrom(service.getMembers({ limit: 25, status: 'active' }));
+    const result = await firstValueFrom(service.getMembers({ status: 'active', limit: 25 }));
 
-      expect(api.list).toHaveBeenCalledWith('tenant/members', { limit: 25, status: 'active' });
-      expect(result).toEqual(response);
-    });
-
-    it('calls api.list with default empty query', async () => {
-      api.list.mockReturnValue(of({ data: { items: [], nextCursor: null, hasMore: false } }));
-
-      await firstValueFrom(service.getMembers());
-
-      expect(api.list).toHaveBeenCalledWith('tenant/members', {});
-    });
-
-    it('propagates errors from the underlying ApiService', async () => {
-      const error = { code: 'forbidden', message: 'Access denied', status: 403 };
-      api.list.mockReturnValue(throwError(() => error));
-
-      await expect(firstValueFrom(service.getMembers())).rejects.toEqual(error);
-    });
-  });
-
-  describe('patchMember', () => {
-    it('calls api.patch with the member id and payload', async () => {
-      const payload: PatchMemberPayload = { role: 'admin' };
-      const member: TeamMember = {
-        id: 'm-1',
-        userId: 'u-1',
-        displayName: 'Alice',
-        email: 'alice@test.com',
-        role: 'admin',
-        status: 'active',
-        joinedAt: '2026-01-01T00:00:00Z',
-      };
-      api.patch.mockReturnValue(of({ data: member }));
-
-      const result = await firstValueFrom(service.patchMember('m-1', payload));
-
-      expect(api.patch).toHaveBeenCalledWith('tenant/members/m-1', payload);
-      expect(result.data).toEqual(member);
+    expect(api.get).toHaveBeenCalledWith(
+      'tenant/members',
+      expect.objectContaining({ toString: expect.any(Function) }),
+    );
+    expect(api.get.mock.calls[0]?.[1]?.toString()).toBe('status=active&limit=25');
+    expect(result.data).toEqual({
+      items: [{ ...member, role: 'agent', status: 'active' }],
+      nextCursor: null,
+      hasMore: true,
     });
   });
 
-  describe('getInvitations', () => {
-    it('calls api.list with tenant/members/invitations', async () => {
-      const response: ApiResponse<PaginatedResponse<TenantInvitation>> = {
-        data: { items: [mockInvitation], nextCursor: null, hasMore: false },
-      };
-      api.list.mockReturnValue(of(response));
+  it('uses an empty query for the default member list and propagates API errors', async () => {
+    api.get.mockReturnValue(of({ data: { items: [], nextCursor: null, hasMore: false } }));
+    await firstValueFrom(service.getMembers());
+    expect(api.get.mock.calls[0]?.[1]?.toString()).toBe('');
 
-      const result = await firstValueFrom(service.getInvitations());
-
-      expect(api.list).toHaveBeenCalledWith('tenant/members/invitations', {});
-      expect(result).toEqual(response);
-    });
+    const error = { code: 'forbidden', message: 'Access denied', status: 403 };
+    api.get.mockReturnValue(throwError(() => error));
+    await expect(firstValueFrom(service.getMembers())).rejects.toEqual(error);
   });
 
-  describe('createInvitation', () => {
-    it('calls api.post with the invitation payload', async () => {
-      const payload: CreateInvitationPayload = { email: 'new@test.com', role: 'agent' };
-      const responseData: CreateInvitationResponse = {
-        invitation: mockInvitation,
-        acceptUrl: 'https://example.com/invite/token',
-        emailSent: true,
-        emailDeliveryStatus: 'sent',
-      };
-      api.post.mockReturnValue(of({ data: responseData }));
+  it('maps the member patch response, which has no skills or availability', async () => {
+    const member: Schemas['TeamMemberResponse'] = {
+      id: 'm-1',
+      userId: 'u-1',
+      displayName: 'Alice',
+      email: 'alice@test.com',
+      role: 'admin',
+      status: 'active',
+      joinedAt: '2026-01-01T00:00:00Z',
+    };
+    api.patch.mockReturnValue(of({ data: member }));
 
-      const result = await firstValueFrom(service.createInvitation(payload));
+    const result = await firstValueFrom(service.patchMember('m-1', { role: 'admin' }));
 
-      expect(api.post).toHaveBeenCalledWith('tenant/members/invitations', payload);
-      expect(result.data).toEqual(responseData);
-    });
+    expect(api.patch).toHaveBeenCalledWith('tenant/members/m-1', { role: 'admin' });
+    expect(result.data).toEqual(member);
   });
 
-  describe('getInvitationDelivery', () => {
-    it('calls the targeted tenant invitation delivery endpoint', async () => {
-      api.get.mockReturnValue(of({ data: { emailDeliveryStatus: 'queued' } }));
+  it('maps invitation pages', async () => {
+    const invitation: Schemas['InvitationListItem'] = {
+      id: 'i-1',
+      email: 'user@test.com',
+      role: 'agent',
+      status: 'pending',
+      invitedByName: 'Admin',
+      createdAt: '2026-01-01T00:00:00Z',
+      expiresAt: '2026-02-01T00:00:00Z',
+      emailDeliveryStatus: 'unconfigured',
+    };
+    api.get.mockReturnValue(
+      of({ data: { items: [invitation], nextCursor: null, hasMore: false } }),
+    );
 
-      const result = await firstValueFrom(service.getInvitationDelivery('i-1'));
+    const result = await firstValueFrom(service.getInvitations());
 
-      expect(api.get).toHaveBeenCalledWith('tenant/members/invitations/i-1/delivery');
-      expect(result.data.emailDeliveryStatus).toBe('queued');
-    });
+    expect(api.get).toHaveBeenCalledWith('tenant/members/invitations', expect.anything());
+    expect(result.data.items[0]).toEqual(invitation);
   });
 
-  describe('revokeInvitation', () => {
-    it('calls api.delete with the invitation id', async () => {
-      api.delete.mockReturnValue(of({ data: undefined }));
-
-      const result = await firstValueFrom(service.revokeInvitation('i-1'));
-
-      expect(api.delete).toHaveBeenCalledWith('tenant/members/invitations/i-1');
-      expect(result.data).toBeUndefined();
-    });
+  it('passes invitation query parameters and normalizes a missing cursor', async () => {
+    api.get.mockReturnValue(of({ data: { items: [], hasMore: true } }));
+    const result = await firstValueFrom(service.getInvitations({ status: 'pending', limit: 15 }));
+    expect(api.get.mock.calls[0]?.[1]?.toString()).toBe('status=pending&limit=15');
+    expect(result.data).toEqual({ items: [], nextCursor: null, hasMore: true });
   });
 
-  describe('getSkills', () => {
-    it('calls api.get with tenant/skills', async () => {
-      const skills: Skill[] = [
-        { id: 's-1', name: 'billing', agentCount: 3 },
-        { id: 's-2', name: 'support', agentCount: 5 },
-      ];
-      api.get.mockReturnValue(of({ data: skills }));
+  it('maps create invitation wire response', async () => {
+    const invitation: Schemas['InvitationResponse'] = {
+      id: 'i-1',
+      email: 'user@test.com',
+      role: 'agent',
+      status: 'pending',
+      invitedByName: 'Admin',
+      createdAt: '2026-01-01T00:00:00Z',
+      expiresAt: '2026-02-01T00:00:00Z',
+      emailDeliveryStatus: 'queued',
+    };
+    const response: Schemas['CreateInvitationResponse'] = {
+      invitation,
+      acceptUrl: 'https://example.com/invite/token',
+      emailSent: true,
+      emailDeliveryStatus: 'sent',
+    };
+    api.post.mockReturnValue(of({ data: response }));
 
-      const result = await firstValueFrom(service.getSkills());
+    const result = await firstValueFrom(
+      service.createInvitation({ email: invitation.email, role: 'agent' }),
+    );
 
-      expect(api.get).toHaveBeenCalledWith('tenant/skills');
-      expect(result.data).toEqual(skills);
+    expect(api.post).toHaveBeenCalledWith('tenant/members/invitations', {
+      email: invitation.email,
+      role: 'agent',
     });
+    expect(result.data.invitation).toEqual(invitation);
+    expect(result.data.emailDeliveryStatus).toBe('sent');
   });
 
-  describe('createSkill', () => {
-    it('calls api.post with skill name', async () => {
-      const skill: Skill = { id: 's-3', name: 'billing', agentCount: 0 };
-      api.post.mockReturnValue(of({ data: skill }));
+  it('maps delivery status from its generated response', async () => {
+    const response: Schemas['InvitationDeliveryResponse'] = { emailDeliveryStatus: 'queued' };
+    api.get.mockReturnValue(of({ data: response }));
 
-      const result = await firstValueFrom(service.createSkill('billing'));
-
-      expect(api.post).toHaveBeenCalledWith('tenant/skills', { name: 'billing' });
-      expect(result.data).toEqual(skill);
-    });
+    expect(
+      (await firstValueFrom(service.getInvitationDelivery('i-1'))).data.emailDeliveryStatus,
+    ).toBe('queued');
   });
 
-  describe('renameSkill', () => {
-    it('calls api.patch with skill id and name', async () => {
-      const skill: Skill = { id: 's-1', name: 'billing-v2', agentCount: 3 };
-      api.patch.mockReturnValue(of({ data: skill }));
-
-      const result = await firstValueFrom(service.renameSkill('s-1', 'billing-v2'));
-
-      expect(api.patch).toHaveBeenCalledWith('tenant/skills/s-1', { name: 'billing-v2' });
-      expect(result.data).toEqual(skill);
-    });
+  it('revokes an invitation', async () => {
+    api.delete.mockReturnValue(of({ data: undefined }));
+    const result = await firstValueFrom(service.revokeInvitation('i-1'));
+    expect(api.delete).toHaveBeenCalledWith('tenant/members/invitations/i-1');
+    expect(result.data).toBeUndefined();
   });
 
-  describe('deleteSkill', () => {
-    it('calls api.delete with skill id', async () => {
-      api.delete.mockReturnValue(of({ data: undefined }));
+  it('unwraps GET /tenant/skills SkillListResponse', async () => {
+    const skills: Schemas['Skill'][] = [
+      { id: 's-1', name: 'billing', agentCount: 3 },
+      { id: 's-2', name: 'support', agentCount: 5 },
+    ];
+    const response: Schemas['SkillListResponse'] = { data: skills };
+    api.get.mockReturnValue(of({ data: response }));
 
-      const result = await firstValueFrom(service.deleteSkill('s-1'));
-
-      expect(api.delete).toHaveBeenCalledWith('tenant/skills/s-1');
-      expect(result.data).toBeUndefined();
-    });
+    expect((await firstValueFrom(service.getSkills())).data).toEqual(skills);
   });
 
-  describe('setMemberSkills', () => {
-    it('calls api.put with membership id and skill ids', async () => {
-      api.put.mockReturnValue(of({ data: undefined }));
+  it('maps a bare created skill', async () => {
+    const skill: Schemas['Skill'] = { id: 's-3', name: 'billing', agentCount: 0 };
+    api.post.mockReturnValue(of({ data: skill }));
+    const result = await firstValueFrom(service.createSkill({ name: 'billing' }));
+    expect(api.post).toHaveBeenCalledWith('tenant/skills', { name: 'billing' });
+    expect(result.data).toEqual(skill);
+  });
 
-      const result = await firstValueFrom(service.setMemberSkills('m-1', ['s-1', 's-2']));
+  it('maps a bare renamed skill', async () => {
+    const skill: Schemas['Skill'] = { id: 's-1', name: 'billing-v2', agentCount: 3 };
+    api.patch.mockReturnValue(of({ data: skill }));
+    const result = await firstValueFrom(service.renameSkill('s-1', { name: 'billing-v2' }));
+    expect(api.patch).toHaveBeenCalledWith('tenant/skills/s-1', { name: 'billing-v2' });
+    expect(result.data).toEqual(skill);
+  });
 
-      expect(api.put).toHaveBeenCalledWith('tenant/members/m-1/skills', {
-        skillIds: ['s-1', 's-2'],
-      });
-      expect(result.data).toBeUndefined();
-    });
+  it('deletes a skill', async () => {
+    api.delete.mockReturnValue(of({ data: undefined }));
+    const result = await firstValueFrom(service.deleteSkill('s-1'));
+    expect(api.delete).toHaveBeenCalledWith('tenant/skills/s-1');
+    expect(result.data).toBeUndefined();
+  });
+
+  it('unwraps the member skills response envelope', async () => {
+    const response: Schemas['MemberSkillsResponse'] = {
+      data: [{ id: 's-1', name: 'billing', agentCount: 2 }],
+    };
+    api.put.mockReturnValue(of({ data: response }));
+    const result = await firstValueFrom(service.setMemberSkills('m-1', { skillIds: ['s-1'] }));
+    expect(api.put).toHaveBeenCalledWith('tenant/members/m-1/skills', { skillIds: ['s-1'] });
+    expect(result.data).toEqual(response.data);
+  });
+
+  it('propagates errors from the underlying ApiService', async () => {
+    const error = { code: 'forbidden', message: 'Access denied', status: 403 };
+    api.get.mockReturnValue(throwError(() => error));
+    await expect(firstValueFrom(service.getSkills())).rejects.toEqual(error);
   });
 });

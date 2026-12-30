@@ -1,10 +1,11 @@
 import { ChangeDetectionStrategy, Component, input } from '@angular/core';
+import { TranslocoPipe } from '@jsverse/transloco';
 import { TuiIcon } from '@taiga-ui/core';
 import { AvailabilityState } from '../../../core/api/tenant-api.models';
 
 @Component({
   selector: 'app-availability-dot',
-  imports: [TuiIcon],
+  imports: [TuiIcon, TranslocoPipe],
   templateUrl: './availability-dot.component.html',
   styles: [
     `
