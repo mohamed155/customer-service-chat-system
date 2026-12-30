@@ -1438,6 +1438,7 @@ pub async fn run_generation(
 
             let fallback_ok = match async {
                 let mut tx = db::UnitOfWork::begin_for_tenant(pool, tenant_id).await?;
+                ports.escalation.lock_routing(&mut tx, tenant_id).await?;
                 let fallback_mid = conversations::queries::insert_fallback_in_tx(
                     &mut tx,
                     tenant_id,

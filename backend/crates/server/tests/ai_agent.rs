@@ -1479,6 +1479,103 @@ async fn ai_handling_human_escalates_immediately() {
     );
 }
 
+#[tokio::test]
+#[serial_test::serial(ai_agent_db)]
+async fn handoff_racing_claim_does_not_deadlock() {
+    let Some(pool) = get_pool().await else { return };
+    setup(&pool).await;
+    let tenant_id = seed_tenant(&pool).await;
+    let user_id = seed_user(&pool, "moh204@test.com", "admin").await;
+    seed_membership(&pool, tenant_id, user_id, "admin").await;
+    let customer_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO customers (tenant_id, display_name) VALUES ($1, 'MOH-204') RETURNING id",
+    )
+    .bind(tenant_id)
+    .fetch_one(&db::testing::seed_pool())
+    .await
+    .unwrap();
+    let conversation_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO conversations (tenant_id, customer_id, channel, status) VALUES ($1, $2, 'web_chat', 'open') RETURNING id",
+    )
+    .bind(tenant_id)
+    .bind(customer_id)
+    .fetch_one(&db::testing::seed_pool())
+    .await
+    .unwrap();
+    let escalation_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO escalations (tenant_id, conversation_id, status, reason) VALUES ($1, $2, 'queued', 'MOH-204') RETURNING id",
+    )
+    .bind(tenant_id)
+    .bind(conversation_id)
+    .fetch_one(&db::testing::seed_pool())
+    .await
+    .unwrap();
+
+    let mut holder = db::UnitOfWork::begin_for_tenant(&pool, tenant_id)
+        .await
+        .unwrap();
+    escalations::queries::take_tenant_routing_lock_in_tx(&mut holder, tenant_id)
+        .await
+        .unwrap();
+    let holder_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(holder.conn())
+        .await
+        .unwrap();
+    let state = plain_state(pool.clone());
+    let handoff = tokio::spawn(async move {
+        send(
+            &state,
+            json_post(
+                &format!("/api/v1/tenant/conversations/{conversation_id}/ai-handling"),
+                user_id,
+                tenant_id,
+                serde_json::json!({ "mode": "human" }),
+            ),
+        )
+        .await
+    });
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let blocked: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)))",
+            )
+            .bind(holder_pid)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            if blocked { break; }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("handoff should reach the held routing lock");
+
+    let claimant = seed_user(&pool, "moh204-claim@test.com", "agent").await;
+    let membership_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO tenant_memberships (tenant_id, user_id, role) VALUES ($1, $2, 'agent') RETURNING id",
+    )
+    .bind(tenant_id)
+    .bind(claimant)
+    .fetch_one(&db::testing::seed_pool())
+    .await
+    .unwrap();
+    let result = escalations::routing::claim_in_tx(
+        &mut holder,
+        tenant_id,
+        escalation_id,
+        membership_id,
+        claimant,
+    )
+    .await;
+    assert!(result.is_ok(), "claim failed: {result:?}");
+    holder.commit().await.unwrap();
+    let response = tokio::time::timeout(Duration::from_secs(5), handoff)
+        .await
+        .expect("handoff should complete")
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+}
+
 // ═══════════════════════════════════════════════════════════════════════════════
 // T042 — ai_handling rejects once agent configured
 // ═══════════════════════════════════════════════════════════════════════════════

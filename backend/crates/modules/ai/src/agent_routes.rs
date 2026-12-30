@@ -1074,6 +1074,14 @@ pub async fn set_conversation_ai_handling(
             Json(serde_json::json!({ "data": detail })).into_response()
         }
         "human" => {
+            // Read before the transaction: it takes its own pooled connection, which must not
+            // be requested while this request holds the tenant routing lock.
+            let pending_tools = ports
+                .tools
+                .awaiting_approval(&pool, ctx.tenant_id, conversation_id)
+                .await
+                .unwrap_or_default();
+
             let mut tx = match db::UnitOfWork::begin(&pool, &ctx).await {
                 Ok(tx) => tx,
                 Err(e) => {
@@ -1083,6 +1091,14 @@ pub async fn set_conversation_ai_handling(
                         .into_response();
                 }
             };
+
+            if let Err(e) = ports.escalation.lock_routing(&mut tx, ctx.tenant_id).await {
+                tracing::error!(%e, "set_ai_handling: lock routing failed");
+                let _ = tx.rollback().await;
+                return ApiError::internal_error("Failed to set AI handling mode")
+                    .with_request_id(&ctx.request_id)
+                    .into_response();
+            }
 
             match conversations::queries::set_ai_handling_in_tx(
                 &mut tx,
@@ -1109,11 +1125,6 @@ pub async fn set_conversation_ai_handling(
             }
 
             // T034: Cancel any pending tool requests for this conversation
-            let pending_tools = ports
-                .tools
-                .awaiting_approval(&pool, ctx.tenant_id, conversation_id)
-                .await
-                .unwrap_or_default();
             let cancelled_ids = ports
                 .tools
                 .cancel_pending(&mut tx, ctx.tenant_id, conversation_id)
@@ -1133,6 +1144,12 @@ pub async fn set_conversation_ai_handling(
                 .await
             {
                 Ok(escalation) => escalation,
+                Err(crate::ports::EscalationError::Duplicate) => {
+                    let _ = tx.rollback().await;
+                    return ApiError::conflict("Conversation is already handled by a human")
+                        .with_request_id(&ctx.request_id)
+                        .into_response();
+                }
                 Err(e) => {
                     tracing::error!(%e, conversation_id = %conversation_id, "set_ai_handling: route_new_escalation failed");
                     let _ = tx.rollback().await;
