@@ -98,6 +98,108 @@ describe('CustomerDialogComponent', () => {
     expect(emailInput?.value).toBe('sara@example.com');
   });
 
+  it('keeps an unknown channel identifier when another identifier is edited', async () => {
+    const fixture = create('edit');
+    fixture.componentRef.setInput('customer', {
+      id: 'cust-unknown',
+      version: 1,
+      displayName: 'Sara Ali',
+      email: null,
+      phone: null,
+      channels: ['matrix'],
+      identifiers: [
+        { id: 'id-matrix', channel: 'matrix', identifier: '@sara:matrix.test' },
+        { id: 'id-email', channel: 'email', identifier: 'sara@example.com' },
+      ],
+      metadata: {},
+      legalHold: false,
+      legalHoldSince: null,
+      createdAt: '2026-07-13T10:00:00Z',
+      updatedAt: '2026-07-13T10:00:00Z',
+    });
+    await TestBed.compileComponents();
+    fixture.detectChanges();
+    let emitted: unknown = null;
+    fixture.componentInstance.update.subscribe((payload) => (emitted = payload));
+
+    const matrixSelect = fixture.nativeElement.querySelector(
+      'select[formControlName="channel"]',
+    ) as HTMLSelectElement;
+    expect(Array.from(matrixSelect.options).some((option) => option.value === 'matrix')).toBe(true);
+    expect(matrixSelect.value).toBe('matrix');
+    const emailInput = Array.from(
+      fixture.nativeElement.querySelectorAll(
+        '.identifier-row input',
+      ) as NodeListOf<HTMLInputElement>,
+    )[1];
+    emailInput.value = 'new@example.com';
+    emailInput.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+
+    const save = Array.from(
+      fixture.nativeElement.querySelectorAll('button') as NodeListOf<HTMLButtonElement>,
+    ).find((button) => button.textContent?.includes('Save changes'))!;
+    save.click();
+    fixture.detectChanges();
+    expect(emitted).toMatchObject({
+      identifiers: [
+        { channel: 'matrix', identifier: '@sara:matrix.test' },
+        { channel: 'email', identifier: 'new@example.com' },
+      ],
+    });
+  });
+
+  it('keeps a widget option only on its own identifier row', async () => {
+    const fixture = create('edit');
+    fixture.componentRef.setInput('customer', {
+      id: 'cust-widget',
+      version: 1,
+      displayName: 'Sara Ali',
+      email: null,
+      phone: null,
+      channels: ['widget', 'email'],
+      identifiers: [
+        { id: 'id-widget', channel: 'widget', identifier: 'site-123' },
+        { id: 'id-email', channel: 'email', identifier: 'sara@example.com' },
+      ],
+      metadata: {},
+      legalHold: false,
+      legalHoldSince: null,
+      createdAt: '2026-07-13T10:00:00Z',
+      updatedAt: '2026-07-13T10:00:00Z',
+    });
+    await TestBed.compileComponents();
+    fixture.detectChanges();
+
+    const selects = fixture.debugElement
+      .queryAll(By.css('.identifier-row select'))
+      .map(({ nativeElement }) => nativeElement)
+      .filter((element): element is HTMLSelectElement => element instanceof HTMLSelectElement);
+    const options = (select: HTMLSelectElement) =>
+      Array.from(select.querySelectorAll<HTMLOptionElement>('option')).map((item) => item.value);
+    expect(selects[0].value).toBe('widget');
+    expect(options(selects[0])).toContain('widget');
+    expect(selects[0].selectedOptions[0].textContent?.trim()).toBe('Website widget');
+    expect(options(selects[1])).not.toContain('widget');
+
+    addIdentifier(fixture.componentInstance, 'email', 'new@example.com');
+    fixture.detectChanges();
+    const withNewRow = fixture.debugElement
+      .queryAll(By.css('.identifier-row select'))
+      .map(({ nativeElement }) => nativeElement)
+      .filter((element): element is HTMLSelectElement => element instanceof HTMLSelectElement);
+    expect(options(withNewRow[2])).not.toContain('widget');
+
+    fixture.componentInstance['removeIdentifier'](0);
+    fixture.detectChanges();
+    const afterRemoval = fixture.debugElement
+      .queryAll(By.css('.identifier-row select'))
+      .map(({ nativeElement }) => nativeElement)
+      .filter((element): element is HTMLSelectElement => element instanceof HTMLSelectElement);
+    expect(options(afterRemoval[0])).not.toContain('widget');
+    expect(options(afterRemoval[1])).not.toContain('widget');
+  });
+
   it('validates required display name on submit', async () => {
     const fixture = create('create');
     await TestBed.compileComponents();

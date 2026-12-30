@@ -645,6 +645,7 @@ describe('CustomerProfileComponent', () => {
                 channels: original.channels,
                 identifiers: original.identifiers,
                 metadata: original.metadata,
+                legal_hold: false,
                 created_at: original.createdAt,
                 updated_at: '2026-07-13T12:00:00Z',
               },
@@ -682,6 +683,41 @@ describe('CustomerProfileComponent', () => {
       const status = fixture.nativeElement.querySelector('[aria-live="polite"]');
       expect(status?.closest('app-customer-dialog')).toBeTruthy();
       expect(status?.textContent).toContain('Your edits are still in the form');
+    });
+
+    it('ignores a malformed current customer in a stale-version conflict', async () => {
+      await setup();
+      customer.set(buildCustomer());
+      customerId.set('customer-1');
+      mockApi.updateCustomer.mockReturnValue(
+        throwError(() => ({
+          code: 'version_conflict',
+          status: 409,
+          message: 'Changed elsewhere',
+          details: [
+            { code: 'version_conflict', message: 'Changed elsewhere', current: { id: 'bad' } },
+          ],
+        })),
+      );
+      await TestBed.compileComponents();
+      const fixture = TestBed.createComponent(CustomerProfileComponent);
+      fixture.detectChanges();
+      fixture.nativeElement.querySelector('button').click();
+      fixture.detectChanges();
+      await fixture.whenStable();
+      fixture.detectChanges();
+      const name = fixture.nativeElement.querySelector(
+        'input[formControlName="displayName"]',
+      ) as HTMLInputElement;
+      name.value = 'My local edit';
+      name.dispatchEvent(new Event('input'));
+      fixture.detectChanges();
+      const save = Array.from(
+        fixture.nativeElement.querySelectorAll('button') as NodeListOf<HTMLButtonElement>,
+      ).find((button) => button.textContent?.includes('Save changes'))!;
+      save.click();
+      fixture.detectChanges();
+      expect(replaceCustomer).not.toHaveBeenCalled();
     });
 
     it('shows the legal-hold message without treating it as a stale-version conflict', async () => {

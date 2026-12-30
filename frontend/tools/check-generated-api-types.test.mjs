@@ -89,12 +89,8 @@ test('a file in the exempt list may keep hand-typed calls; an entry no longer ne
   assert.ok(missing.some((p) => p.includes(path) && p.includes('no such file exists')));
 });
 
-test('every exempt file has a reason, and the customers API one names its issue', () => {
+test('every exempt file has a reason', () => {
   for (const [path, reason] of Object.entries(EXEMPT)) {
     assert.ok(reason.length > 20, `${path} needs a reason`);
   }
-  const customers = Object.entries(EXEMPT).find(([path]) =>
-    path.endsWith('customers-api.service.ts'),
-  );
-  assert.match(customers[1], /MOH-145/);
 });

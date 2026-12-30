@@ -12,10 +12,11 @@ import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { ActivatedRoute, RouterLink } from '@angular/router';
 import { catchError, distinctUntilChanged, EMPTY, filter, map, tap } from 'rxjs';
 import { ApiError } from '../../../core/api/api.models';
+import type { components } from '../../../core/api/generated/api';
+type Schemas = components['schemas'];
 import {
   ConversationSummary,
   CustomerDetail,
-  CustomerDetailWire,
   UpdateCustomerPayload,
   customerDetailFromWire,
 } from '../../../core/api/tenant-api.models';
@@ -45,6 +46,45 @@ import { marker } from '../../../core/i18n/marker';
 import { TranslocoPipe, provideTranslocoScope } from '@jsverse/transloco';
 import { LegalHoldControlsComponent } from '../../../shared/components/legal-hold-controls/legal-hold-controls.component';
 import { RetentionApiService } from '../../../core/api/retention-api.service';
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null;
+}
+
+function isCustomerDetail(value: unknown): value is Schemas['CustomerDetail'] {
+  if (!isRecord(value)) return false;
+  const detail = value;
+  return (
+    typeof detail['id'] === 'string' &&
+    typeof detail['version'] === 'number' &&
+    typeof detail['display_name'] === 'string' &&
+    (detail['email'] === undefined ||
+      detail['email'] === null ||
+      typeof detail['email'] === 'string') &&
+    (detail['phone'] === undefined ||
+      detail['phone'] === null ||
+      typeof detail['phone'] === 'string') &&
+    Array.isArray(detail['channels']) &&
+    detail['channels'].every((channel) => typeof channel === 'string') &&
+    Array.isArray(detail['identifiers']) &&
+    detail['identifiers'].every(
+      (identifier) =>
+        isRecord(identifier) &&
+        typeof identifier['id'] === 'string' &&
+        typeof identifier['channel'] === 'string' &&
+        typeof identifier['identifier'] === 'string',
+    ) &&
+    typeof detail['metadata'] === 'object' &&
+    detail['metadata'] !== null &&
+    !Array.isArray(detail['metadata']) &&
+    typeof detail['legal_hold'] === 'boolean' &&
+    (detail['legal_hold_since'] === undefined ||
+      detail['legal_hold_since'] === null ||
+      typeof detail['legal_hold_since'] === 'string') &&
+    typeof detail['created_at'] === 'string' &&
+    typeof detail['updated_at'] === 'string'
+  );
+}
 
 @Component({
   selector: 'app-customer-profile',
@@ -432,10 +472,9 @@ export class CustomerProfileComponent {
           this.dialogSubmitting.set(false);
           const apiError = error as ApiError;
           if (apiError.code === 'version_conflict') {
-            const detail = apiError.details?.find((item) => 'current' in item) as
-              { current?: unknown } | undefined;
-            const currentWire = detail?.current as CustomerDetailWire | undefined;
-            if (currentWire) {
+            const detail = apiError.details?.find((item) => Object.hasOwn(item, 'current'));
+            const currentWire = detail ? Reflect.get(detail, 'current') : undefined;
+            if (isCustomerDetail(currentWire)) {
               const current = customerDetailFromWire(currentWire);
               const changes = [
                 previous.displayName !== current.displayName ? 'name' : null,
