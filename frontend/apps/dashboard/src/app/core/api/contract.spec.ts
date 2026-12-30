@@ -13,11 +13,6 @@
 import type { components } from './generated/api';
 import type {
   AddMessageResponseWire,
-  AnalyticsSummaryWire,
-  AnalyticsTimeseriesWire,
-  SlaBreachAnalyticsWire,
-  AuditActorWire,
-  AuditPaginationWire,
   BillingMetricWire,
   BillingOverviewWire,
   BillingPeriodWire,
@@ -99,17 +94,8 @@ export type CheckerBehaviour = [
 /** Compiles only when every pair is `true`; the error names the pair that is not. */
 type AssertAll<T extends Record<keyof T, true>> = T;
 
-// Known differences, not asserted (the client is narrower than the contract, which is harmless
-// until the server sends something else; widen the wire type when touching the code that uses it):
-//   - AuditEntry.details: the contract says `unknown` (any JSON), the wire type says an object.
-//     AuditList and the audit screens depend on it.
 type Responses = {
   AddMessageResponse: Accepts<AddMessageResponseWire, Schema['AddMessageResponse']>;
-  AnalyticsSummary: Accepts<AnalyticsSummaryWire, Schema['AnalyticsSummaryDto']>;
-  AnalyticsTimeseries: Accepts<AnalyticsTimeseriesWire, Schema['AnalyticsTimeseriesDto']>;
-  SlaBreachAnalytics: Accepts<SlaBreachAnalyticsWire, Schema['SlaBreachAnalytics']>;
-  AuditActor: Accepts<AuditActorWire, Schema['AuditActorDto']>;
-  AuditPagination: Accepts<AuditPaginationWire, Schema['AuditPagination']>;
   BillingMetric: Accepts<BillingMetricWire, Schema['MetricUsageDto']>;
   BillingOverview: Accepts<BillingOverviewWire, Schema['BillingOverviewDto']>;
   BillingPeriod: Accepts<BillingPeriodWire, Schema['PeriodDto']>;

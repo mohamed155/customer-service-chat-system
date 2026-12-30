@@ -30,96 +30,92 @@ function adminIdentity() {
 }
 
 const SUMMARY_FIXTURE = {
-  data: {
-    range: { from: '2026-06-20', to: '2026-07-19' },
-    channel: null,
-    conversation_volume: 1240,
-    concluded_count: 1100,
-    ai_resolution_rate: 0.78,
-    handoff_rate: 0.19,
-    avg_first_response_seconds: 4.2,
-    avg_response_seconds: 6.8,
-    satisfaction_avg: 4.3,
-    satisfaction_count: 312,
-    total_tokens: 5482210,
-    unattributed_tokens: 120400,
-    channels: [
-      { channel: 'widget', conversation_count: 1180, share: 0.952 },
-      { channel: 'email', conversation_count: 60, share: 0.048 },
-    ],
-  },
+  range: { from: '2026-06-20', to: '2026-07-19' },
+  channel: null,
+  conversation_volume: 1240,
+  concluded_count: 1100,
+  ai_resolution_rate: 0.78,
+  handoff_rate: 0.19,
+  avg_first_response_seconds: 4.2,
+  avg_response_seconds: 6.8,
+  satisfaction_avg: 4.3,
+  satisfaction_count: 312,
+  total_tokens: 5482210,
+  unattributed_tokens: 120400,
+  channels: [
+    { channel: 'widget', conversation_count: 1180, share: 0.952 },
+    { channel: 'email', conversation_count: 60, share: 0.048 },
+  ],
 };
 
 const TIMESERIES_FIXTURE = {
-  data: {
-    range: { from: '2026-07-13', to: '2026-07-19' },
-    channel: null,
-    days: [
-      {
-        date: '2026-07-13',
-        conversation_volume: 40,
-        ai_resolved: 28,
-        handed_off: 6,
-        satisfaction_avg: 4.5,
-        satisfaction_count: 11,
-        total_tokens: 182000,
-      },
-      {
-        date: '2026-07-14',
-        conversation_volume: 35,
-        ai_resolved: 25,
-        handed_off: 5,
-        satisfaction_avg: 4.2,
-        satisfaction_count: 9,
-        total_tokens: 160000,
-      },
-      {
-        date: '2026-07-15',
-        conversation_volume: 50,
-        ai_resolved: 38,
-        handed_off: 8,
-        satisfaction_avg: 4.6,
-        satisfaction_count: 14,
-        total_tokens: 220000,
-      },
-      {
-        date: '2026-07-16',
-        conversation_volume: 42,
-        ai_resolved: 30,
-        handed_off: 7,
-        satisfaction_avg: 4.4,
-        satisfaction_count: 10,
-        total_tokens: 195000,
-      },
-      {
-        date: '2026-07-17',
-        conversation_volume: 38,
-        ai_resolved: 27,
-        handed_off: 6,
-        satisfaction_avg: 4.3,
-        satisfaction_count: 12,
-        total_tokens: 175000,
-      },
-      {
-        date: '2026-07-18',
-        conversation_volume: 55,
-        ai_resolved: 40,
-        handed_off: 10,
-        satisfaction_avg: null,
-        satisfaction_count: 0,
-        total_tokens: 250000,
-      },
-      {
-        date: '2026-07-19',
-        conversation_volume: 45,
-        ai_resolved: 32,
-        handed_off: 8,
-        satisfaction_avg: 4.1,
-        satisfaction_count: 8,
-        total_tokens: 200000,
-      },
-    ],
-  },
+  range: { from: '2026-07-13', to: '2026-07-19' },
+  channel: null,
+  days: [
+    {
+      date: '2026-07-13',
+      conversation_volume: 40,
+      ai_resolved: 28,
+      handed_off: 6,
+      satisfaction_avg: 4.5,
+      satisfaction_count: 11,
+      total_tokens: 182000,
+    },
+    {
+      date: '2026-07-14',
+      conversation_volume: 35,
+      ai_resolved: 25,
+      handed_off: 5,
+      satisfaction_avg: 4.2,
+      satisfaction_count: 9,
+      total_tokens: 160000,
+    },
+    {
+      date: '2026-07-15',
+      conversation_volume: 50,
+      ai_resolved: 38,
+      handed_off: 8,
+      satisfaction_avg: 4.6,
+      satisfaction_count: 14,
+      total_tokens: 220000,
+    },
+    {
+      date: '2026-07-16',
+      conversation_volume: 42,
+      ai_resolved: 30,
+      handed_off: 7,
+      satisfaction_avg: 4.4,
+      satisfaction_count: 10,
+      total_tokens: 195000,
+    },
+    {
+      date: '2026-07-17',
+      conversation_volume: 38,
+      ai_resolved: 27,
+      handed_off: 6,
+      satisfaction_avg: 4.3,
+      satisfaction_count: 12,
+      total_tokens: 175000,
+    },
+    {
+      date: '2026-07-18',
+      conversation_volume: 55,
+      ai_resolved: 40,
+      handed_off: 10,
+      satisfaction_avg: null,
+      satisfaction_count: 0,
+      total_tokens: 250000,
+    },
+    {
+      date: '2026-07-19',
+      conversation_volume: 45,
+      ai_resolved: 32,
+      handed_off: 8,
+      satisfaction_avg: 4.1,
+      satisfaction_count: 8,
+      total_tokens: 200000,
+    },
+  ],
 };
 
 const SLA_BREACH_FIXTURE = {
@@ -145,39 +141,35 @@ const EMPTY_SLA_BREACH_FIXTURE = {
 };
 
 const EMPTY_SUMMARY_FIXTURE = {
-  data: {
-    range: { from: '2026-07-19', to: '2026-07-19' },
-    channel: null,
-    conversation_volume: 0,
-    concluded_count: 0,
-    ai_resolution_rate: null,
-    handoff_rate: null,
-    avg_first_response_seconds: null,
-    avg_response_seconds: null,
-    satisfaction_avg: null,
-    satisfaction_count: 0,
-    total_tokens: 0,
-    unattributed_tokens: 0,
-    channels: [],
-  },
+  range: { from: '2026-07-19', to: '2026-07-19' },
+  channel: null,
+  conversation_volume: 0,
+  concluded_count: 0,
+  ai_resolution_rate: null,
+  handoff_rate: null,
+  avg_first_response_seconds: null,
+  avg_response_seconds: null,
+  satisfaction_avg: null,
+  satisfaction_count: 0,
+  total_tokens: 0,
+  unattributed_tokens: 0,
+  channels: [],
 };
 
 const EMPTY_TIMESERIES_FIXTURE = {
-  data: {
-    range: { from: '2026-07-19', to: '2026-07-19' },
-    channel: null,
-    days: [
-      {
-        date: '2026-07-19',
-        conversation_volume: 0,
-        ai_resolved: 0,
-        handed_off: 0,
-        satisfaction_avg: null,
-        satisfaction_count: 0,
-        total_tokens: 0,
-      },
-    ],
-  },
+  range: { from: '2026-07-19', to: '2026-07-19' },
+  channel: null,
+  days: [
+    {
+      date: '2026-07-19',
+      conversation_volume: 0,
+      ai_resolved: 0,
+      handed_off: 0,
+      satisfaction_avg: null,
+      satisfaction_count: 0,
+      total_tokens: 0,
+    },
+  ],
 };
 
 function json(route: Route, data: unknown, status = 200) {
@@ -203,14 +195,11 @@ async function installAnalyticsApi(page: Page, failSlaBreachRequest = false) {
       const params = queryParams(url);
       return json(route, {
         ...SUMMARY_FIXTURE,
-        data: {
-          ...SUMMARY_FIXTURE.data,
-          range: {
-            from: params['from'] ?? SUMMARY_FIXTURE.data.range.from,
-            to: params['to'] ?? SUMMARY_FIXTURE.data.range.to,
-          },
-          channel: params['channel'] ?? null,
+        range: {
+          from: params['from'] ?? SUMMARY_FIXTURE.range.from,
+          to: params['to'] ?? SUMMARY_FIXTURE.range.to,
         },
+        channel: params['channel'] ?? null,
       });
     }
 
@@ -218,14 +207,11 @@ async function installAnalyticsApi(page: Page, failSlaBreachRequest = false) {
       const params = queryParams(url);
       return json(route, {
         ...TIMESERIES_FIXTURE,
-        data: {
-          ...TIMESERIES_FIXTURE.data,
-          range: {
-            from: params['from'] ?? TIMESERIES_FIXTURE.data.range.from,
-            to: params['to'] ?? TIMESERIES_FIXTURE.data.range.to,
-          },
-          channel: params['channel'] ?? null,
+        range: {
+          from: params['from'] ?? TIMESERIES_FIXTURE.range.from,
+          to: params['to'] ?? TIMESERIES_FIXTURE.range.to,
         },
+        channel: params['channel'] ?? null,
       });
     }
 
