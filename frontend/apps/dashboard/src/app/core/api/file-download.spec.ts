@@ -37,6 +37,13 @@ describe('saveDownloadedFile', () => {
     expect(saved).toBe('café.txt');
   });
 
+  it('keeps a name that contains quotes', () => {
+    saveDownloadedFile(
+      response({ 'Content-Disposition': 'attachment; filename="The "gold" plan.pdf"' }),
+    );
+    expect(saved).toBe('The "gold" plan.pdf');
+  });
+
   it.each([
     ['application/pdf', 'pdf'],
     ['application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'docx'],
