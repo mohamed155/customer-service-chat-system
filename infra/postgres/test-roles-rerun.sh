@@ -7,6 +7,8 @@
 # the role initialization script under test.
 set -euo pipefail
 
+export PGHOST="${PGHOST:-localhost}"
+
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 role_script="${ROLE_SCRIPT:-${repo_root}/infra/postgres/init/02-roles.sh}"
 scratch_db="moh210_roles_${$}"
@@ -21,6 +23,7 @@ export ROLES_REQUIRED=1
 super="${POSTGRES_USER:-${PGUSER:-postgres}}"
 tenant="00000000-0000-0000-0000-000000000210"
 failures=0
+tmp_output="$(mktemp)"
 
 psql_super() { PGPASSWORD="${POSTGRES_PASSWORD:-${PGPASSWORD:-}}" psql -X -U "${super}" -d "$1" -v ON_ERROR_STOP=1 -At -c "$2"; }
 psql_owner() { PGPASSWORD="${APP_OWNER_PASSWORD}" psql -X -U app_owner -d "${scratch_db}" -v ON_ERROR_STOP=1 -At -c "$1"; }
@@ -34,12 +37,12 @@ cleanup() {
   psql_super postgres "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '${scratch_db}' AND pid <> pg_backend_pid()" >/dev/null 2>&1 || true
   psql_super postgres "DROP DATABASE IF EXISTS \"${scratch_db}\"" >/dev/null 2>&1 || true
 }
-trap cleanup EXIT
+trap 'rm -f "${tmp_output}"; cleanup' EXIT
 
 psql_super postgres "CREATE DATABASE \"${scratch_db}\""
 bash "${repo_root}/infra/postgres/init/01-extensions.sh"
 run_roles
-(cd "${repo_root}/backend" && PGPASSWORD="${APP_OWNER_PASSWORD}" DATABASE_URL="postgres://app_owner@${PGHOST:-localhost}:${PGPORT:-5432}/${scratch_db}" sqlx migrate run)
+(cd "${repo_root}/backend" && PGPASSWORD="${APP_OWNER_PASSWORD}" DATABASE_URL="postgres://app_owner@${PGHOST}:${PGPORT:-5432}/${scratch_db}" sqlx migrate run)
 psql_super "${scratch_db}" "INSERT INTO tenants (id,name,slug) VALUES ('${tenant}','MOH 210 scratch','moh210-scratch')"
 
 function_state() {
@@ -63,9 +66,6 @@ assert_insert_and_link() {
     fail "$1" "head_seq=${before_head}->${head_seq}, links=${before_count}->${count} after COMMIT"
   fi
 }
-
-tmp_output="$(mktemp)"
-trap 'rm -f "${tmp_output}"; cleanup' EXIT
 
 fresh_note="$(function_state audit_chain_note_key)"
 fresh_append="$(function_state audit_chain_append_row)"
@@ -105,7 +105,7 @@ check_eq 'superuser-owned table moves to app_owner' app_owner "$(psql_super "${s
 check_eq 'superuser-owned type moves to app_owner' app_owner "$(psql_super "${scratch_db}" "SELECT pg_get_userbyid(typowner) FROM pg_type WHERE oid='public.moh210_super_type'::regtype")"
 
 echo '== verify-roles on a migrated database'
-PGHOST="${PGHOST:-localhost}" POSTGRES_DB="${scratch_db}" POSTGRES_USER="${super}" \
+POSTGRES_DB="${scratch_db}" POSTGRES_USER="${super}" \
   POSTGRES_PASSWORD="${POSTGRES_PASSWORD:-${PGPASSWORD:-}}" \
   APP_OWNER_PASSWORD="${APP_OWNER_PASSWORD}" APP_RUNTIME_PASSWORD="${APP_RUNTIME_PASSWORD}" \
   bash "${repo_root}/infra/postgres/verify-roles.sh"
