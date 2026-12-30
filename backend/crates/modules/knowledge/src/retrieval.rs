@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::hybrid::{identifiers, reciprocal_rank_fusion};
+use crate::hybrid::{identifiers, reciprocal_rank_fusion, PassageFeatures};
 
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct RetrievedChunk {
@@ -93,7 +93,8 @@ const MAX_LEXICAL_TEXT_BYTES: usize = 4 * 1024;
 
 /// Retrieves tenant-published passages using vector and lexical candidates fused by RRF.
 /// Admission happens after fusion: a passage must clear the cosine threshold or contain a
-/// code-like identifier from the question. Only the end of a very long question is parsed: the
+/// code-like identifier from the question. A passage that nearly duplicates a better one is then
+/// skipped, so the next one takes its place. Only the end of a very long question is parsed: the
 /// newest message is last.
 pub async fn search(
     pool: &PgPool,
@@ -162,10 +163,19 @@ pub async fn search(
             fused_order((*left_score, left), (*right_score, right))
         });
 
-        Ok(ranked
-            .into_iter()
-            .take(top_k as usize)
-            .map(|(_, row)| RetrievedChunk {
+        let capacity = (top_k as usize).min(ranked.len());
+        let mut kept = Vec::with_capacity(capacity);
+        let mut kept_features = Vec::with_capacity(capacity);
+        for (_, row) in ranked {
+            let features = PassageFeatures::new(&row.content);
+            if kept_features
+                .iter()
+                .any(|existing: &PassageFeatures| existing.is_near_duplicate(&features))
+            {
+                continue;
+            }
+            kept_features.push(features);
+            kept.push(RetrievedChunk {
                 chunk_id: row.chunk_id,
                 item_id: row.item_id,
                 tenant_id: row.tenant_id,
@@ -173,8 +183,12 @@ pub async fn search(
                 content_hash: row.content_hash,
                 similarity: row.similarity.max(0.0),
                 item_title: row.item_title,
-            })
-            .collect())
+            });
+            if kept.len() >= top_k as usize {
+                break;
+            }
+        }
+        Ok(kept)
     }
     .await;
     if result.is_ok() {

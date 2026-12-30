@@ -9,7 +9,7 @@
       [title]="'tenantSelect.noneSelectedTitle' | transloco"
       [description]="'tenantSelect.noneSelectedDescription' | transloco"
     >
-      <a [routerLink]="APP_PATHS.tenant.base">{{ 'tenantSelect.back' | transloco }}</a>
+      <a [routerLink]="'/' + APP_PATHS.tenant.base">{{ 'tenantSelect.back' | transloco }}</a>
     </app-empty-state>
   } @else {
     <app-empty-state

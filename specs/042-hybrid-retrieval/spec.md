@@ -19,7 +19,9 @@ architecture §10.3, and closes its gaps R1 to R4.
   identifiers are always searched. Without this the eval's mean reciprocal rank fell. Fusion, admission and
   the duplicate filter run in that order, before the list is cut to the requested size.
 - **FR-004 Diversity.** A passage that nearly duplicates a higher-ranked one is dropped, and the next
-  one takes its place. Passages that differ in an identifier or a number are not duplicates.
+  one takes its place. Near-duplicates have symmetric Jaccard similarity of at least 0.9 over word
+  3-shingles after Unicode-aware lowercasing; passages that differ in the ordered sequence of
+  number-bearing tokens (including identifiers) are not duplicates.
 - **FR-005 Relevance cutoff.** A passage is returned when its similarity clears the threshold, or when
   the question names an identifier that the passage contains. An identifier is a token that mixes
   letters and digits around a code-like shape (`E4042`, `ERR-4042`, `SKU_12`), or a run of five or

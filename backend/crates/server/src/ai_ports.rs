@@ -304,6 +304,10 @@ impl EscalationRouting for EscalationAdapter {
         escalations::routing::has_open_escalation_in_tx(tx, tenant_id, conversation_id).await
     }
 
+    async fn lock_routing(&self, tx: &mut db::UnitOfWork, tenant_id: Uuid) -> sqlx::Result<()> {
+        escalations::queries::take_tenant_routing_lock_in_tx(tx, tenant_id).await
+    }
+
     async fn route_new_escalation(
         &self,
         tx: &mut db::UnitOfWork,

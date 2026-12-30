@@ -552,6 +552,7 @@ async fn provider_unavailable_fallback(
             sqlx::Error::Protocol("missing conversation id in responder fallback payload".into())
         })?;
     let mut tx = db::UnitOfWork::begin_for_tenant(pool, tenant_id).await?;
+    ports.escalation.lock_routing(&mut tx, tenant_id).await?;
     let state =
         conversations::queries::conversation_ai_state_in_tx(tx.conn(), tenant_id, conversation_id)
             .await?;

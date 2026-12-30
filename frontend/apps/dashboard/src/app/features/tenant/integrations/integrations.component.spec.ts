@@ -4,7 +4,7 @@ import { ActivatedRoute, provideRouter } from '@angular/router';
 import { provideTaiga } from '@taiga-ui/core';
 import { of, throwError } from 'rxjs';
 import { ApiResponse } from '../../../core/api/api.models';
-import { IntegrationList, IntegrationListItem } from '../../../core/api/tenant-api.models';
+import { IntegrationList, IntegrationListItem } from '../../../core/api/integration.models';
 import { IntegrationsApiService } from './integrations-api.service';
 import { IntegrationsComponent } from './integrations.component';
 import { IntegrationsStore } from './integrations.store';

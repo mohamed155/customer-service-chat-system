@@ -278,6 +278,10 @@ pub trait EscalationRouting: Send + Sync {
         conversation_id: Uuid,
     ) -> sqlx::Result<bool>;
 
+    /// Takes the tenant routing lock. MUST be called before any conversation or escalation row
+    /// is written or locked in a unit of work that may later call `route_new_escalation`.
+    async fn lock_routing(&self, tx: &mut db::UnitOfWork, tenant_id: Uuid) -> sqlx::Result<()>;
+
     /// Opens an escalation for the conversation and routes it to a person: the best-ranked agent
     /// among those who are present and able to take it, or the queue when there is none. The
     /// `required_skill_ids` are a preference, not a requirement: agents who have them rank first,

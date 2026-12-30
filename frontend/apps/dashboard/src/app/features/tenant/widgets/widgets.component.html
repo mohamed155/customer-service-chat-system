@@ -41,7 +41,10 @@
                   (keydown.enter)="selectInstance(instance)"
                   (keydown.space)="selectInstance(instance); $event.preventDefault()"
                 >
-                  <div class="instance-color" [style.background]="instance.primaryColor"></div>
+                  <div
+                    class="instance-color"
+                    [style.background]="instance.primaryColor || defaultWidgetColor"
+                  ></div>
                   <div>
                     <strong>{{ instance.displayName || instance.name }}</strong>
                     <span class="instance-meta">
