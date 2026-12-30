@@ -1,7 +1,8 @@
 import { inject, Injectable } from '@angular/core';
-import { Observable } from 'rxjs';
+import { Observable, map } from 'rxjs';
 import { ApiService } from '../../../core/api/api.service';
 import { ApiListQuery, ApiResponse, PaginatedResponse } from '../../../core/api/api.models';
+import type { components } from '../../../core/api/generated/api';
 import {
   TeamMember,
   TeamMemberQuery,
@@ -13,6 +14,8 @@ import {
   InvitationDeliveryResponse,
   Skill,
 } from '../../../core/api/tenant-api.models';
+
+type Schemas = components['schemas'];
 
 @Injectable({ providedIn: 'root' })
 export class TeamApiService {
@@ -47,22 +50,32 @@ export class TeamApiService {
   }
 
   getSkills(): Observable<ApiResponse<Skill[]>> {
-    return this.api.get<Skill[]>('tenant/skills');
+    return this.api
+      .get<Schemas['SkillListResponse']>('tenant/skills')
+      .pipe(map(({ data, ...response }) => ({ ...response, data: data.data })));
   }
 
   createSkill(name: string): Observable<ApiResponse<Skill>> {
-    return this.api.post<Skill>('tenant/skills', { name });
+    return this.api.post<Schemas['Skill']>('tenant/skills', {
+      name,
+    } satisfies Schemas['CreateSkillPayload']);
   }
 
   renameSkill(id: string, name: string): Observable<ApiResponse<Skill>> {
-    return this.api.patch<Skill>(`tenant/skills/${id}`, { name });
+    return this.api.patch<Schemas['Skill']>(`tenant/skills/${id}`, {
+      name,
+    } satisfies Schemas['RenameSkillPayload']);
   }
 
   deleteSkill(id: string): Observable<ApiResponse<void>> {
     return this.api.delete<void>(`tenant/skills/${id}`);
   }
 
-  setMemberSkills(membershipId: string, skillIds: string[]): Observable<ApiResponse<void>> {
-    return this.api.put<void>(`tenant/members/${membershipId}/skills`, { skillIds });
+  setMemberSkills(membershipId: string, skillIds: string[]): Observable<ApiResponse<Skill[]>> {
+    return this.api
+      .put<Schemas['MemberSkillsResponse']>(`tenant/members/${membershipId}/skills`, {
+        skillIds,
+      } satisfies Schemas['SetMemberSkillsPayload'])
+      .pipe(map(({ data, ...response }) => ({ ...response, data: data.data })));
   }
 }

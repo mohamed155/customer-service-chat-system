@@ -4,6 +4,7 @@ import { provideTaiga } from '@taiga-ui/core';
 import { of } from 'rxjs';
 import { APP_CONFIG } from '../../../core/config/app-config';
 import { ApiService } from '../../../core/api/api.service';
+import { TeamApiService } from './team-api.service';
 import { PermissionsService } from '../../../core/authz/permissions.service';
 import { Skill } from '../../../core/api/tenant-api.models';
 import { SkillsManagerComponent } from './skills-manager.component';
@@ -26,7 +27,7 @@ describe('SkillsManagerComponent', () => {
     api = { get: vi.fn(), post: vi.fn(), patch: vi.fn(), delete: vi.fn() };
     permissions = { has: vi.fn(() => hasManage) };
 
-    api.get.mockReturnValue(of({ data: mockSkills }));
+    api.get.mockReturnValue(of({ data: { data: mockSkills } }));
     TestBed.configureTestingModule({
       imports: [SkillsManagerComponent],
       providers: [
@@ -34,6 +35,7 @@ describe('SkillsManagerComponent', () => {
         provideZonelessChangeDetection(),
         { provide: APP_CONFIG, useValue: { apiBaseUrl: '/api/v1', production: false } },
         { provide: ApiService, useValue: api },
+        TeamApiService,
         { provide: PermissionsService, useValue: permissions },
       ],
     });
@@ -135,10 +137,12 @@ describe('SkillsManagerComponent', () => {
     setup(true);
     api.get.mockReturnValue(
       of({
-        data: [
-          { id: 's-1', name: 'billing', agentCount: 1 },
-          { id: 's-2', name: 'support', agentCount: 5 },
-        ],
+        data: {
+          data: [
+            { id: 's-1', name: 'billing', agentCount: 1 },
+            { id: 's-2', name: 'support', agentCount: 5 },
+          ],
+        },
       }),
     );
     await TestBed.compileComponents();

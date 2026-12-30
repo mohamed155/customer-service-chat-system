@@ -159,12 +159,12 @@ describe('TeamApiService', () => {
         { id: 's-1', name: 'billing', agentCount: 3 },
         { id: 's-2', name: 'support', agentCount: 5 },
       ];
-      api.get.mockReturnValue(of({ data: skills }));
+      api.get.mockReturnValue(of({ data: { data: skills }, requestId: 'req-skills' }));
 
       const result = await firstValueFrom(service.getSkills());
 
       expect(api.get).toHaveBeenCalledWith('tenant/skills');
-      expect(result.data).toEqual(skills);
+      expect(result).toEqual({ data: skills, requestId: 'req-skills' });
     });
   });
 
@@ -205,14 +205,15 @@ describe('TeamApiService', () => {
 
   describe('setMemberSkills', () => {
     it('calls api.put with membership id and skill ids', async () => {
-      api.put.mockReturnValue(of({ data: undefined }));
+      const skills: Skill[] = [{ id: 's-1', name: 'billing', agentCount: 1 }];
+      api.put.mockReturnValue(of({ data: { data: skills }, requestId: 'req-member-skills' }));
 
       const result = await firstValueFrom(service.setMemberSkills('m-1', ['s-1', 's-2']));
 
       expect(api.put).toHaveBeenCalledWith('tenant/members/m-1/skills', {
         skillIds: ['s-1', 's-2'],
       });
-      expect(result.data).toBeUndefined();
+      expect(result).toEqual({ data: skills, requestId: 'req-member-skills' });
     });
   });
 });

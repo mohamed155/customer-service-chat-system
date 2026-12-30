@@ -20,7 +20,7 @@ export class RoutingCapacityApiService {
   setDefault(default_capacity: number): Observable<ApiResponse<RoutingCapacityResponse>> {
     return this.api.put<RoutingCapacityResponse>('tenant/routing/capacity/default', {
       default_capacity,
-    });
+    } satisfies Schemas['SetDefaultCapacityPayload']);
   }
 
   setAgent(
@@ -29,6 +29,6 @@ export class RoutingCapacityApiService {
   ): Observable<ApiResponse<RoutingCapacityResponse>> {
     return this.api.put<RoutingCapacityResponse>(`tenant/routing/capacity/agents/${membershipId}`, {
       capacity,
-    });
+    } satisfies Schemas['SetAgentCapacityPayload']);
   }
 }
