@@ -178,6 +178,8 @@ pub struct CitationView {
     pub passage_text: String,
     pub relevance_score: f32,
     pub item_available: bool,
+    #[serde(default)]
+    pub item_type: Option<String>,
 }
 
 /// Input type for inserting a batch of citations inside a transaction.

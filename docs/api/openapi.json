@@ -1247,6 +1247,9 @@
           "item_available": {
             "type": "boolean"
           },
+          "item_type": {
+            "type": ["string", "null"]
+          },
           "item_title": {
             "type": "string"
           },

@@ -12,6 +12,7 @@ describe('CitationListComponent', () => {
     passageText: 'Customers may return items within 30 days...',
     relevanceScore: 0.95,
     itemAvailable: true,
+    itemType: 'document',
   };
 
   const unavailableCitation: Citation = {
@@ -20,6 +21,7 @@ describe('CitationListComponent', () => {
     passageText: 'This policy was superseded...',
     relevanceScore: 0.82,
     itemAvailable: false,
+    itemType: null,
   };
 
   function createComponent(citations: Citation[]) {
@@ -65,5 +67,18 @@ describe('CitationListComponent', () => {
     expect(el.querySelectorAll('.citation-chip').length).toBe(2);
     expect(el.querySelectorAll('a').length).toBe(1);
     expect(el.querySelectorAll('.unavailable').length).toBe(1);
+  });
+
+  it('offers downloads only for available document citations', () => {
+    const article = { ...availableCitation, itemType: 'article' };
+    const fixture = createComponent([availableCitation, article]);
+    fixture.componentRef.setInput('canDownload', true);
+    fixture.detectChanges();
+    expect((fixture.nativeElement as HTMLElement).querySelectorAll('button').length).toBe(1);
+  });
+
+  it('does not offer download when permission is absent', () => {
+    const fixture = createComponent([availableCitation]);
+    expect((fixture.nativeElement as HTMLElement).querySelector('button')).toBeFalsy();
   });
 });

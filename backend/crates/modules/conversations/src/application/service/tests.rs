@@ -1375,6 +1375,7 @@ async fn a_timeline_attaches_citations_attachments_and_delivery_state() {
             passage_text: "30 days".into(),
             relevance_score: 0.9,
             item_available: true,
+            item_type: Some("article".to_owned()),
         }],
     );
     enrichment.attachments.insert(id(1), Vec::new());

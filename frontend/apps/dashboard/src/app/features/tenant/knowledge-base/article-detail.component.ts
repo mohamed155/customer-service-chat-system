@@ -1,4 +1,11 @@
-import { ChangeDetectionStrategy, Component, computed, inject } from '@angular/core';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  computed,
+  effect,
+  inject,
+  signal,
+} from '@angular/core';
 import { ActivatedRoute, RouterLink } from '@angular/router';
 import { TranslocoPipe, provideTranslocoScope } from '@jsverse/transloco';
 import { TuiIcon } from '@taiga-ui/core';
@@ -19,6 +26,11 @@ import { PageHeaderComponent } from '../../../layout/page-header/page-header.com
 import { StatusBadgeComponent } from '../../../shared/components/status-badge/status-badge.component';
 import { IndexStatusBadgeComponent } from './index-status-badge.component';
 import { KnowledgeStore } from './knowledge.store';
+import { KnowledgeApiService } from './knowledge-api.service';
+import { saveDownloadedFile } from '../../../core/api/file-download';
+import { isApiError } from '../../../core/errors/api-error';
+import { finalize } from 'rxjs';
+import { onTenantChange } from '../../../core/state/tenant-scope';
 
 /**
  * The status buttons only offer a change the rules allow, so the API's `422 validation_failed`
@@ -145,6 +157,11 @@ export class ArticleDetailComponent {
   private readonly route = inject(ActivatedRoute);
   private readonly permissions = inject(PermissionsService);
   private readonly locale = inject(LocaleService);
+  private readonly knowledgeApi = inject(KnowledgeApiService);
+  protected readonly downloading = signal(false);
+  protected readonly fileUnavailable = signal(false);
+  protected readonly downloadError = signal<ApiError | null>(null);
+  protected readonly canViewKnowledge = computed(() => this.permissions.has('knowledge_base.view'));
 
   protected readonly APP_PATHS = APP_PATHS;
   protected readonly statusKey = statusKey;
@@ -159,10 +176,43 @@ export class ArticleDetailComponent {
   protected readonly canManage = computed(() => this.permissions.has('knowledge_base.manage'));
 
   constructor() {
+    onTenantChange(() => {
+      this.downloading.set(false);
+      this.fileUnavailable.set(false);
+      this.downloadError.set(null);
+    });
+    let previousItemId: string | undefined;
+    effect(() => {
+      const currentItemId = this.item()?.id;
+      if (previousItemId !== undefined && currentItemId !== previousItemId) {
+        this.downloading.set(false);
+        this.fileUnavailable.set(false);
+        this.downloadError.set(null);
+      }
+      previousItemId = currentItemId;
+    });
     const id = this.route.snapshot.paramMap.get('id');
     if (id) {
       this.store.loadItem(id);
     }
+  }
+
+  protected downloadFile(): void {
+    const article = this.item();
+    if (!article?.document || !this.canViewKnowledge() || this.downloading()) return;
+    this.downloading.set(true);
+    this.fileUnavailable.set(false);
+    this.downloadError.set(null);
+    this.knowledgeApi
+      .downloadFile(article.id)
+      .pipe(finalize(() => this.downloading.set(false)))
+      .subscribe({
+        next: (response) => saveDownloadedFile(response, article.document!.originalFilename),
+        error: (error: unknown) => {
+          if (isApiError(error) && error.status === 404) this.fileUnavailable.set(true);
+          else if (isApiError(error)) this.downloadError.set(error);
+        },
+      });
   }
 
   protected publish(): void {
@@ -192,5 +242,9 @@ export class ArticleDetailComponent {
 
   protected errorKey(error: ApiError): string {
     return errorMessageKey(error, DETAIL_ERRORS);
+  }
+
+  protected downloadErrorKey(error: ApiError): string {
+    return errorMessageKey(error);
   }
 }

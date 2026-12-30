@@ -497,6 +497,7 @@ export interface Citation {
   readonly passageText: string;
   readonly relevanceScore: number;
   readonly itemAvailable: boolean;
+  readonly itemType: string | null;
 }
 
 export interface MessageAttachment {
@@ -604,6 +605,7 @@ export interface CitationWire {
   readonly passage_text: string;
   readonly relevance_score: number;
   readonly item_available: boolean;
+  readonly item_type?: string | null;
 }
 
 export interface MessageAttachmentWire {
@@ -820,6 +822,7 @@ export function citationFromWire(wire: CitationWire): Citation {
     passageText: wire.passage_text,
     relevanceScore: wire.relevance_score,
     itemAvailable: wire.item_available,
+    itemType: wire.item_type ?? null,
   };
 }
 
