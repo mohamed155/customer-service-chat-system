@@ -1,9 +1,12 @@
 import {
+  afterNextRender,
   ChangeDetectionStrategy,
   Component,
   ElementRef,
+  Injector,
   inject,
   signal,
+  viewChild,
   viewChildren,
 } from '@angular/core';
 import { TuiIcon } from '@taiga-ui/core';
@@ -13,6 +16,7 @@ import { PermissionsService } from '../../../core/authz/permissions.service';
 import { toApiError } from '../../../core/errors/api-error';
 import { errorMessageKey } from '../../../core/errors/error-message';
 import { marker } from '../../../core/i18n/marker';
+import { onTenantChange } from '../../../core/state/tenant-scope';
 import { TranslocoPipe, provideTranslocoScope } from '@jsverse/transloco';
 import { ButtonComponent } from '../../../shared/components/button/button.component';
 import { InlineAlertComponent } from '../../../shared/components/inline-alert/inline-alert.component';
@@ -130,10 +134,13 @@ export class SkillsManagerComponent {
   readonly loadError = signal<ApiError | null>(null);
   readonly actionError = signal<ApiError | null>(null);
   readonly canManage = () => this.permissions.has('members.manage');
+  private readonly editInput = viewChild<ElementRef<HTMLInputElement>>('editInput');
   private readonly renameButtons = viewChildren<ElementRef<HTMLButtonElement>>('renameButton');
+  private readonly injector = inject(Injector);
 
   constructor() {
     this.loadSkills();
+    onTenantChange(() => this.editingId.set(null));
   }
 
   protected loadSkills(): void {
@@ -192,6 +199,12 @@ export class SkillsManagerComponent {
   startEdit(id: string): void {
     this.actionError.set(null);
     this.editingId.set(id);
+    afterNextRender(
+      () => {
+        if (this.editingId() === id) this.editInput()?.nativeElement.focus();
+      },
+      { injector: this.injector },
+    );
   }
 
   cancelEdit(id: string, event: Event): void {

@@ -1,4 +1,4 @@
-import { provideZonelessChangeDetection } from '@angular/core';
+import { EnvironmentProviders, Provider, provideZonelessChangeDetection } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { provideTaiga } from '@taiga-ui/core';
 import { of, Subject, throwError } from 'rxjs';
@@ -6,6 +6,11 @@ import { ApiError } from '../../../core/api/api.models';
 import { APP_CONFIG } from '../../../core/config/app-config';
 import { ApiService } from '../../../core/api/api.service';
 import { PermissionsService } from '../../../core/authz/permissions.service';
+import {
+  provideTenantStore,
+  tenantStore,
+  testTenant,
+} from '../../../core/state/testing/tenant-store.testing';
 import { SkillsManagerComponent } from './skills-manager.component';
 
 describe('SkillsManagerComponent', () => {
@@ -22,7 +27,7 @@ describe('SkillsManagerComponent', () => {
     { id: 's-2', name: 'support', agentCount: 5 },
   ];
 
-  function setup(hasManage: boolean) {
+  function setup(hasManage: boolean, extraProviders: (Provider | EnvironmentProviders)[] = []) {
     api = { get: vi.fn(), post: vi.fn(), patch: vi.fn(), delete: vi.fn() };
     permissions = { has: vi.fn(() => hasManage) };
     api.get.mockReturnValue(of({ data: { data: wireSkills } }));
@@ -34,6 +39,7 @@ describe('SkillsManagerComponent', () => {
         { provide: APP_CONFIG, useValue: { apiBaseUrl: '/api/v1', production: false } },
         { provide: ApiService, useValue: api },
         { provide: PermissionsService, useValue: permissions },
+        ...extraProviders,
       ],
     });
   }
@@ -228,6 +234,42 @@ describe('SkillsManagerComponent', () => {
 
     expect(api.patch).toHaveBeenCalledWith('tenant/skills/s-1', { name: 'billing-v2' });
     expect(document.activeElement).toBe(renameButton);
+  });
+
+  it('focuses the rename input when editing starts', async () => {
+    setup(true);
+    await TestBed.compileComponents();
+    const fixture = TestBed.createComponent(SkillsManagerComponent);
+    fixture.detectChanges();
+    await vi.waitFor(() => expect(fixture.nativeElement.textContent).toContain('billing'));
+
+    (fixture.nativeElement.querySelector('.rename-btn') as HTMLButtonElement).click();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    const input = fixture.nativeElement.querySelector('.skill-item input') as HTMLInputElement;
+    expect(document.activeElement).toBe(input);
+  });
+
+  it('cancels a pending rename before tenant-switch blur can save it', async () => {
+    setup(true, [provideTenantStore()]);
+    tenantStore().activate(testTenant('tenant-1', 'Acme'));
+    api.patch.mockReturnValue(of({ data: { id: 's-1', name: 'billing-v2', agentCount: 3 } }));
+    await TestBed.compileComponents();
+    const fixture = TestBed.createComponent(SkillsManagerComponent);
+    fixture.detectChanges();
+    await vi.waitFor(() => expect(fixture.nativeElement.textContent).toContain('billing'));
+
+    (fixture.nativeElement.querySelector('.rename-btn') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    const input = fixture.nativeElement.querySelector('.skill-item input') as HTMLInputElement;
+    input.value = 'billing-v2';
+    tenantStore().switchTo(testTenant('tenant-2', 'Two'));
+    input.dispatchEvent(new Event('blur'));
+    fixture.detectChanges();
+
+    expect(fixture.componentInstance.editingId()).toBeNull();
+    expect(api.patch).not.toHaveBeenCalled();
   });
 
   it('cancels rename on Escape and ignores the following blur', async () => {
