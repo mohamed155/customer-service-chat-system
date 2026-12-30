@@ -124,6 +124,19 @@ pub fn init() {
         "db_table_estimated_rows",
         "Estimated live row count from PostgreSQL table statistics"
     );
+    metrics::describe_gauge!(
+        "db_table_size_last_success_timestamp_seconds",
+        "Unix timestamp of the last successful table size collection, or of its start"
+    );
+}
+
+/// Record when the table size gauges were last collected. Called when the collector starts too, so
+/// a collector that never succeeds still has a series for the staleness alert to age.
+pub fn mark_db_table_size_collected() {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    metrics::gauge!("db_table_size_last_success_timestamp_seconds").set(now.as_secs_f64());
 }
 
 /// Set catalog-derived size and estimated row count for one monitored table.
@@ -268,5 +281,19 @@ mod tests {
                 .unwrap_or_else(|| panic!("missing {metric} sample in:\n{body}"));
             assert_eq!(sample, format!("{metric}{{table=\"audit_logs\"}} {value}"));
         }
+    }
+
+    #[test]
+    fn table_size_collection_time_is_exposed_without_labels() {
+        init();
+        mark_db_table_size_collected();
+
+        let body = prometheus_handle().render();
+        let sample = body
+            .lines()
+            .find(|line| line.starts_with("db_table_size_last_success_timestamp_seconds "))
+            .unwrap_or_else(|| panic!("missing collection timestamp in:\n{body}"));
+        let value: f64 = sample.rsplit(' ').next().unwrap().parse().unwrap();
+        assert!(value > 0.0, "{sample}");
     }
 }

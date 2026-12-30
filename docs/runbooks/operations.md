@@ -681,6 +681,12 @@ gives each a trigger that says when that changes. Prometheus exports
 | `AuditLogsRowCountTrigger` | `db_table_estimated_rows{table="audit_logs"}` | ≥ 50 million rows |
 | `OutboxBacklogAboveNormal` | `db_table_estimated_rows{table="outbox_events"}` | > 100,000 rows |
 
+`TableSizeCollectionStale` fires when no collection has succeeded for 15 minutes (for 5 minutes),
+so the gauges above are old. Search the backend logs for `failed to collect database table size
+metrics`. A lock timeout means something holds an exclusive lock on one of the five tables, such as
+a migration; find it in `pg_stat_activity`. The collection gives up after 2 seconds on a lock and
+5 seconds overall, and retries every 15 seconds.
+
 The size gauges include the heap, indexes and TOAST across a table and its partitions. Row counts
 are estimates from PostgreSQL statistics. After converting a table to partitions, its alert keeps
 firing until its rule is changed or removed. When an alert fires, follow
@@ -738,12 +744,44 @@ conversion steps (decision 4). Still run the check below monthly and before any 
   It scans the table, so run it on a restored copy. A result other than 0 changes the method.
 - **`ai_usage_records` grows faster than its rows suggest**: a tenant has turned on content
   capture (`request_content` and `response_content` make a row about 22 times larger, 4,875 bytes
-  against 219). Follow the content retention steps first (MOH-142). Partitioning does not fix that.
+  against 219). Partitioning does not fix that. Follow
+  [Expire captured AI content](#expire-captured-ai-content) first.
 - **`outbox_events` is above 100,000 rows**: workers are behind or dead letters are piling up. Look
   at `dead_lettered_at IS NOT NULL` rows and the queue-depth metrics; it is not a partitioning
   question while processed rows are deleted (ADR-007 Q3).
 - **A restore drill (section 3) takes longer than the 1 h RTO**: this is a trigger for all five
   tables, whatever their size. Open ADR-018 decision 4 for the largest one first.
+
+### Expire captured AI content
+
+Do this first when `AiUsageRecordsTableSizeTrigger` fires.
+
+1. Find which tenants capture content, as a database superuser (`just psql` locally; the owner role
+   sees no rows under forced row-level security):
+
+   ```sql
+   SELECT tenant_id FROM ai_configurations WHERE capture_content AND deleted_at IS NULL;
+   ```
+
+2. Ask an administrator of each tenant (permission `settings.manage`) to enable retention for AI
+   logs in the dashboard's data retention settings, 30 to 3650 days (`PUT
+   /api/v1/tenant/retention`, category `ai_logs`), or to turn content capture off if they do not
+   need it. Enabling or shortening a policy takes effect after 24 hours.
+3. Check that it runs:
+
+   ```sql
+   SELECT tenant_id, status, scanned, anonymized, failed, error_code, completed_at
+   FROM retention_batch_outcomes
+   WHERE category = 'ai_logs'
+   ORDER BY started_at DESC
+   LIMIT 20;
+   ```
+
+Expiry clears `request_content` and `response_content` and keeps the usage numbers. Rows under a
+hold, in an active conversation, or with no conversation to attribute them to keep their content.
+The space becomes reusable after vacuum, but the table files usually do not shrink, so the alert
+can stay on while growth stops. If the table is still at the threshold with retention in place,
+follow ADR-018, decision 4.
 
 ---
 

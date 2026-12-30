@@ -6,6 +6,33 @@ rule_files:
 evaluation_interval: 1m
 
 tests:
+  # A collector that stops succeeding, or never does, leaves the timestamp where it was.
+  - name: table size collection stale fires when the timestamp stops moving
+    interval: 1m
+    input_series:
+      - series: 'db_table_size_last_success_timestamp_seconds{instance="a"}'
+        values: "0+0x30"
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: TableSizeCollectionStale
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: TableSizeCollectionStale
+        exp_alerts:
+          - exp_labels: {instance: a, severity: warning}
+            exp_annotations:
+              summary: "Table size metrics are stale"
+              description: "No table size collection has succeeded for over 15 minutes, so the ADR-018 size and row alerts are reading old values. Search the backend logs for \"failed to collect database table size metrics\" and check for long-held table locks.\n"
+              runbook_url: "https://github.com/mohamed155/customer-service-chat-system/blob/master/docs/runbooks/operations.md"
+  - name: table size collection stays quiet while the timestamp advances
+    interval: 1m
+    input_series:
+      - series: 'db_table_size_last_success_timestamp_seconds'
+        values: "0+60x30"
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: TableSizeCollectionStale
+        exp_alerts: []
   - name: messages size trigger waits and fires above threshold
     interval: 1m
     input_series:

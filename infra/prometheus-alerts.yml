@@ -1,6 +1,18 @@
 groups:
   - name: append_only_table_triggers
     rules:
+      - alert: TableSizeCollectionStale
+        expr: time() - db_table_size_last_success_timestamp_seconds > 900
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Table size metrics are stale"
+          description: >
+            No table size collection has succeeded for over 15 minutes, so the ADR-018 size and row
+            alerts are reading old values. Search the backend logs for "failed to collect database
+            table size metrics" and check for long-held table locks.
+          runbook_url: "https://github.com/mohamed155/customer-service-chat-system/blob/master/docs/runbooks/operations.md"
       - alert: MessagesTableSizeTrigger
         expr: max by (table) (db_table_size_bytes{table="messages"}) >= 107374182400
         for: 15m

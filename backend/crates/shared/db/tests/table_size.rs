@@ -58,6 +58,11 @@ async fn partitioned_table_size_sums_partitions_without_double_counting_parent_r
     .execute(&owner)
     .await
     .unwrap();
+    // Without this the insert counters can reach the statistics after ANALYZE and count twice.
+    sqlx::query("SELECT pg_stat_force_next_flush()")
+        .execute(&owner)
+        .await
+        .unwrap();
     sqlx::query("ANALYZE partitioned_size_test_low")
         .execute(&owner)
         .await
@@ -95,6 +100,46 @@ async fn partitioned_table_size_sums_partitions_without_double_counting_parent_r
     assert_eq!(size.total_bytes, expected_bytes);
     assert_eq!(size.estimated_rows, 500);
     owner.close().await;
+}
+
+#[tokio::test]
+async fn a_locked_table_times_out_instead_of_blocking_the_collector() {
+    if !can_run() {
+        return;
+    }
+
+    // A temp table keeps the exclusive lock away from tables other tests use.
+    let owner_url = db::testing::owner_url();
+    let holder = db::lazy_pool(&owner_url, 1, Duration::from_secs(10));
+    sqlx::query("CREATE TEMP TABLE locked_size_test (id bigint)")
+        .execute(&holder)
+        .await
+        .unwrap();
+    let schema_name: String =
+        sqlx::query_scalar("SELECT nspname FROM pg_namespace WHERE oid = pg_my_temp_schema()")
+            .fetch_one(&holder)
+            .await
+            .unwrap();
+    let mut lock = holder.begin().await.unwrap();
+    sqlx::query("LOCK TABLE locked_size_test IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+
+    let reader = db::lazy_pool(&owner_url, 1, Duration::from_secs(10));
+    let error = tokio::time::timeout(
+        Duration::from_secs(10),
+        table_sizes(&reader, &schema_name, &["locked_size_test"]),
+    )
+    .await
+    .expect("the database must cancel the wait")
+    .unwrap_err();
+    let code = error.as_database_error().and_then(|db| db.code());
+    assert_eq!(code.as_deref(), Some("55P03"), "lock timeout, got {error}");
+
+    lock.rollback().await.unwrap();
+    reader.close().await;
+    holder.close().await;
 }
 
 fn runtime_pool() -> PgPool {

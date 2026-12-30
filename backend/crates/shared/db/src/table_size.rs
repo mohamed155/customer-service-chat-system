@@ -23,12 +23,22 @@ pub async fn monitored_table_sizes(pool: &PgPool) -> Result<Vec<TableSize>, sqlx
 }
 
 /// Reads catalog sizes and estimates for the named tables in a schema, including partitions.
+///
+/// Sizing a table takes `ACCESS SHARE` on it, so a migration or maintenance lock would make this
+/// wait. The timeouts make the database give up instead, so the caller's loop keeps running.
 pub async fn table_sizes(
     pool: &PgPool,
     schema_name: &str,
     table_names: &[&str],
 ) -> Result<Vec<TableSize>, sqlx::Error> {
-    sqlx::query_as::<_, (String, i64, i64)>(
+    let mut tx = pool.begin().await?;
+    sqlx::query("SET LOCAL lock_timeout = '2s'")
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("SET LOCAL statement_timeout = '5s'")
+        .execute(&mut *tx)
+        .await?;
+    let rows = sqlx::query_as::<_, (String, i64, i64)>(
         "WITH roots AS ( \
              SELECT c.oid, c.relname, c.relkind \
              FROM pg_class AS c \
@@ -56,15 +66,15 @@ pub async fn table_sizes(
     )
     .bind(schema_name)
     .bind(table_names)
-    .fetch_all(pool)
-    .await
-    .map(|rows| {
-        rows.into_iter()
-            .map(|(name, total_bytes, estimated_rows)| TableSize {
-                name,
-                total_bytes,
-                estimated_rows,
-            })
-            .collect()
-    })
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(rows
+        .into_iter()
+        .map(|(name, total_bytes, estimated_rows)| TableSize {
+            name,
+            total_bytes,
+            estimated_rows,
+        })
+        .collect())
 }
