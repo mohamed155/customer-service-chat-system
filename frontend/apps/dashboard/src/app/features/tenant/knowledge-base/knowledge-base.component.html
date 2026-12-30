@@ -168,6 +168,32 @@
                   </button>
                 </div>
               }
+              @if (article.itemType === 'document' && canViewKnowledge()) {
+                <div class="card-actions" card-footer>
+                  <button
+                    type="button"
+                    class="action-link"
+                    [disabled]="downloadingIds().has(article.id)"
+                    [attr.aria-label]="
+                      'knowledge-base.detail.downloadTitle' | transloco: { title: article.title }
+                    "
+                    (click)="downloadFile(article.id)"
+                  >
+                    {{ 'knowledge-base.detail.download' | transloco }}
+                  </button>
+                  @if (unavailableIds().has(article.id)) {
+                    <span role="status">{{
+                      'knowledge-base.detail.fileUnavailable' | transloco
+                    }}</span>
+                  }
+                  @if (downloadErrors().get(article.id); as error) {
+                    <span role="alert">{{ errorKey(error) | transloco }}</span>
+                    @if (error.requestId; as id) {
+                      <app-error-reference [requestId]="id" />
+                    }
+                  }
+                </div>
+              }
             </app-dashboard-card>
           }
         </section>

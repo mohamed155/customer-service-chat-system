@@ -10,13 +10,14 @@ describe('KnowledgeApiService', () => {
   let service: KnowledgeApiService;
   let api: {
     get: ReturnType<typeof vi.fn>;
+    getFile: ReturnType<typeof vi.fn>;
     post: ReturnType<typeof vi.fn>;
     patch: ReturnType<typeof vi.fn>;
     delete: ReturnType<typeof vi.fn>;
   };
 
   beforeEach(() => {
-    api = { get: vi.fn(), post: vi.fn(), patch: vi.fn(), delete: vi.fn() };
+    api = { get: vi.fn(), getFile: vi.fn(), post: vi.fn(), patch: vi.fn(), delete: vi.fn() };
     TestBed.configureTestingModule({
       providers: [
         KnowledgeApiService,
@@ -28,6 +29,14 @@ describe('KnowledgeApiService', () => {
       ],
     });
     service = TestBed.inject(KnowledgeApiService);
+  });
+
+  it('downloads a file through the authenticated API service', async () => {
+    const response = { body: new Blob(['source']) };
+    api.getFile.mockReturnValue(of(response));
+
+    expect(await firstValueFrom(service.downloadFile('doc-1'))).toBe(response);
+    expect(api.getFile).toHaveBeenCalledWith('tenant/knowledge/items/doc-1/file');
   });
 
   describe('listItems', () => {
@@ -210,13 +219,6 @@ describe('KnowledgeApiService', () => {
 
       expect(api.post).toHaveBeenCalledWith('tenant/knowledge/items/item-1/reindex', {});
       expect(result).toEqual(response);
-    });
-  });
-
-  describe('fileDownloadUrl', () => {
-    it('constructs download URL from apiBaseUrl', () => {
-      const url = service.fileDownloadUrl('doc-1');
-      expect(url).toBe('/api/v1/tenant/knowledge/items/doc-1/file');
     });
   });
 });

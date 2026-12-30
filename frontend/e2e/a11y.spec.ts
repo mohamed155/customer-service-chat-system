@@ -148,49 +148,45 @@ async function mockApi(
     }
     if (path === '/tenant/analytics/summary') {
       return json(route, {
-        data: {
-          range: { from: '2026-10-18', to: '2026-11-16' },
-          channel: null,
-          conversation_volume: 12,
-          concluded_count: 9,
-          ai_resolution_rate: 0.5,
-          handoff_rate: 0.25,
-          avg_first_response_seconds: 30,
-          avg_response_seconds: 90,
-          satisfaction_avg: 4.5,
-          satisfaction_count: 4,
-          total_tokens: 1000,
-          unattributed_tokens: 0,
-          channels: [{ channel: 'widget', conversation_count: 12, share: 1 }],
-        },
+        range: { from: '2026-10-18', to: '2026-11-16' },
+        channel: null,
+        conversation_volume: 12,
+        concluded_count: 9,
+        ai_resolution_rate: 0.5,
+        handoff_rate: 0.25,
+        avg_first_response_seconds: 30,
+        avg_response_seconds: 90,
+        satisfaction_avg: 4.5,
+        satisfaction_count: 4,
+        total_tokens: 1000,
+        unattributed_tokens: 0,
+        channels: [{ channel: 'widget', conversation_count: 12, share: 1 }],
       });
     }
     if (path === '/tenant/analytics/timeseries') {
       return json(route, {
-        data: {
-          range: { from: '2026-11-15', to: '2026-11-16' },
-          channel: null,
-          days: [
-            {
-              date: '2026-11-15',
-              conversation_volume: 5,
-              ai_resolved: 3,
-              handed_off: 1,
-              satisfaction_avg: null,
-              satisfaction_count: 0,
-              total_tokens: 10,
-            },
-            {
-              date: '2026-11-16',
-              conversation_volume: 7,
-              ai_resolved: 4,
-              handed_off: 2,
-              satisfaction_avg: null,
-              satisfaction_count: 0,
-              total_tokens: 20,
-            },
-          ],
-        },
+        range: { from: '2026-11-15', to: '2026-11-16' },
+        channel: null,
+        days: [
+          {
+            date: '2026-11-15',
+            conversation_volume: 5,
+            ai_resolved: 3,
+            handed_off: 1,
+            satisfaction_avg: null,
+            satisfaction_count: 0,
+            total_tokens: 10,
+          },
+          {
+            date: '2026-11-16',
+            conversation_volume: 7,
+            ai_resolved: 4,
+            handed_off: 2,
+            satisfaction_avg: null,
+            satisfaction_count: 0,
+            total_tokens: 20,
+          },
+        ],
       });
     }
     if (path === '/tenant/conversations') {
@@ -214,7 +210,7 @@ async function mockApi(
       });
     }
     if (path === '/tenant/feedback/summary')
-      return json(route, { data: { count: 0, average: null } });
+      return json(route, { average_rating: null, feedback_count: 0 });
     if (path === '/tenant/routing/capacity' && route.request().method() === 'GET')
       return json(route, routingCapacity([member]));
     if (path === '/tenant/members') return json(route, page1([member]));

@@ -25,7 +25,7 @@ describe('KnowledgeBaseComponent', () => {
       renameCategory: vi.fn(),
       deleteCategory: vi.fn(),
       uploadDocument: vi.fn(),
-      fileDownloadUrl: vi.fn(),
+      downloadFile: vi.fn(),
       reindex: vi.fn(),
     };
   }
@@ -119,6 +119,70 @@ describe('KnowledgeBaseComponent', () => {
       expect(text).not.toContain('1 tags');
       expect(text).toContain('Indexed');
     });
+  });
+
+  it('shows download only for document rows when knowledge view permission is present', async () => {
+    mockApi.listItems.mockReturnValue(
+      of({
+        data: {
+          ...mockResponse.data,
+          items: [
+            ...mockResponse.data.items,
+            {
+              id: 'doc-1',
+              itemType: 'document' as const,
+              title: 'Returns guide',
+              status: 'published' as const,
+              categoryId: null,
+              categoryName: null,
+              createdByDisplay: 'Alice',
+              createdAt: '2026-07-01T00:00:00Z',
+              updatedAt: '2026-07-10T00:00:00Z',
+              tags: [],
+            },
+          ],
+        },
+      }),
+    );
+    const fixture = await createFixture();
+    fixture.detectChanges();
+    await vi.waitFor(() => fixture.detectChanges());
+    const buttons = (fixture.nativeElement as HTMLElement).querySelectorAll(
+      'button[aria-label="Download source file: Returns guide"]',
+    );
+    expect(buttons.length).toBe(1);
+    expect(
+      (fixture.nativeElement as HTMLElement).querySelector(
+        'button[aria-label="Download source file: Returns policy"]',
+      ),
+    ).toBeFalsy();
+  });
+
+  it('hides document download without knowledge view permission', async () => {
+    mockPermissions.has.mockImplementation(
+      (permission: string) => permission === 'knowledge_base.manage',
+    );
+    mockApi.listItems.mockReturnValue(
+      of({
+        data: {
+          ...mockResponse.data,
+          items: [
+            {
+              ...mockResponse.data.items[0],
+              id: 'doc-1',
+              itemType: 'document' as const,
+              title: 'Returns guide',
+            },
+          ],
+        },
+      }),
+    );
+    const fixture = await createFixture();
+    fixture.detectChanges();
+    await vi.waitFor(() => fixture.detectChanges());
+    expect(
+      (fixture.nativeElement as HTMLElement).querySelector('[aria-label*="Download source file"]'),
+    ).toBeFalsy();
   });
 
   it('words a failed load by its code with the request reference, never the API text', async () => {

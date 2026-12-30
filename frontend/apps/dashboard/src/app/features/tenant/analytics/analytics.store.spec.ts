@@ -1,6 +1,6 @@
 import { TestBed } from '@angular/core/testing';
 import { of, throwError } from 'rxjs';
-import { AnalyticsSummary, SlaBreachAnalyticsWire } from '../../../core/api/tenant-api.models';
+import { AnalyticsSummary, SlaBreachAnalytics } from '../../../core/api/tenant-api.models';
 import { AnalyticsApiService } from '../../../core/api/analytics-api.service';
 import { AnalyticsStore } from './analytics.store';
 
@@ -54,7 +54,7 @@ const MOCK_TIMESERIES = {
   ],
 };
 
-const MOCK_SLA: SlaBreachAnalyticsWire = {
+const MOCK_SLA: SlaBreachAnalytics = {
   from: '2026-07-17',
   to: '2026-07-19',
   periods: [],

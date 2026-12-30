@@ -36,7 +36,14 @@
             }
           }
           @if (item.message.citations?.length) {
-            <app-citation-list [citations]="item.message.citations" />
+            <app-citation-list
+              [citations]="item.message.citations"
+              [canDownload]="canDownload()"
+              [busyIds]="busyIds()"
+              [unavailableIds]="unavailableIds()"
+              [downloadErrors]="downloadErrors()"
+              (download)="downloadFile($event)"
+            />
           }
           @if (item.message.kind === 'ai' && item.message.confidence; as conf) {
             <app-ai-confidence-badge [band]="conf.band" />

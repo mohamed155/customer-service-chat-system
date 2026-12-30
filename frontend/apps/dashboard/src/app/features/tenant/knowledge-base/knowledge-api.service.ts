@@ -1,7 +1,6 @@
 import { HttpParams } from '@angular/common/http';
 import { inject, Injectable } from '@angular/core';
 import { Observable } from 'rxjs';
-import { APP_CONFIG } from '../../../core/config/app-config';
 import { ApiService } from '../../../core/api/api.service';
 import { ApiResponse } from '../../../core/api/api.models';
 import {
@@ -18,11 +17,14 @@ import {
   UpdateItemPayload,
 } from '../../../core/api/knowledge.models';
 import { noTimeout } from '../../../core/http/http-resilience';
+import { HttpResponse } from '@angular/common/http';
 
 @Injectable({ providedIn: 'root' })
 export class KnowledgeApiService {
   private readonly api = inject(ApiService);
-  private readonly config = inject(APP_CONFIG);
+  downloadFile(id: string): Observable<HttpResponse<Blob>> {
+    return this.api.getFile(`tenant/knowledge/items/${id}/file`);
+  }
 
   listItems(filters?: ItemFilters, cursor?: string): Observable<ApiResponse<ItemListResponse>> {
     let params = new HttpParams();
@@ -77,10 +79,5 @@ export class KnowledgeApiService {
 
   reindex(id: string): Observable<ApiResponse<ReindexResponse>> {
     return this.api.post(`tenant/knowledge/items/${id}/reindex`, {});
-  }
-
-  fileDownloadUrl(id: string): string {
-    const base = this.config.apiBaseUrl.replace(/\/$/, '');
-    return `${base}/tenant/knowledge/items/${id}/file`;
   }
 }

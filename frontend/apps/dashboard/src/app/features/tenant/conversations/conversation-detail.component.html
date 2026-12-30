@@ -124,6 +124,7 @@
     }
 
     <app-conversation-thread
+      [conversationId]="conv.id"
       [messages]="store.timeline()"
       [loading]="store.loadingTimeline()"
       [hasMore]="store.hasMoreTimeline()"

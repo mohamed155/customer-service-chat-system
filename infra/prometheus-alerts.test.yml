@@ -6,6 +6,153 @@ rule_files:
 evaluation_interval: 1m
 
 tests:
+  # A collector that stops succeeding, or never does, leaves the timestamp where it was.
+  - name: table size collection stale fires when the timestamp stops moving
+    interval: 1m
+    input_series:
+      - series: 'db_table_size_last_success_timestamp_seconds{instance="a"}'
+        values: "0+0x30"
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: TableSizeCollectionStale
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: TableSizeCollectionStale
+        exp_alerts:
+          - exp_labels: {instance: a, severity: warning}
+            exp_annotations:
+              summary: "Table size metrics are stale"
+              description: "No table size collection has succeeded for over 15 minutes, so the ADR-018 size and row alerts are reading old values. Search the backend logs for \"failed to collect database table size metrics\" and check for long-held table locks.\n"
+              runbook_url: "https://github.com/mohamed155/customer-service-chat-system/blob/master/docs/runbooks/operations.md"
+  - name: table size collection stays quiet while the timestamp advances
+    interval: 1m
+    input_series:
+      - series: 'db_table_size_last_success_timestamp_seconds'
+        values: "0+60x30"
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: TableSizeCollectionStale
+        exp_alerts: []
+  - name: messages size trigger waits and fires above threshold
+    interval: 1m
+    input_series:
+      - series: 'db_table_size_bytes{table="messages",instance="a"}'
+        values: "107374182401+0x20"
+      - series: 'db_table_size_bytes{table="messages",instance="b"}'
+        values: "107374182401+0x20"
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: MessagesTableSizeTrigger
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: MessagesTableSizeTrigger
+        exp_alerts:
+          - exp_labels: {table: messages, severity: warning}
+            exp_annotations:
+              summary: "Messages table reached the ADR-018 size trigger"
+              description: "The messages table is 100GiB. Check UUIDv7 coverage, rehearse the ADR-018 decision 4 conversion on a production restore, and plan the migration.\n"
+              runbook_url: "https://github.com/mohamed155/customer-service-chat-system/blob/master/docs/runbooks/operations.md"
+  - name: messages size trigger stays quiet below threshold
+    interval: 1m
+    input_series:
+      - series: 'db_table_size_bytes{table="messages"}'
+        values: "107374182399+0x20"
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: MessagesTableSizeTrigger
+        exp_alerts: []
+  - name: AI generations size trigger fires above threshold and stays quiet below
+    interval: 1m
+    input_series:
+      - series: 'db_table_size_bytes{table="ai_generations"}'
+        values: "53687091201+0x20"
+    alert_rule_test:
+      - eval_time: 16m
+        alertname: AiGenerationsTableSizeTrigger
+        exp_alerts:
+          - exp_labels: {table: ai_generations, severity: warning}
+            exp_annotations:
+              summary: "AI generations table reached the ADR-018 size trigger"
+              description: "The ai_generations table is 50GiB. Check UUIDv7 coverage, rehearse the ADR-018 decision 4 conversion on a production restore, and plan the migration.\n"
+              runbook_url: "https://github.com/mohamed155/customer-service-chat-system/blob/master/docs/runbooks/operations.md"
+  - name: AI generations size trigger stays quiet below threshold
+    interval: 1m
+    input_series:
+      - series: 'db_table_size_bytes{table="ai_generations"}'
+        values: "53687091199+0x20"
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: AiGenerationsTableSizeTrigger
+        exp_alerts: []
+  - name: AI usage records size trigger fires above threshold
+    interval: 1m
+    input_series:
+      - series: 'db_table_size_bytes{table="ai_usage_records"}'
+        values: "53687091201+0x20"
+    alert_rule_test:
+      - eval_time: 16m
+        alertname: AiUsageRecordsTableSizeTrigger
+        exp_alerts:
+          - exp_labels: {table: ai_usage_records, severity: warning}
+            exp_annotations:
+              summary: "AI usage records table reached the ADR-018 size trigger"
+              description: "The ai_usage_records table is 50GiB. Check content capture and apply its retention steps first, then check UUIDv7 coverage and rehearse conversion.\n"
+              runbook_url: "https://github.com/mohamed155/customer-service-chat-system/blob/master/docs/runbooks/operations.md"
+  - name: AI usage records size trigger stays quiet below threshold
+    interval: 1m
+    input_series:
+      - series: 'db_table_size_bytes{table="ai_usage_records"}'
+        values: "53687091199+0x20"
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: AiUsageRecordsTableSizeTrigger
+        exp_alerts: []
+  - name: audit row trigger fires above threshold
+    interval: 1m
+    input_series:
+      - series: 'db_table_estimated_rows{table="audit_logs"}'
+        values: "50000001+0x20"
+    alert_rule_test:
+      - eval_time: 16m
+        alertname: AuditLogsRowCountTrigger
+        exp_alerts:
+          - exp_labels: {table: audit_logs, severity: warning}
+            exp_annotations:
+              summary: "Audit logs reached the ADR-018 row trigger"
+              description: "The audit_logs row estimate is 50000001. Rehearse the ADR-018 decision 4 conversion on a production restore and plan the migration.\n"
+              runbook_url: "https://github.com/mohamed155/customer-service-chat-system/blob/master/docs/runbooks/operations.md"
+  - name: audit row trigger stays quiet below threshold
+    interval: 1m
+    input_series:
+      - series: 'db_table_estimated_rows{table="audit_logs"}'
+        values: "49999999+0x20"
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: AuditLogsRowCountTrigger
+        exp_alerts: []
+  - name: outbox trigger fires above threshold
+    interval: 1m
+    input_series:
+      - series: 'db_table_estimated_rows{table="outbox_events"}'
+        values: "100001+0x20"
+    alert_rule_test:
+      - eval_time: 16m
+        alertname: OutboxBacklogAboveNormal
+        exp_alerts:
+          - exp_labels: {table: outbox_events, severity: warning}
+            exp_annotations:
+              summary: "Outbox backlog is above normal"
+              description: "The outbox_events row estimate is 100001. Check worker health, queue backlog and dead-lettered rows; processed rows should be deleted.\n"
+              runbook_url: "https://github.com/mohamed155/customer-service-chat-system/blob/master/docs/runbooks/operations.md"
+  - name: outbox trigger stays quiet at threshold
+    interval: 1m
+    input_series:
+      - series: 'db_table_estimated_rows{table="outbox_events"}'
+        values: "100000+0x20"
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: OutboxBacklogAboveNormal
+        exp_alerts: []
   - name: Paddle billing event queue age fires after a sustained delay
     interval: 1m
     input_series:

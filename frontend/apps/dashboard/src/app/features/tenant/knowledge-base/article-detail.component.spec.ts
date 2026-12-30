@@ -3,6 +3,7 @@ import { TestBed } from '@angular/core/testing';
 import { ActivatedRoute, convertToParamMap } from '@angular/router';
 import { provideTaiga } from '@taiga-ui/core';
 import { of, Subject } from 'rxjs';
+import { HttpResponse } from '@angular/common/http';
 import { ArticleDetailComponent } from './article-detail.component';
 import { KnowledgeApiService } from './knowledge-api.service';
 import { PermissionsService } from '../../../core/authz/permissions.service';
@@ -20,6 +21,7 @@ describe('ArticleDetailComponent', () => {
     renameCategory: ReturnType<typeof vi.fn>;
     deleteCategory: ReturnType<typeof vi.fn>;
     reindex: ReturnType<typeof vi.fn>;
+    downloadFile: ReturnType<typeof vi.fn>;
   };
   let permissions: { has: ReturnType<typeof vi.fn> };
 
@@ -40,6 +42,19 @@ describe('ArticleDetailComponent', () => {
       createdByUserId: 'user-1',
       document: null,
       indexStatus: { status: 'indexed', chunkCount: 12 },
+    };
+  }
+
+  function mockDocumentDetail(): KnowledgeItemDetail {
+    return {
+      ...mockDetailWithStatus('published'),
+      itemType: 'document',
+      document: {
+        originalFilename: 'returns.pdf',
+        contentType: 'application/pdf',
+        sizeBytes: 128,
+        createdAt: '2026-07-01T00:00:00Z',
+      },
     };
   }
 
@@ -73,6 +88,7 @@ describe('ArticleDetailComponent', () => {
       renameCategory: vi.fn(),
       deleteCategory: vi.fn(),
       reindex: vi.fn(),
+      downloadFile: vi.fn(),
     };
     mockApi.listItems.mockReturnValue(new Subject());
     permissions = { has: vi.fn() };
@@ -87,6 +103,68 @@ describe('ArticleDetailComponent', () => {
       fixture.detectChanges();
       expect(fixture.nativeElement.textContent).toContain('Returns policy');
     });
+  });
+
+  it('downloads the source with its original filename for a permitted document', async () => {
+    permissions.has.mockReturnValue(true);
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:download');
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
+    mockApi.downloadFile.mockReturnValue(of(new HttpResponse({ body: new Blob(['pdf']) })));
+    const fixture = await createFixture(mockDocumentDetail());
+    fixture.detectChanges();
+    const button = (fixture.nativeElement as HTMLElement).querySelector<HTMLButtonElement>(
+      '[aria-label="Download source file: Returns policy"]',
+    );
+    expect(button).toBeTruthy();
+    button?.click();
+    expect(mockApi.downloadFile).toHaveBeenCalledWith('kb-1');
+    fixture.destroy();
+  });
+
+  it('shows file unavailable when the document endpoint returns 404', async () => {
+    permissions.has.mockReturnValue(true);
+    const response = new Subject<never>();
+    mockApi.downloadFile.mockReturnValue(response);
+    const fixture = await createFixture(mockDocumentDetail());
+    fixture.detectChanges();
+    (fixture.nativeElement as HTMLElement)
+      .querySelector<HTMLButtonElement>('[aria-label="Download source file: Returns policy"]')
+      ?.click();
+    response.error({ code: 'not_found', status: 404 });
+    fixture.detectChanges();
+    expect((fixture.nativeElement as HTMLElement).textContent).toContain('File unavailable');
+  });
+
+  it('shows a mapped message and request reference for other download errors', async () => {
+    permissions.has.mockReturnValue(true);
+    const response = new Subject<never>();
+    mockApi.downloadFile.mockReturnValue(response);
+    const fixture = await createFixture(mockDocumentDetail());
+    fixture.detectChanges();
+    (fixture.nativeElement as HTMLElement)
+      .querySelector<HTMLButtonElement>('[aria-label="Download source file: Returns policy"]')
+      ?.click();
+    response.error({
+      code: 'internal_error',
+      status: 500,
+      requestId: 'req_0197f2b4-53a1-7cc3-9d2e-1a2b3c4d5e6f',
+    });
+    fixture.detectChanges();
+    expect((fixture.nativeElement as HTMLElement).textContent).toContain(
+      'The service is temporarily unavailable. Please try again.',
+    );
+    expect(fixture.nativeElement.querySelector('[data-testid="reference"]')?.textContent).toBe(
+      '3c4d5e6f',
+    );
+  });
+
+  it('hides document download without knowledge view permission', async () => {
+    permissions.has.mockReturnValue(false);
+    const fixture = await createFixture(mockDocumentDetail());
+    fixture.detectChanges();
+    expect(
+      (fixture.nativeElement as HTMLElement).querySelector('button[aria-label*="Download source"]'),
+    ).toBeFalsy();
   });
 
   describe('status actions for manage user', () => {

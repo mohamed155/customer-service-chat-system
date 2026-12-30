@@ -1,4 +1,5 @@
 import { ChangeDetectionStrategy, Component, computed, inject, signal } from '@angular/core';
+import { finalize } from 'rxjs';
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
 import { TuiIcon } from '@taiga-ui/core';
@@ -25,6 +26,10 @@ import { CategoryManagerComponent } from './category-manager.component';
 import { IndexStatusBadgeComponent } from './index-status-badge.component';
 import { KnowledgeStore } from './knowledge.store';
 import { UploadDocumentComponent } from './upload-document.component';
+import { KnowledgeApiService } from './knowledge-api.service';
+import { saveDownloadedFile } from '../../../core/api/file-download';
+import { isApiError } from '../../../core/errors/api-error';
+import { onTenantChange } from '../../../core/state/tenant-scope';
 
 @Component({
   selector: 'app-knowledge-base',
@@ -201,10 +206,22 @@ export class KnowledgeBaseComponent {
   readonly store = inject(KnowledgeStore);
   private readonly permissions = inject(PermissionsService);
   private readonly locale = inject(LocaleService);
+  private readonly knowledgeApi = inject(KnowledgeApiService);
+  protected readonly downloadingIds = signal<ReadonlySet<string>>(new Set());
+  protected readonly unavailableIds = signal<ReadonlySet<string>>(new Set());
+  protected readonly downloadErrors = signal<ReadonlyMap<string, ApiError>>(new Map());
   protected readonly APP_PATHS = APP_PATHS;
   protected readonly statusKey = statusKey;
   protected readonly typeKey = typeKey;
   protected readonly statusTone = statusTone;
+
+  constructor() {
+    onTenantChange(() => {
+      this.downloadingIds.set(new Set());
+      this.unavailableIds.set(new Set());
+      this.downloadErrors.set(new Map());
+    });
+  }
 
   protected readonly query = signal('');
   protected readonly categoryFilter = signal('');
@@ -213,6 +230,7 @@ export class KnowledgeBaseComponent {
   protected readonly showCategoryManager = signal(false);
 
   protected readonly canManage = computed(() => this.permissions.has('knowledge_base.manage'));
+  protected readonly canViewKnowledge = computed(() => this.permissions.has('knowledge_base.view'));
 
   protected readonly items = computed(() => {
     const q = this.query().trim().toLowerCase();
@@ -233,6 +251,31 @@ export class KnowledgeBaseComponent {
   protected onUploaded(): void {
     this.uploadOpen.set(false);
     this.store.loadList();
+  }
+
+  protected downloadFile(id: string): void {
+    if (!this.canViewKnowledge() || this.downloadingIds().has(id)) return;
+    this.downloadingIds.set(new Set(this.downloadingIds()).add(id));
+    this.unavailableIds.set(new Set([...this.unavailableIds()].filter((item) => item !== id)));
+    this.downloadErrors.set(new Map([...this.downloadErrors()].filter(([item]) => item !== id)));
+    this.knowledgeApi
+      .downloadFile(id)
+      .pipe(
+        finalize(() =>
+          this.downloadingIds.set(
+            new Set([...this.downloadingIds()].filter((item) => item !== id)),
+          ),
+        ),
+      )
+      .subscribe({
+        next: (response) => saveDownloadedFile(response),
+        error: (error: unknown) => {
+          if (isApiError(error) && error.status === 404)
+            this.unavailableIds.set(new Set(this.unavailableIds()).add(id));
+          else if (isApiError(error))
+            this.downloadErrors.set(new Map(this.downloadErrors()).set(id, error));
+        },
+      });
   }
 
   protected onFilterChange(): void {

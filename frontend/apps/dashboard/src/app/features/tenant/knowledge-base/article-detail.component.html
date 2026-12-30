@@ -53,6 +53,22 @@
           </button>
         }
       }
+      @if (article.itemType === 'document' && canViewKnowledge()) {
+        <button
+          class="action-btn"
+          type="button"
+          [disabled]="downloading()"
+          [attr.aria-label]="
+            'knowledge-base.detail.downloadTitle' | transloco: { title: article.title }
+          "
+          (click)="downloadFile()"
+        >
+          {{
+            (downloading() ? 'knowledge-base.detail.downloading' : 'knowledge-base.detail.download')
+              | transloco
+          }}
+        </button>
+      }
       @if (canManage()) {
         <button
           class="action-btn"
@@ -73,6 +89,21 @@
     <div class="detail-grid">
       <app-dashboard-card>
         <div class="meta-grid">
+          @if (article.document) {
+            <div class="meta-item">
+              <span class="meta-label">{{ 'knowledge-base.detail.fileName' | transloco }}</span
+              ><span class="meta-value">{{ article.document.originalFilename }}</span>
+            </div>
+            @if (fileUnavailable()) {
+              <p role="status">{{ 'knowledge-base.detail.fileUnavailable' | transloco }}</p>
+            }
+            @if (downloadError(); as error) {
+              <p role="alert">{{ downloadErrorKey(error) | transloco }}</p>
+              @if (error.requestId; as id) {
+                <app-error-reference [requestId]="id" />
+              }
+            }
+          }
           <div class="meta-item">
             <span class="meta-label">{{ 'knowledge-base.detail.status' | transloco }}</span>
             <app-status-badge

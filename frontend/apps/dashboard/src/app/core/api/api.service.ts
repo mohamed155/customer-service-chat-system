@@ -2,6 +2,7 @@ import { HttpClient, HttpContext, HttpParams, HttpResponse } from '@angular/comm
 import { inject, Injectable } from '@angular/core';
 import { map, Observable } from 'rxjs';
 import { APP_CONFIG } from '../config/app-config';
+import { noTimeout } from '../http/http-resilience';
 import { ApiListQuery, ApiResponse, PaginatedResponse } from './api.models';
 
 @Injectable({ providedIn: 'root' })
@@ -10,6 +11,13 @@ export class ApiService {
   private readonly config = inject(APP_CONFIG);
   get<T>(path: string, params?: HttpParams): Observable<ApiResponse<T>> {
     return this.wrap(this.http.get<T>(this.url(path), { params, observe: 'response' }));
+  }
+  getFile(path: string): Observable<HttpResponse<Blob>> {
+    return this.http.get(this.url(path), {
+      observe: 'response',
+      responseType: 'blob',
+      context: noTimeout(),
+    });
   }
   /** `context` carries per-request settings, e.g. `noTimeout()` for an upload. */
   post<T>(path: string, body: unknown, context?: HttpContext): Observable<ApiResponse<T>> {
