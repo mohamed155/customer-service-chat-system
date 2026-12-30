@@ -520,7 +520,7 @@ These are facts verified in this repo. Follow them exactly; do not invent altern
 
 - [X] T059 Run the full frontend gate from `frontend/`: `pnpm ng build dashboard`, `pnpm ng test dashboard`, `pnpm lint`, `pnpm format:check`.
 
-- [ ] T060 Walk through [quickstart.md](quickstart.md) (requires running server — skipped as documented) end to end against a running server: verify the seed row, the API smoke calls, the enforcement pause and resume, the audit entries, and the UI gates for each role.
+- [ ] T060 Walk through [quickstart.md](quickstart.md) end to end against a running server: verify the seed row, the API smoke calls, the enforcement pause and resume, the audit entries, and the UI gates for each role. Walked 2026-12-30 (MOH-133) and **not passed**: the §3 platform `POST` as written gets 403 (no `Origin` header); §4.3 the conversation escalates, but the human queue lists nothing (`GET /tenant/escalations/queue` without a cursor returns an empty page); §4.6 `past_due` does not pause at once (7-day grace since spec 036); §5 the `jq` path is `.data[]`, not `.entries[]`; §6 `pnpm test:e2e` needs the widget built first; §7 the probe routes exist only inside the integration tests.
 
 ---
 
