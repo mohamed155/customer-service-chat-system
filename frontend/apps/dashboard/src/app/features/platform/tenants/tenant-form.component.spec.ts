@@ -22,12 +22,12 @@ const detail = (name: string, slug: string): PlatformTenantDetail => ({
   updatedAt: '2026-01-01T00:00:00Z',
 });
 
-const editModeDetail = (): PlatformTenantDetail => ({
+const editModeDetail = (plan = 'professional'): PlatformTenantDetail => ({
   id: 't-1',
   name: 'Acme Corp',
   slug: 'acme',
   status: 'active',
-  plan: 'professional',
+  plan,
   contactName: 'Jane Ops',
   contactEmail: 'ops@acme.test',
   createdAt: '2026-01-01T00:00:00Z',
@@ -436,6 +436,22 @@ describe('TenantFormComponent (edit mode)', () => {
     expect(form.controls.plan.value).toBe('professional');
     expect(form.controls.contactName.value).toBe('Jane Ops');
     expect(form.controls.contactEmail.value).toBe('ops@acme.test');
+  });
+
+  it('keeps an unknown fetched plan selected without crashing', () => {
+    editService.get.mockReturnValue(
+      of({ data: editModeDetail('custom-plan') } satisfies ApiResponse<PlatformTenantDetail>),
+    );
+    editFixture.destroy();
+    editFixture = TestBed.createComponent(TenantFormComponent);
+    editFixture.detectChanges();
+
+    const select = editFixture.nativeElement.querySelector(
+      'select[formControlName="plan"]',
+    ) as HTMLSelectElement;
+    expect(editFixture.componentInstance.form.controls.plan.value).toBe('custom-plan');
+    expect(select.value).toBe('custom-plan');
+    expect(select.options[0]?.textContent).toContain('custom-plan');
   });
 
   it('renders the Edit tenant header and Save changes submit label', () => {

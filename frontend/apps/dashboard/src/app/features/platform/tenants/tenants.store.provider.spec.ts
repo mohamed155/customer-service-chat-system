@@ -3,13 +3,13 @@ import { provideRouter } from '@angular/router';
 import { provideTaiga } from '@taiga-ui/core';
 import { of } from 'rxjs';
 import { ApiResponse, PaginatedResponse } from '../../../core/api/api.models';
-import { TenantSummary } from '../../../core/api/tenant-api.models';
+import { PlatformTenantSummary } from '../../../core/api/tenant-api.models';
 import { PermissionsService } from '../../../core/authz/permissions.service';
 import { PlatformTenantsService } from './platform-tenants.service';
 import { TenantsStore } from './tenants.store';
 import { TenantListComponent } from './tenant-list.component';
 
-const emptyPage = (): ApiResponse<PaginatedResponse<TenantSummary>> => ({
+const emptyPage = (): ApiResponse<PaginatedResponse<PlatformTenantSummary>> => ({
   data: { items: [], nextCursor: null, hasMore: false },
 });
 
