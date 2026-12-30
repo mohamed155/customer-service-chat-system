@@ -1344,6 +1344,10 @@ impl ai::ports::EscalationRouting for StaleEscalationCheck {
             .await
     }
 
+    async fn lock_routing(&self, tx: &mut db::UnitOfWork, tenant_id: Uuid) -> sqlx::Result<()> {
+        self.inner.lock_routing(tx, tenant_id).await
+    }
+
     async fn route_new_escalation(
         &self,
         tx: &mut db::UnitOfWork,

@@ -1084,6 +1084,14 @@ pub async fn set_conversation_ai_handling(
                 }
             };
 
+            if let Err(e) = ports.escalation.lock_routing(&mut tx, ctx.tenant_id).await {
+                tracing::error!(%e, "set_ai_handling: lock routing failed");
+                let _ = tx.rollback().await;
+                return ApiError::internal_error("Failed to set AI handling mode")
+                    .with_request_id(&ctx.request_id)
+                    .into_response();
+            }
+
             match conversations::queries::set_ai_handling_in_tx(
                 &mut tx,
                 ctx.tenant_id,
@@ -1133,6 +1141,12 @@ pub async fn set_conversation_ai_handling(
                 .await
             {
                 Ok(escalation) => escalation,
+                Err(crate::ports::EscalationError::Duplicate) => {
+                    let _ = tx.rollback().await;
+                    return ApiError::conflict("Conversation is already handled by a human")
+                        .with_request_id(&ctx.request_id)
+                        .into_response();
+                }
                 Err(e) => {
                     tracing::error!(%e, conversation_id = %conversation_id, "set_ai_handling: route_new_escalation failed");
                     let _ = tx.rollback().await;
