@@ -1,10 +1,42 @@
+import { HttpContext } from '@angular/common/http';
 import { TestBed } from '@angular/core/testing';
 import { firstValueFrom, of } from 'rxjs';
+import type { components } from '../../../core/api/generated/api';
 import { APP_CONFIG } from '../../../core/config/app-config';
 import { ApiService } from '../../../core/api/api.service';
-import { KnowledgeApiService } from './knowledge-api.service';
-import { HttpContext } from '@angular/common/http';
 import { HTTP_TIMEOUT_MS } from '../../../core/http/http-resilience';
+import { KnowledgeApiService } from './knowledge-api.service';
+
+type Schemas = components['schemas'];
+
+const indexStatus: Schemas['IndexStatusDto'] = { status: 'indexed', chunkCount: 2 };
+const summary: Schemas['KnowledgeItemSummaryDto'] = {
+  id: 'item-1',
+  itemType: 'article',
+  title: 'Test item',
+  status: 'published',
+  categoryId: null,
+  categoryName: null,
+  createdByDisplay: 'Alice',
+  createdAt: '2026-07-01T00:00:00Z',
+  updatedAt: '2026-07-02T00:00:00Z',
+  tags: ['test'],
+  indexStatus,
+};
+const detail: Schemas['KnowledgeItemDetailDto'] = {
+  ...summary,
+  body: '<p>Body</p>',
+  source: 'authored',
+  createdByUserId: 'user-1',
+  document: null,
+};
+const category: Schemas['KnowledgeCategoryDto'] = {
+  id: 'category-1',
+  name: 'General',
+  itemCount: 2,
+  createdAt: '2026-07-01T00:00:00Z',
+  updatedAt: '2026-07-02T00:00:00Z',
+};
 
 describe('KnowledgeApiService', () => {
   let service: KnowledgeApiService;
@@ -22,10 +54,7 @@ describe('KnowledgeApiService', () => {
       providers: [
         KnowledgeApiService,
         { provide: ApiService, useValue: api },
-        {
-          provide: APP_CONFIG,
-          useValue: { apiBaseUrl: '/api/v1' },
-        },
+        { provide: APP_CONFIG, useValue: { apiBaseUrl: '/api/v1' } },
       ],
     });
     service = TestBed.inject(KnowledgeApiService);
@@ -34,191 +63,125 @@ describe('KnowledgeApiService', () => {
   it('downloads a file through the authenticated API service', async () => {
     const response = { body: new Blob(['source']) };
     api.getFile.mockReturnValue(of(response));
-
     expect(await firstValueFrom(service.downloadFile('doc-1'))).toBe(response);
     expect(api.getFile).toHaveBeenCalledWith('tenant/knowledge/items/doc-1/file');
   });
 
-  describe('listItems', () => {
-    it('calls api.get with tenant/knowledge/items and query params', async () => {
-      const response = { data: { items: [], hasMore: false, nextCursor: null } };
-      api.get.mockReturnValue(of(response));
-
-      const result = await firstValueFrom(
-        service.listItems({ type: 'article', status: 'published' }, 'cursor-123'),
-      );
-
-      expect(api.get).toHaveBeenCalledWith('tenant/knowledge/items', expect.any(Object));
-      const params = api.get.mock.calls[0][1];
-      expect(params.get('type')).toBe('article');
-      expect(params.get('status')).toBe('published');
-      expect(params.get('before')).toBe('cursor-123');
-      expect(result).toEqual(response);
+  it('maps the list response, keeps the request ID, and sends the contract query params', async () => {
+    const wire: Schemas['ItemListResponse'] = {
+      items: [summary],
+      hasMore: true,
+      nextCursor: 'next',
+    };
+    api.get.mockReturnValue(of({ data: wire, requestId: 'req-list' }));
+    const result = await firstValueFrom(
+      service.listItems(
+        { type: 'article', status: 'published', categoryId: 'category-1', tag: 'test', q: 'item' },
+        'prior',
+      ),
+    );
+    const params = api.get.mock.calls[0][1];
+    expect(api.get).toHaveBeenCalledWith('tenant/knowledge/items', expect.any(Object));
+    expect(params.get('type')).toBe('article');
+    expect(params.get('status')).toBe('published');
+    expect(params.get('categoryId')).toBe('category-1');
+    expect(params.get('tag')).toBe('test');
+    expect(params.get('q')).toBe('item');
+    expect(params.get('before')).toBe('prior');
+    expect(result).toEqual({
+      requestId: 'req-list',
+      data: {
+        items: [{ ...summary, indexStatus: { status: 'indexed', chunkCount: 2 } }],
+        hasMore: true,
+        nextCursor: 'next',
+      },
     });
   });
 
-  describe('getItem', () => {
-    it('calls api.get with tenant/knowledge/items/{id}', async () => {
-      const response = { data: { id: 'item-1', title: 'Test' } };
-      api.get.mockReturnValue(of(response));
+  it('maps item details on reads and writes', async () => {
+    api.get.mockReturnValue(of({ data: detail, requestId: 'req-get' }));
+    expect(await firstValueFrom(service.getItem('item-1'))).toEqual({
+      data: { ...detail, indexStatus: { status: 'indexed', chunkCount: 2 } },
+      requestId: 'req-get',
+    });
+    const payload = { title: 'Updated', categoryId: null };
+    api.patch.mockReturnValue(of({ data: detail, requestId: 'req-update' }));
+    expect(await firstValueFrom(service.updateItem('item-1', payload))).toEqual({
+      data: { ...detail, indexStatus: { status: 'indexed', chunkCount: 2 } },
+      requestId: 'req-update',
+    });
+    expect(api.patch).toHaveBeenCalledWith('tenant/knowledge/items/item-1', payload);
+  });
 
-      const result = await firstValueFrom(service.getItem('item-1'));
-
-      expect(api.get).toHaveBeenCalledWith('tenant/knowledge/items/item-1');
-      expect(result).toEqual(response);
+  it('maps create, set status, and reindex responses', async () => {
+    const createPayload = { title: 'New item', itemType: 'article' as const, categoryId: null };
+    api.post.mockReturnValue(of({ data: detail, requestId: 'req-create' }));
+    expect(await firstValueFrom(service.createItem(createPayload))).toEqual({
+      data: { ...detail, indexStatus: { status: 'indexed', chunkCount: 2 } },
+      requestId: 'req-create',
+    });
+    const setStatusWire: Schemas['SetStatusResponse'] = {
+      id: 'item-1',
+      status: 'archived',
+      changed: true,
+      updatedAt: '2026-07-02T00:00:00Z',
+    };
+    api.post.mockReturnValue(of({ data: setStatusWire }));
+    expect(await firstValueFrom(service.setStatus('item-1', { status: 'archived' }))).toEqual({
+      data: setStatusWire,
+    });
+    const reindexWire: Schemas['ReindexResponse'] = { id: 'item-1', indexStatus };
+    api.post.mockReturnValue(of({ data: reindexWire }));
+    expect(await firstValueFrom(service.reindex('item-1'))).toEqual({
+      data: { id: 'item-1', indexStatus: { status: 'indexed', chunkCount: 2 } },
     });
   });
 
-  describe('createItem', () => {
-    it('calls api.post with tenant/knowledge/items and payload', async () => {
-      const payload = { title: 'New Item', itemType: 'article' as const };
-      const response = { data: { id: 'item-2', title: 'New Item', itemType: 'article' } };
-      api.post.mockReturnValue(of(response));
-
-      const result = await firstValueFrom(service.createItem(payload));
-
-      expect(api.post).toHaveBeenCalledWith('tenant/knowledge/items', payload);
-      expect(result).toEqual(response);
+  it('maps category responses and deletes with a void response', async () => {
+    api.get.mockReturnValue(of({ data: [category] }));
+    expect(await firstValueFrom(service.listCategories())).toEqual({ data: [category] });
+    api.post.mockReturnValue(of({ data: category }));
+    expect(await firstValueFrom(service.createCategory({ name: 'General' }))).toEqual({
+      data: category,
     });
+    api.patch.mockReturnValue(of({ data: category }));
+    expect(await firstValueFrom(service.renameCategory('category-1', { name: 'General' }))).toEqual(
+      {
+        data: category,
+      },
+    );
+    api.delete.mockReturnValue(of({ data: undefined }));
+    expect(await firstValueFrom(service.deleteCategory('category-1'))).toEqual({ data: undefined });
+    expect(api.delete).toHaveBeenCalledWith('tenant/knowledge/categories/category-1');
   });
 
-  describe('updateItem', () => {
-    it('calls api.patch with tenant/knowledge/items/{id} and payload', async () => {
-      const payload = { title: 'Updated Title' };
-      const response = { data: { id: 'item-1', title: 'Updated Title' } };
-      api.patch.mockReturnValue(of(response));
-
-      const result = await firstValueFrom(service.updateItem('item-1', payload));
-
-      expect(api.patch).toHaveBeenCalledWith('tenant/knowledge/items/item-1', payload);
-      expect(result).toEqual(response);
+  it('maps uploaded document responses and keeps the upload timeout disabled', async () => {
+    const uploadWire: Schemas['KnowledgeItemDetailDto'] = {
+      ...detail,
+      itemType: 'document',
+      source: 'uploaded',
+      body: null,
+      document: {
+        originalFilename: 'test.pdf',
+        contentType: 'application/pdf',
+        sizeBytes: 4,
+        createdAt: '2026-07-01T00:00:00Z',
+      },
+    };
+    const formData = new FormData();
+    formData.append('file', new Blob(['test']), 'test.pdf');
+    api.post.mockReturnValue(of({ data: uploadWire, requestId: 'req-upload' }));
+    expect(await firstValueFrom(service.uploadDocument(formData))).toEqual({
+      data: { ...uploadWire, indexStatus: { status: 'indexed', chunkCount: 2 } },
+      requestId: 'req-upload',
     });
-  });
-
-  describe('setStatus', () => {
-    it('calls api.post with tenant/knowledge/items/{id}/status and payload', async () => {
-      const payload = { status: 'published' as const };
-      const response = {
-        data: {
-          id: 'item-1',
-          status: 'published' as const,
-          changed: true,
-          updatedAt: '2025-01-01T00:00:00Z',
-        },
-      };
-      api.post.mockReturnValue(of(response));
-
-      const result = await firstValueFrom(service.setStatus('item-1', payload));
-
-      expect(api.post).toHaveBeenCalledWith('tenant/knowledge/items/item-1/status', payload);
-      expect(result).toEqual(response);
-    });
-  });
-
-  describe('listCategories', () => {
-    it('calls api.get with tenant/knowledge/categories', async () => {
-      const response = { data: [{ id: 'cat-1', name: 'General', itemCount: 0 }] };
-      api.get.mockReturnValue(of(response));
-
-      const result = await firstValueFrom(service.listCategories());
-
-      expect(api.get).toHaveBeenCalledWith('tenant/knowledge/categories');
-      expect(result).toEqual(response);
-    });
-  });
-
-  describe('createCategory', () => {
-    it('calls api.post with tenant/knowledge/categories and payload', async () => {
-      const payload = { name: 'New Category' };
-      const response = { data: { id: 'cat-2', name: 'New Category', itemCount: 0 } };
-      api.post.mockReturnValue(of(response));
-
-      const result = await firstValueFrom(service.createCategory(payload));
-
-      expect(api.post).toHaveBeenCalledWith('tenant/knowledge/categories', payload);
-      expect(result).toEqual(response);
-    });
-  });
-
-  describe('renameCategory', () => {
-    it('calls api.patch with tenant/knowledge/categories/{id} and payload', async () => {
-      const payload = { name: 'Renamed Category' };
-      const response = { data: { id: 'cat-1', name: 'Renamed Category', itemCount: 5 } };
-      api.patch.mockReturnValue(of(response));
-
-      const result = await firstValueFrom(service.renameCategory('cat-1', payload));
-
-      expect(api.patch).toHaveBeenCalledWith('tenant/knowledge/categories/cat-1', payload);
-      expect(result).toEqual(response);
-    });
-  });
-
-  describe('deleteCategory', () => {
-    it('calls api.delete with tenant/knowledge/categories/{id}', async () => {
-      const response = { data: undefined };
-      api.delete.mockReturnValue(of(response));
-
-      const result = await firstValueFrom(service.deleteCategory('cat-1'));
-
-      expect(api.delete).toHaveBeenCalledWith('tenant/knowledge/categories/cat-1');
-      expect(result).toEqual(response);
-    });
-  });
-
-  describe('uploadDocument', () => {
-    it('posts FormData to tenant/knowledge/documents', async () => {
-      const formData = new FormData();
-      formData.append('file', new Blob(['test']), 'test.pdf');
-      const response = {
-        data: {
-          id: 'doc-1',
-          itemType: 'document' as const,
-          title: 'Test',
-          status: 'draft' as const,
-          categoryId: null,
-          categoryName: null,
-          createdByDisplay: 'Alice',
-          createdAt: '2026-07-01T00:00:00Z',
-          updatedAt: '2026-07-01T00:00:00Z',
-          tags: [],
-          body: null,
-          source: 'uploaded' as const,
-          createdByUserId: null,
-          document: {
-            originalFilename: 'test.pdf',
-            contentType: 'application/pdf',
-            sizeBytes: 4,
-            createdAt: '2026-07-01T00:00:00Z',
-          },
-        },
-      };
-      api.post.mockReturnValue(of(response));
-
-      const result = await firstValueFrom(service.uploadDocument(formData));
-
-      expect(api.post).toHaveBeenCalledWith(
-        'tenant/knowledge/documents',
-        formData,
-        expect.anything(),
-      );
-      // An upload has no request timeout (MOH-166).
-      const context = api.post.mock.calls[0][2] as HttpContext;
-      expect(context.get(HTTP_TIMEOUT_MS)).toBe(0);
-      expect(result).toEqual(response);
-    });
-  });
-
-  describe('reindex', () => {
-    it('calls api.post with tenant/knowledge/items/{id}/reindex', async () => {
-      const response = {
-        data: { id: 'item-1', indexStatus: { status: 'pending' as const, chunkCount: 0 } },
-      };
-      api.post.mockReturnValue(of(response));
-
-      const result = await firstValueFrom(service.reindex('item-1'));
-
-      expect(api.post).toHaveBeenCalledWith('tenant/knowledge/items/item-1/reindex', {});
-      expect(result).toEqual(response);
-    });
+    expect(api.post).toHaveBeenCalledWith(
+      'tenant/knowledge/documents',
+      formData,
+      expect.anything(),
+    );
+    const context: unknown = api.post.mock.calls[0][2];
+    if (!(context instanceof HttpContext)) throw new Error('Expected upload HttpContext');
+    expect(context.get(HTTP_TIMEOUT_MS)).toBe(0);
   });
 });

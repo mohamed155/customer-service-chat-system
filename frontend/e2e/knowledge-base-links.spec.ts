@@ -32,6 +32,13 @@ const article = {
   updatedAt: '2026-11-16T09:00:00Z',
   tags: ['returns'],
 };
+const articleDetail = {
+  ...article,
+  body: '<p>Return items within 30 days.</p>',
+  source: 'authored',
+  createdByUserId: null,
+  document: null,
+};
 
 test.beforeEach(async ({ page }) => {
   await page.route('**/api/v1/**', async (route) => {
@@ -42,7 +49,7 @@ test.beforeEach(async ({ page }) => {
         : path === '/tenant/knowledge/items'
           ? { items: [article], nextCursor: null, hasMore: false }
           : path === '/tenant/knowledge/items/kb-1'
-            ? article
+            ? articleDetail
             : path === '/tenant/knowledge/categories'
               ? []
               : { items: [], nextCursor: null, hasMore: false };

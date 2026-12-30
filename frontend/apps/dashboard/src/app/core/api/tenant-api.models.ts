@@ -599,15 +599,6 @@ export interface ConversationDetailWire extends ConversationWire {
   readonly legal_hold_since: string | null;
 }
 
-export interface CitationWire {
-  readonly knowledge_item_id: string;
-  readonly item_title: string;
-  readonly passage_text: string;
-  readonly relevance_score: number;
-  readonly item_available: boolean;
-  readonly item_type?: string | null;
-}
-
 export interface MessageAttachmentWire {
   readonly id: string;
   readonly kind: string;
@@ -634,7 +625,7 @@ export interface MessageWire {
   readonly logged_by: { readonly membership_id: string; readonly display_name: string } | null;
   readonly body: string;
   readonly created_at: string;
-  readonly citations?: readonly CitationWire[];
+  readonly citations?: readonly Schemas['CitationView'][];
   readonly confidence?: { readonly score: number; readonly band: string };
   readonly attachments?: readonly MessageAttachmentWire[];
   readonly delivery?: MessageDeliveryWire;
@@ -815,7 +806,7 @@ export function conversationDetailEscalationFromWire(
   };
 }
 
-export function citationFromWire(wire: CitationWire): Citation {
+export function citationFromWire(wire: Schemas['CitationView']): Citation {
   return {
     knowledgeItemId: wire.knowledge_item_id,
     itemTitle: wire.item_title,

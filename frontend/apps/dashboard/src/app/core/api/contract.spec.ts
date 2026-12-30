@@ -19,7 +19,6 @@ import type {
   BillingPlanWire,
   BillingUsageWire,
   ChannelIdentifierWire,
-  CitationWire,
   ConversationSummaryWire,
   CustomerDetailWire,
   CustomerWire,
@@ -107,7 +106,6 @@ type Responses = {
   BillingPlan: Accepts<BillingPlanWire, Schema['PlanDto']>;
   BillingUsage: Accepts<BillingUsageWire, Schema['UsageDto']>;
   ChannelIdentifier: Accepts<ChannelIdentifierWire, Schema['ChannelIdentifier']>;
-  Citation: Accepts<CitationWire, Schema['CitationView']>;
   ConversationSummary: Accepts<ConversationSummaryWire, Schema['ConversationSummary']>;
   CustomerDetail: Accepts<CustomerDetailWire, Schema['CustomerDetail']>;
   Customer: Accepts<CustomerWire, Schema['CustomerListItem']>;
