@@ -506,13 +506,8 @@ async fn get_queue_list(state: &AppState, user_id: Uuid, tenant_id: Uuid, query:
     .await
 }
 
-fn make_epoch_cursor() -> String {
-    let epoch: chrono::DateTime<chrono::Utc> = chrono::DateTime::UNIX_EPOCH;
-    escalations::queries::encode_queue_cursor(&epoch, &Uuid::nil())
-}
-
 async fn collect_queue_pages(state: &AppState, user_id: Uuid, tenant_id: Uuid) -> Vec<Uuid> {
-    let mut cursor: Option<String> = Some(make_epoch_cursor());
+    let mut cursor: Option<String> = None;
     let mut ids = Vec::new();
     loop {
         let mut params = vec!["limit=2".to_string()];
@@ -534,6 +529,104 @@ async fn collect_queue_pages(state: &AppState, user_id: Uuid, tenant_id: Uuid) -
         );
     }
     ids
+}
+
+#[tokio::test]
+#[serial_test::serial(escalations_db)]
+async fn queue_first_page_without_cursor_is_complete_and_tie_safe() {
+    let Some(pool) = get_pool().await else { return };
+    setup(&pool).await;
+    let state = app_state(pool.clone());
+    let tenant = seed_tenant(&pool, "queue-no-cursor").await;
+    let other_tenant = seed_tenant(&pool, "queue-other-tenant").await;
+    let agent = seed_member(&pool, tenant, "agent@queue-no-cursor.test", "agent").await;
+    let customer = seed_customer(&pool, tenant, "Cust", None, None).await;
+    let other_customer = seed_customer(&pool, other_tenant, "Other", None, None).await;
+    let convs = [
+        seed_conversation(&pool, tenant, customer, "web_chat", "open", None).await,
+        seed_conversation(&pool, tenant, customer, "web_chat", "open", None).await,
+        seed_conversation(&pool, tenant, customer, "web_chat", "open", None).await,
+        seed_conversation(
+            &pool,
+            other_tenant,
+            other_customer,
+            "web_chat",
+            "open",
+            None,
+        )
+        .await,
+    ];
+    let seed = db::testing::seed_pool();
+    let tied_at = chrono::DateTime::parse_from_rfc3339("2025-01-01T00:00:00Z")
+        .unwrap()
+        .with_timezone(&chrono::Utc);
+    let later_at = tied_at + chrono::Duration::seconds(1);
+    let mut expected = Vec::new();
+    for (index, conv) in convs.iter().enumerate() {
+        let escalation_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO escalations (tenant_id, conversation_id, reason, status, escalated_at) \
+             VALUES ($1, $2, 'queue regression', 'queued', $3) RETURNING id",
+        )
+        .bind(if index == 3 { other_tenant } else { tenant })
+        .bind(conv)
+        .bind(if index < 2 { tied_at } else { later_at })
+        .fetch_one(&seed)
+        .await
+        .unwrap();
+        if index < 3 {
+            expected.push((if index < 2 { tied_at } else { later_at }, escalation_id));
+        }
+    }
+    expected.sort_by_key(|(at, id)| (*at, *id));
+    let expected_ids: Vec<Uuid> = expected.into_iter().map(|(_, id)| id).collect();
+
+    let first = get_queue_list(&state, agent.user_id, tenant, "limit=2").await;
+    assert_eq!(first.status(), StatusCode::OK);
+    let body = body_json(first).await;
+    assert_eq!(escalation_ids(&body), expected_ids[..2]);
+    assert_eq!(body["pagination"]["hasMore"], true);
+    let cursor = body["pagination"]["nextCursor"]
+        .as_str()
+        .expect("next cursor on first page");
+    let second = get_queue_list(
+        &state,
+        agent.user_id,
+        tenant,
+        &format!("limit=2&cursor={cursor}"),
+    )
+    .await;
+    assert_eq!(second.status(), StatusCode::OK);
+    let body = body_json(second).await;
+    assert_eq!(escalation_ids(&body), expected_ids[2..]);
+    assert_eq!(body["pagination"]["hasMore"], false);
+    let all: Vec<Uuid> = [expected_ids[..2].to_vec(), escalation_ids(&body)].concat();
+    assert_eq!(
+        all, expected_ids,
+        "pages must preserve ordered ids without duplicates"
+    );
+}
+
+#[tokio::test]
+#[serial_test::serial(escalations_db)]
+async fn queue_list_rejects_malformed_cursors() {
+    let Some(pool) = get_pool().await else { return };
+    setup(&pool).await;
+    let state = app_state(pool.clone());
+    let tenant = seed_tenant(&pool, "queue-bad-cursor").await;
+    let agent = seed_member(&pool, tenant, "agent@queue-bad-cursor.test", "agent").await;
+
+    for cursor in ["not-hex", "616263"] {
+        let response =
+            get_queue_list(&state, agent.user_id, tenant, &format!("cursor={cursor}")).await;
+        assert_eq!(
+            response.status(),
+            StatusCode::BAD_REQUEST,
+            "cursor={cursor}"
+        );
+        let body = body_json(response).await;
+        assert_eq!(body["error"]["code"], "invalid_request");
+        assert_eq!(body["error"]["message"], "Invalid cursor");
+    }
 }
 
 async fn get_conversation(

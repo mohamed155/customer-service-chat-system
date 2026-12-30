@@ -345,7 +345,21 @@ pub async fn list_queue(
     Query(params): Query<QueueQueryParams>,
 ) -> Response {
     let limit = params.limit.map(|l| l.clamp(1, 100) as i64).unwrap_or(25);
-    let cursor = params.cursor.as_deref();
+    let cursor = match params.cursor.as_deref() {
+        Some(value) => match queries::decode_queue_cursor(value) {
+            Some(cursor) => Some(cursor),
+            None => {
+                return ApiError::new_with_code(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_request",
+                    "Invalid cursor",
+                )
+                .with_request_id(&ctx.request_id)
+                .into_response()
+            }
+        },
+        None => None,
+    };
 
     let mut tx = match db::UnitOfWork::begin(&pool, &ctx).await {
         Ok(tx) => tx,
@@ -357,23 +371,19 @@ pub async fn list_queue(
         }
     };
 
-    let (cursor_ts, cursor_id) = cursor
-        .and_then(queries::decode_queue_cursor)
-        .unwrap_or((Utc::now(), Uuid::nil()));
-
     let rows = sqlx::query_as::<_, queries::QueueEntryRow>(
         "SELECT e.id, e.conversation_id, e.reason, e.required_skill_ids, \
                 e.required_skill_names, e.status, e.escalated_at, \
                 EXTRACT(EPOCH FROM now() - e.escalated_at)::bigint AS waiting_seconds \
          FROM escalations e \
          WHERE e.tenant_id = $1 AND e.status = 'queued' \
-           AND (e.escalated_at, e.id) > ($2, $3) \
+           AND ($2::timestamptz IS NULL OR (e.escalated_at, e.id) > ($2, $3)) \
          ORDER BY e.escalated_at ASC, e.id ASC \
          LIMIT $4",
     )
     .bind(ctx.tenant_id)
-    .bind(cursor_ts)
-    .bind(cursor_id)
+    .bind(cursor.map(|(timestamp, _)| timestamp))
+    .bind(cursor.map(|(_, id)| id))
     .bind(limit + 1)
     .fetch_all(tx.conn())
     .await;
@@ -392,6 +402,9 @@ pub async fn list_queue(
     let mut rows = rows;
     let has_more = rows.len() > limit as usize;
     rows.truncate(limit as usize);
+    let next_cursor = rows
+        .last()
+        .map(|row| queries::encode_queue_cursor(&row.escalated_at, &row.id));
     let conversation_ids: Vec<Uuid> = rows.iter().map(|r| r.conversation_id).collect();
     let cards = match conversations::directory::conversation_cards(
         tx.conn(),
@@ -454,10 +467,6 @@ pub async fn list_queue(
             }
         })
         .collect();
-
-    let next_cursor = entries
-        .last()
-        .map(|e| queries::encode_queue_cursor(&e.escalation.escalated_at, &e.escalation.id));
 
     Json(json!({
         "data": entries,
