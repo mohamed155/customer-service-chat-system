@@ -70,7 +70,7 @@ async function setUp(page: Page, locale: 'en' | 'ar') {
       });
     }
     if (path === '/tenant/feedback/summary')
-      return json(route, { data: { count: 0, average: null } });
+      return json(route, { average_rating: null, feedback_count: 0 });
     return json(route, { items: [], nextCursor: null });
   });
   await page.route('**/i18n/shared/ar.json', (route) => json(route, arabic));

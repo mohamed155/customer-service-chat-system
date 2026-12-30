@@ -25,8 +25,6 @@ const scopes = [`${appDir}/core/`, `${appDir}/layout/`];
 export const EXEMPT = {
   [`${appDir}/core/api/api.service.ts`]:
     'the wrapper itself: its methods are generic over the type the caller names',
-  [`${appDir}/core/api/customers-api.service.ts`]:
-    'the customers API, moved here from the features because two use it (MOH-62); it moves to the generated types with MOH-145',
 };
 
 const CALL = /\b(?:api|http)\s*\.\s*(?:get|post|put|patch|delete)\s*</g;

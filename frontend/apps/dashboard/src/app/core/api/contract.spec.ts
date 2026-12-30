@@ -18,11 +18,6 @@ import type {
   BillingPeriodWire,
   BillingPlanWire,
   BillingUsageWire,
-  ChannelIdentifierWire,
-  ConversationSummaryWire,
-  CustomerDetailWire,
-  CustomerWire,
-  FeedbackSummaryWire,
   MessageAttachmentWire,
   MessageDeliveryWire,
   MessageWire,
@@ -105,11 +100,6 @@ type Responses = {
   BillingPeriod: Accepts<BillingPeriodWire, Schema['PeriodDto']>;
   BillingPlan: Accepts<BillingPlanWire, Schema['PlanDto']>;
   BillingUsage: Accepts<BillingUsageWire, Schema['UsageDto']>;
-  ChannelIdentifier: Accepts<ChannelIdentifierWire, Schema['ChannelIdentifier']>;
-  ConversationSummary: Accepts<ConversationSummaryWire, Schema['ConversationSummary']>;
-  CustomerDetail: Accepts<CustomerDetailWire, Schema['CustomerDetail']>;
-  Customer: Accepts<CustomerWire, Schema['CustomerListItem']>;
-  FeedbackSummary: Accepts<FeedbackSummaryWire, Schema['FeedbackSummaryDto']>;
   MessageAttachment: Accepts<MessageAttachmentWire, Schema['AttachmentInfo']>;
   MessageDelivery: Accepts<MessageDeliveryWire, Schema['DeliveryInfo']>;
   Message: Accepts<MessageWire, Schema['Message']>;
