@@ -11,6 +11,9 @@ repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 role_script="${ROLE_SCRIPT:-${repo_root}/infra/postgres/init/02-roles.sh}"
 scratch_db="moh210_roles_${$}"
 export POSTGRES_DB="${scratch_db}"
+if [ -n "${POSTGRES_PASSWORD:-${PGPASSWORD:-}}" ]; then
+  export PGPASSWORD="${POSTGRES_PASSWORD:-${PGPASSWORD:-}}"
+fi
 : "${APP_OWNER_PASSWORD:?APP_OWNER_PASSWORD is required}"
 : "${APP_RUNTIME_PASSWORD:?APP_RUNTIME_PASSWORD is required}"
 export APP_OWNER_PASSWORD APP_RUNTIME_PASSWORD
@@ -36,7 +39,7 @@ trap cleanup EXIT
 psql_super postgres "CREATE DATABASE \"${scratch_db}\""
 bash "${repo_root}/infra/postgres/init/01-extensions.sh"
 run_roles
-(cd "${repo_root}/backend" && DATABASE_URL="postgres://app_owner:${APP_OWNER_PASSWORD}@${PGHOST:-localhost}:${PGPORT:-5432}/${scratch_db}" sqlx migrate run)
+(cd "${repo_root}/backend" && PGPASSWORD="${APP_OWNER_PASSWORD}" DATABASE_URL="postgres://app_owner@${PGHOST:-localhost}:${PGPORT:-5432}/${scratch_db}" sqlx migrate run)
 psql_super "${scratch_db}" "INSERT INTO tenants (id,name,slug) VALUES ('${tenant}','MOH 210 scratch','moh210-scratch')"
 
 function_state() {
@@ -64,21 +67,27 @@ assert_insert_and_link() {
 tmp_output="$(mktemp)"
 trap 'rm -f "${tmp_output}"; cleanup' EXIT
 
+fresh_note="$(function_state audit_chain_note_key)"
+fresh_append="$(function_state audit_chain_append_row)"
+
+assert_function_state() {
+  check_eq "audit_chain_note_key owner and proacl restored to fresh state after $1" "${fresh_note}" "$(function_state audit_chain_note_key)"
+  check_eq "audit_chain_append_row owner and proacl restored to fresh state after $1" "${fresh_append}" "$(function_state audit_chain_append_row)"
+}
+
 echo '== healthy rerun'
 run_roles
+assert_function_state 'healthy rerun'
 assert_insert_and_link 'runtime audit insert commits and deferred trigger appends its chain link'
 
 echo '== damaged host repair and exact ACL restoration'
-fresh_note="$(function_state audit_chain_note_key)"
-fresh_append="$(function_state audit_chain_append_row)"
 psql_super "${scratch_db}" "ALTER FUNCTION public.audit_chain_note_key() OWNER TO app_owner; ALTER FUNCTION public.audit_chain_append_row() OWNER TO app_owner"
 if insert_audit >"${tmp_output}" 2>&1; then fail 'damaged trigger owner makes the audit insert fail'; else
   if grep -q 'new row violates row-level security policy for table "audit_chain_heads"' "${tmp_output}"; then pass 'damaged owner reproduces audit_chain_heads RLS failure'; else fail 'damaged owner reproduces the expected RLS error' "$(cat "${tmp_output}")"; fi
 fi
 run_roles
+assert_function_state 'damaged-host repair'
 assert_insert_and_link 'repaired runtime audit insert commits and appends its chain link'
-check_eq 'audit_chain_note_key owner and proacl restored to fresh state' "${fresh_note}" "$(function_state audit_chain_note_key)"
-check_eq 'audit_chain_append_row owner and proacl restored to fresh state' "${fresh_append}" "$(function_state audit_chain_append_row)"
 
 echo '== handover filter in isolation'
 psql_super "${scratch_db}" "CREATE FUNCTION public.moh210_platform_fn() RETURNS integer LANGUAGE sql IMMUTABLE AS 'SELECT 1'; ALTER FUNCTION public.moh210_platform_fn() OWNER TO app_platform; CREATE TABLE public.moh210_platform_table (id integer); ALTER TABLE public.moh210_platform_table OWNER TO app_platform; CREATE DOMAIN public.moh210_platform_type AS integer; ALTER DOMAIN public.moh210_platform_type OWNER TO app_platform; CREATE FUNCTION public.moh210_super_fn() RETURNS integer LANGUAGE sql IMMUTABLE AS 'SELECT 1'; CREATE TABLE public.moh210_super_table (id integer); CREATE DOMAIN public.moh210_super_type AS integer"
