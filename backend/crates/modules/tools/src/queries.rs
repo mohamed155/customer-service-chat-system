@@ -492,3 +492,21 @@ pub async fn mark_terminal(
     }
     result
 }
+
+/// Whether this generation has created a tool request in any state.
+pub async fn has_request_for_generation(
+    pool: &sqlx::PgPool,
+    generation_id: Uuid,
+    tenant_id: Uuid,
+) -> sqlx::Result<bool> {
+    let mut uow = db::UnitOfWork::begin_for_tenant(pool, tenant_id).await?;
+    let started = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (SELECT 1 FROM tool_requests WHERE tenant_id = $1 AND generation_id = $2)",
+    )
+    .bind(tenant_id)
+    .bind(generation_id)
+    .fetch_one(uow.conn())
+    .await?;
+    uow.commit().await?;
+    Ok(started)
+}

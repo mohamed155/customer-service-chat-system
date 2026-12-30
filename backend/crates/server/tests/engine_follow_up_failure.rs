@@ -256,16 +256,19 @@ fn tool_call_response(tool_name: &str, arguments: &str) -> serde_json::Value {
 struct ToolCallThenFailure {
     call_count: AtomicU8,
     tool_call: ResponseTemplate,
+    success_reply: ResponseTemplate,
 }
 
 impl Respond for ToolCallThenFailure {
     fn respond(&self, _request: &Request) -> ResponseTemplate {
         if self.call_count.fetch_add(1, Ordering::SeqCst) == 0 {
             self.tool_call.clone()
-        } else {
+        } else if self.call_count.load(Ordering::SeqCst) == 2 {
             ResponseTemplate::new(500).set_body_string(
                 r#"{"error":{"message":"provider rejected card 4111111111111111"}}"#,
             )
+        } else {
+            self.success_reply.clone()
         }
     }
 }
@@ -276,7 +279,7 @@ impl Respond for ToolCallThenFailure {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 #[tokio::test]
-async fn a_failed_follow_up_publishes_an_ai_response_failed_event() {
+async fn a_failed_follow_up_retries_with_the_stored_tool_result_without_reexecuting() {
     let pool = match get_pool().await {
         Some(p) => p,
         None => return,
@@ -395,6 +398,11 @@ async fn a_failed_follow_up_publishes_an_ai_response_failed_event() {
     let responder = ToolCallThenFailure {
         call_count: AtomicU8::new(0),
         tool_call: openai_mock::streaming_template(&tool_resp),
+        success_reply: openai_mock::streaming_template(&serde_json::json!({
+            "model": "gpt-4",
+            "choices": [{"message": {"content": "I updated your email."}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}
+        })),
     };
 
     Mock::given(wiremock::matchers::method("POST"))
@@ -479,28 +487,19 @@ async fn a_failed_follow_up_publishes_an_ai_response_failed_event() {
         _ => panic!("expected Applied outcome, got {:?}", outcome),
     }
 
-    // Drive the responder again to consume the ai.tool_decision event
+    // The first follow-up executes and stores the tool outcome, then the model call fails.
     let captured = LogCapture::default();
     let subscriber = tracing_subscriber::fmt()
         .with_writer(captured.clone())
         .with_ansi(false)
         .finish();
     let _dispatch_guard = tracing::subscriber::set_default(subscriber);
-    let mut follow_up_processed = false;
-    for i in 0..20 {
-        match process_agent_responder_once(&pool, &state.ai, &state.ai_ports()).await {
-            Ok(true) => {
-                follow_up_processed = true;
-            }
-            Ok(false) => break,
-            Err(e) => panic!("responder error at iteration {i}: {e}"),
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    assert!(
-        follow_up_processed,
-        "follow-up generation should have been processed"
-    );
+    let retry_error = process_agent_responder_once(&pool, &state.ai, &state.ai_ports())
+        .await
+        .expect_err("the failed follow-up must release the event for retry");
+    assert!(retry_error
+        .to_string()
+        .contains("follow-up generation failed"));
     let logs = captured.contents();
     assert!(logs.contains("follow-up generation failed"), "{logs}");
     assert!(
@@ -512,7 +511,51 @@ async fn a_failed_follow_up_publishes_an_ai_response_failed_event() {
         "provider echoed raw card data into logs: {logs}"
     );
 
-    // ── The follow-up failed ─────────────────────────────────────────────────
+    // The event is rescheduled, and the approved tool is already terminal.
+    let event_state: (i32, bool) = sqlx::query_as(
+        "SELECT attempts, available_at > now() FROM outbox_events WHERE event_type = 'ai.tool_decision' AND payload->>'toolRequestId' = $1",
+    ).bind(tool_request_id.to_string()).fetch_one(&db::testing::seed_pool()).await.unwrap();
+    assert_eq!(event_state.0, 1);
+    assert!(
+        event_state.1,
+        "the event must not be claimable during backoff"
+    );
+    let tool_status: String = sqlx::query_scalar("SELECT status FROM tool_requests WHERE id = $1")
+        .bind(tool_request_id)
+        .fetch_one(&db::testing::seed_pool())
+        .await
+        .unwrap();
+    assert_eq!(tool_status, "succeeded");
+    sqlx::query("UPDATE outbox_events SET available_at = now() WHERE event_type = 'ai.tool_decision' AND payload->>'toolRequestId' = $1")
+        .bind(tool_request_id.to_string()).execute(&db::testing::seed_pool()).await.unwrap();
+    assert!(
+        process_agent_responder_once(&pool, &state.ai, &state.ai_ports())
+            .await
+            .unwrap()
+    );
+
+    let replies: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM messages WHERE tenant_id = $1 AND conversation_id = $2 AND kind = 'ai'",
+    ).bind(tenant_id).bind(conversation_id).fetch_one(&db::testing::seed_pool()).await.unwrap();
+    assert_eq!(
+        replies, 2,
+        "one holding message and exactly one follow-up reply"
+    );
+    let tool_rows: i64 = sqlx::query_scalar("SELECT count(*) FROM tool_requests WHERE id = $1")
+        .bind(tool_request_id)
+        .fetch_one(&db::testing::seed_pool())
+        .await
+        .unwrap();
+    assert_eq!(tool_rows, 1, "retry reuses the stored successful request");
+    let executions: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit_logs WHERE tenant_id = $1 AND action = 'tool.executed' AND resource_id = 'update_customer_contact'",
+    ).bind(tenant_id).fetch_one(&db::testing::seed_pool()).await.unwrap();
+    assert_eq!(
+        executions, 1,
+        "the approved tool has exactly one execution audit"
+    );
+
+    // ── The failed attempt is retained for observability; retry succeeded ─────
     let outcomes: Vec<(String, Option<String>)> = sqlx::query_as(
         "SELECT outcome, error_category FROM ai_generations \
          WHERE tenant_id = $1 AND conversation_id = $2 ORDER BY created_at",
@@ -522,10 +565,9 @@ async fn a_failed_follow_up_publishes_an_ai_response_failed_event() {
     .fetch_all(&db::testing::seed_pool())
     .await
     .unwrap();
-    assert_eq!(
-        outcomes.last(),
-        Some(&("failed".to_owned(), Some("follow_up_failed".to_owned()))),
-        "the follow-up generation is recorded as failed: {outcomes:?}"
+    assert!(
+        outcomes.iter().any(|(outcome, _)| outcome == "success"),
+        "retry writes the successful follow-up: {outcomes:?}"
     );
 
     // The engine published one `ai.response_failed` event for the conversation...
@@ -537,14 +579,10 @@ async fn a_failed_follow_up_publishes_an_ai_response_failed_event() {
     .fetch_all(&db::testing::seed_pool())
     .await
     .unwrap();
-    assert_eq!(failed_events.len(), 1, "one ai.response_failed event");
-    assert_eq!(
-        failed_events[0]["conversationId"],
-        conversation_id.to_string()
+    assert!(
+        failed_events.is_empty(),
+        "transient follow-up failure is not published as terminal"
     );
-    assert_eq!(failed_events[0]["tenantId"], tenant_id.to_string());
-    chrono::DateTime::parse_from_rfc3339(failed_events[0]["failedAt"].as_str().unwrap())
-        .expect("failedAt is an RFC 3339 time");
 
     // ...and no notification request of its own.
     let direct_requests: i64 = sqlx::query_scalar(
@@ -582,5 +620,8 @@ async fn a_failed_follow_up_publishes_an_ai_response_failed_event() {
     .fetch_one(&db::testing::seed_pool())
     .await
     .unwrap();
-    assert!(told >= 1, "someone was told the AI could not answer");
+    assert_eq!(
+        told, 0,
+        "a recovered transient error is not reported as terminal"
+    );
 }

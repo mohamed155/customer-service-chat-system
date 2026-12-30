@@ -194,6 +194,15 @@ impl ToolRuntime for ToolsAdapter {
         tools::queries::mark_terminal(pool, id, tenant_id, status, result, error).await
     }
 
+    async fn has_request_for_generation(
+        &self,
+        pool: &PgPool,
+        id: Uuid,
+        tenant_id: Uuid,
+    ) -> sqlx::Result<bool> {
+        tools::queries::has_request_for_generation(pool, id, tenant_id).await
+    }
+
     async fn execute(
         &self,
         run: &ToolRun,
@@ -228,10 +237,13 @@ impl ToolRuntime for ToolsAdapter {
             .await?
             .map(|row| ToolRequest {
                 generation_id: row.generation_id,
+                status: row.status,
                 tool_name: row.tool_name,
                 tool_source: source_from_column(&row.tool_source),
                 tenant_tool_id: row.tenant_tool_id,
                 arguments: row.arguments,
+                result: row.result,
+                error: row.error,
             }))
     }
 

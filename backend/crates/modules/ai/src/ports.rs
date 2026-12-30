@@ -113,10 +113,13 @@ pub struct NewToolRequest {
 #[derive(Debug, Clone)]
 pub struct ToolRequest {
     pub generation_id: Uuid,
+    pub status: String,
     pub tool_name: String,
     pub tool_source: ToolSource,
     pub tenant_tool_id: Option<Uuid>,
     pub arguments: Value,
+    pub result: Option<Value>,
+    pub error: Option<String>,
 }
 
 /// A tool call still waiting for a person to approve it.
@@ -184,6 +187,15 @@ pub trait ToolRuntime: Send + Sync {
         status: &str,
         result: Option<Value>,
         error: Option<String>,
+    ) -> sqlx::Result<bool>;
+
+    /// True when this generation created any tool request. Responder retries must not repeat an
+    /// external side effect or create duplicate approval requests after an uncertain failure.
+    async fn has_request_for_generation(
+        &self,
+        pool: &PgPool,
+        id: Uuid,
+        tenant_id: Uuid,
     ) -> sqlx::Result<bool>;
 
     /// Runs the tool and reports how it ended. Never panics and never fails the caller: a tool

@@ -985,36 +985,38 @@ pub async fn run_generation(
                                     crate::ports::AiRealtimeEvent::ToolRequestCreated(created_ev),
                                 );
 
-                                let _exec_started =
-                                    ports.tools.mark_executing(pool, req_id, tenant_id).await;
+                                let exec_started =
+                                    ports.tools.mark_executing(pool, req_id, tenant_id).await?;
+                                if !exec_started {
+                                    "The tool request could not be started and was not executed."
+                                        .into()
+                                } else {
+                                    let exec_ctx = crate::ports::ToolRun {
+                                        tenant_id,
+                                        conversation_id,
+                                        pool: pool.clone(),
+                                        vault: ai.shared_vault(),
+                                        http: ai.tools_http(),
+                                    };
+                                    let outcome = ports
+                                        .tools
+                                        .execute(&exec_ctx, &resolved, tc.arguments.clone(), req_id)
+                                        .await;
 
-                                let exec_ctx = crate::ports::ToolRun {
-                                    tenant_id,
-                                    conversation_id,
-                                    pool: pool.clone(),
-                                    vault: ai.shared_vault(),
-                                    http: ai.tools_http(),
-                                };
-                                let outcome = ports
-                                    .tools
-                                    .execute(&exec_ctx, &resolved, tc.arguments.clone(), req_id)
-                                    .await;
+                                    let (status, result_val, error_val) = match outcome {
+                                        crate::ports::ExecutionOutcome::Succeeded(v) => {
+                                            ("succeeded", Some(v), None)
+                                        }
+                                        crate::ports::ExecutionOutcome::Failed(e) => {
+                                            ("failed", None, Some(e))
+                                        }
+                                        crate::ports::ExecutionOutcome::TimedOut => {
+                                            ("timed_out", None, None)
+                                        }
+                                    };
 
-                                let (status, result_val, error_val) = match outcome {
-                                    crate::ports::ExecutionOutcome::Succeeded(v) => {
-                                        ("succeeded", Some(v), None)
-                                    }
-                                    crate::ports::ExecutionOutcome::Failed(e) => {
-                                        ("failed", None, Some(e))
-                                    }
-                                    crate::ports::ExecutionOutcome::TimedOut => {
-                                        ("timed_out", None, None)
-                                    }
-                                };
-
-                                ports
-                                    .tools
-                                    .mark_terminal(
+                                    let terminal = mark_tool_terminal_with_retry(
+                                        ports,
                                         pool,
                                         req_id,
                                         tenant_id,
@@ -1023,28 +1025,36 @@ pub async fn run_generation(
                                         error_val.clone(),
                                     )
                                     .await?;
+                                    if !terminal {
+                                        return Err(sqlx::Error::Protocol(
+                                            "auto-approved tool terminal state was lost".into(),
+                                        ));
+                                    }
 
-                                // T018: broadcast updated
-                                let updated_ev = crate::ports::ToolRequestUpdated {
-                                    id: req_id,
-                                    conversation_id,
-                                    status: status.into(),
-                                    decided_by_display_name: None,
-                                    duration_ms: None,
-                                    has_result: result_val.is_some(),
-                                    error: error_val.clone(),
-                                };
-                                ports.realtime.publish(
-                                    tenant_id,
-                                    crate::ports::AiRealtimeEvent::ToolRequestUpdated(updated_ev),
-                                );
+                                    // T018: broadcast updated
+                                    let updated_ev = crate::ports::ToolRequestUpdated {
+                                        id: req_id,
+                                        conversation_id,
+                                        status: status.into(),
+                                        decided_by_display_name: None,
+                                        duration_ms: None,
+                                        has_result: result_val.is_some(),
+                                        error: error_val.clone(),
+                                    };
+                                    ports.realtime.publish(
+                                        tenant_id,
+                                        crate::ports::AiRealtimeEvent::ToolRequestUpdated(
+                                            updated_ev,
+                                        ),
+                                    );
 
-                                if let Some(ref r) = result_val {
-                                    serde_json::to_string(r).unwrap_or_default()
-                                } else if let Some(ref e) = error_val {
-                                    format!("Error: {}", e)
-                                } else {
-                                    "The tool execution timed out.".into()
+                                    if let Some(ref r) = result_val {
+                                        serde_json::to_string(r).unwrap_or_default()
+                                    } else if let Some(ref e) = error_val {
+                                        format!("Error: {}", e)
+                                    } else {
+                                        "The tool execution timed out.".into()
+                                    }
                                 }
                             }
                         };
@@ -1116,6 +1126,15 @@ pub async fn run_generation(
                 request_id: None,
                 created_at: Some(chrono::Utc::now()),
             };
+            let acked: bool = sqlx::query_scalar("SELECT xtenant.outbox_ack($1)")
+                .bind(event_id)
+                .fetch_one(tx.conn())
+                .await?;
+            if !acked {
+                return Err(sqlx::Error::Protocol(
+                    "responder event was already handled".into(),
+                ));
+            }
             // Commit first: the record references the reply message created
             // in `tx`, which other connections can't see until commit (the
             // FK failure was swallowed and the generation silently lost).
@@ -1146,10 +1165,6 @@ pub async fn run_generation(
             }),
         );
 
-        sqlx::query("SELECT xtenant.outbox_ack($1)")
-            .bind(event_id)
-            .execute(pool)
-            .await?;
         return Ok(());
     }
 
@@ -1278,6 +1293,15 @@ pub async fn run_generation(
                     )
                     .await?;
                 }
+                let acked: bool = sqlx::query_scalar("SELECT xtenant.outbox_ack($1)")
+                    .bind(event_id)
+                    .fetch_one(tx.conn())
+                    .await?;
+                if !acked {
+                    return Err(sqlx::Error::Protocol(
+                        "responder event was already handled".into(),
+                    ));
+                }
                 tx.commit().await?;
                 mid
             };
@@ -1312,11 +1336,6 @@ pub async fn run_generation(
                 created_at: Some(chrono::Utc::now()),
             };
             let _ = generation_record::insert_with_decisions(pool, &rec, &guard_decisions).await;
-
-            sqlx::query("SELECT xtenant.outbox_ack($1)")
-                .bind(event_id)
-                .execute(pool)
-                .await?;
 
             let completed_msg = serde_json::json!({
                 "id": mid, "kind": "ai", "body": guarded_content,
@@ -1383,6 +1402,15 @@ pub async fn run_generation(
             );
             let _ = generation_record::insert_with_decisions(pool, &rec, &decisions).await;
 
+            let acked: bool = sqlx::query_scalar("SELECT xtenant.outbox_ack($1)")
+                .bind(event_id)
+                .fetch_one(pool)
+                .await?;
+            if !acked {
+                return Err(sqlx::Error::Protocol(
+                    "responder event was already handled".into(),
+                ));
+            }
             ports.realtime.publish(
                 tenant_id,
                 crate::ports::AiRealtimeEvent::Superseded(crate::ports::GenerationSuperseded {
@@ -1395,11 +1423,6 @@ pub async fn run_generation(
                     },
                 }),
             );
-
-            sqlx::query("SELECT xtenant.outbox_ack($1)")
-                .bind(event_id)
-                .execute(pool)
-                .await?;
         }
         Err(GenerateError::Provider(AiCallError::NotConfigured)) => {
             if is_platform_persona {
@@ -1424,13 +1447,38 @@ pub async fn run_generation(
                         )
                         .await?;
                     }
+                    let acked: bool = sqlx::query_scalar("SELECT xtenant.outbox_ack($1)")
+                        .bind(event_id)
+                        .fetch_one(tx.conn())
+                        .await?;
+                    if !acked {
+                        return Err(sqlx::Error::Protocol(
+                            "responder event was already handled".into(),
+                        ));
+                    }
                     tx.commit().await?;
+                } else {
+                    let acked: bool = sqlx::query_scalar("SELECT xtenant.outbox_ack($1)")
+                        .bind(event_id)
+                        .fetch_one(pool)
+                        .await?;
+                    if !acked {
+                        return Err(sqlx::Error::Protocol(
+                            "responder event was already handled".into(),
+                        ));
+                    }
+                }
+            } else {
+                let acked: bool = sqlx::query_scalar("SELECT xtenant.outbox_ack($1)")
+                    .bind(event_id)
+                    .fetch_one(pool)
+                    .await?;
+                if !acked {
+                    return Err(sqlx::Error::Protocol(
+                        "responder event was already handled".into(),
+                    ));
                 }
             }
-            sqlx::query("SELECT xtenant.outbox_ack($1)")
-                .bind(event_id)
-                .execute(pool)
-                .await?;
         }
         Err(GenerateError::Provider(AiCallError::Provider { category, .. })) => {
             let fallback_body = "I'm sorry — I'm having trouble responding right now. A team member will follow up shortly.";
@@ -1438,39 +1486,66 @@ pub async fn run_generation(
 
             let fallback_ok = match async {
                 let mut tx = db::UnitOfWork::begin_for_tenant(pool, tenant_id).await?;
-                let fallback_mid = conversations::queries::insert_fallback_in_tx(
-                    &mut tx,
+                let state = conversations::queries::conversation_ai_state_in_tx(
+                    tx.conn(),
                     tenant_id,
                     conversation_id,
-                    fallback_body,
                 )
                 .await?;
-                if channel == "whatsapp" {
-                    conversations::outbox::emit_whatsapp_outbound_in_tx(
+                let active = state.as_ref().is_some_and(|(status, handling)| {
+                    !matches!(status.as_str(), "resolved" | "closed")
+                        && handling.as_deref() != Some("human")
+                });
+                if active {
+                    let fallback_mid = conversations::queries::insert_fallback_in_tx(
                         &mut tx,
                         tenant_id,
                         conversation_id,
-                        fallback_mid,
+                        fallback_body,
                     )
                     .await?;
-                }
-                let _ = ports
-                    .escalation
-                    .route_new_escalation(
-                        &mut tx,
-                        tenant_id,
-                        conversation_id,
-                        "AI assistant unavailable",
-                        &[],
-                        Uuid::nil(),
-                    )
-                    .await;
-                // Cancel any pending tool requests for this conversation
-                if let Ok(ids) = ports
-                    .tools
-                    .cancel_pending(&mut tx, tenant_id, conversation_id)
-                    .await
-                {
+                    if channel == "whatsapp" {
+                        conversations::outbox::emit_whatsapp_outbound_in_tx(
+                            &mut tx,
+                            tenant_id,
+                            conversation_id,
+                            fallback_mid,
+                        )
+                        .await?;
+                    }
+                    if !ports
+                        .escalation
+                        .has_open_escalation_in_tx(&mut tx, tenant_id, conversation_id)
+                        .await?
+                    {
+                        let route = ports
+                            .escalation
+                            .route_new_escalation(
+                                &mut tx,
+                                tenant_id,
+                                conversation_id,
+                                "AI assistant unavailable",
+                                &[],
+                                Uuid::nil(),
+                            )
+                            .await;
+                        match route {
+                            Ok(_)
+                            | Err(
+                                crate::ports::EscalationError::Duplicate
+                                | crate::ports::EscalationError::InvalidState
+                                | crate::ports::EscalationError::ConversationNotFound,
+                            ) => {}
+                            Err(crate::ports::EscalationError::Internal(error)) => {
+                                return Err(sqlx::Error::Protocol(error.into()))
+                            }
+                        }
+                    }
+                    // Cancel any pending tool requests for this conversation.
+                    let ids = ports
+                        .tools
+                        .cancel_pending(&mut tx, tenant_id, conversation_id)
+                        .await?;
                     for id in &ids {
                         let updated_ev = crate::ports::ToolRequestUpdated {
                             id: *id,
@@ -1486,6 +1561,15 @@ pub async fn run_generation(
                             crate::ports::AiRealtimeEvent::ToolRequestUpdated(updated_ev),
                         );
                     }
+                }
+                let acked: bool = sqlx::query_scalar("SELECT xtenant.outbox_ack($1)")
+                    .bind(event_id)
+                    .fetch_one(tx.conn())
+                    .await?;
+                if !acked {
+                    return Err(sqlx::Error::Protocol(
+                        "responder event was already handled".into(),
+                    ));
                 }
                 tx.commit().await.map_err(|e| {
                     tracing::error!(%e, "engine: fallback tx commit failed");
@@ -1538,14 +1622,10 @@ pub async fn run_generation(
             );
             let _ = generation_record::insert_with_decisions(pool, &rec, &decisions).await;
 
-            if matches!(outcome, GenerationOutcome::Failed) {
-                crate::outbox::emit_response_failed(
-                    pool,
-                    tenant_id,
-                    conversation_id,
-                    chrono::Utc::now(),
-                )
-                .await;
+            if !fallback_ok {
+                return Err(sqlx::Error::Protocol(
+                    "provider fallback transaction failed".into(),
+                ));
             }
 
             ports.realtime.publish(
@@ -1572,18 +1652,10 @@ pub async fn run_generation(
                     },
                 }),
             );
-
-            sqlx::query("SELECT xtenant.outbox_ack($1)")
-                .bind(event_id)
-                .execute(pool)
-                .await?;
         }
         Err(GenerateError::Provider(AiCallError::Internal(e))) => {
             tracing::warn!(%e, "engine: internal generation error");
-            sqlx::query("SELECT xtenant.outbox_ack($1)")
-                .bind(event_id)
-                .execute(pool)
-                .await?;
+            return Err(sqlx::Error::Protocol("internal AI generation error".into()));
         }
     }
 
@@ -1603,6 +1675,7 @@ pub async fn run_followup_generation(
     tenant_id: Uuid,
     conversation_id: Uuid,
     tool_request_id: Uuid,
+    event_id: Uuid,
     outcome: &str,
 ) -> sqlx::Result<()> {
     let guard_settings = crate::infrastructure::guardrail_settings::load(pool, tenant_id).await?;
@@ -1645,37 +1718,78 @@ pub async fn run_followup_generation(
             tenant_tool_id: tool_row.tenant_tool_id,
         };
 
-        let _exec_started = ports
+        let exec_started = ports
             .tools
             .mark_executing(pool, tool_request_id, tenant_id)
-            .await;
+            .await?;
 
-        let exec_ctx = crate::ports::ToolRun {
-            tenant_id,
-            conversation_id,
-            pool: pool.clone(),
-            vault: ai.shared_vault(),
-            http: ai.tools_http(),
-        };
-        let outcome_result = ports
-            .tools
-            .execute(
-                &exec_ctx,
-                &resolved,
-                tool_row.arguments.clone(),
-                tool_request_id,
-            )
-            .await;
+        if !exec_started {
+            let mut check = db::UnitOfWork::begin_for_tenant(pool, tenant_id).await?;
+            let current = ports
+                .tools
+                .find_request(check.conn(), tenant_id, tool_request_id)
+                .await?
+                .ok_or_else(|| {
+                    sqlx::Error::Protocol("tool_request disappeared after execution claim".into())
+                })?;
+            drop(check);
+            match current.status.as_str() {
+                "succeeded" => current
+                    .result
+                    .map(|value| value.to_string())
+                    .unwrap_or_else(|| "The tool completed without a result.".into()),
+                "failed" => current
+                    .error
+                    .map(|error| format!("Error: {error}"))
+                    .unwrap_or_else(|| "The tool failed without an error detail.".into()),
+                "timed_out" => "The tool execution timed out.".into(),
+                "executing" => {
+                    let error = Some(
+                        "Tool execution outcome is unconfirmed; it was not repeated.".to_string(),
+                    );
+                    let _ = mark_tool_terminal_with_retry(
+                        ports,
+                        pool,
+                        tool_request_id,
+                        tenant_id,
+                        "failed",
+                        None,
+                        error.clone(),
+                    )
+                    .await?;
+                    format!("Error: {}", error.unwrap_or_default())
+                }
+                _ => format!(
+                    "The request to use tool '{}' was cancelled or is no longer executable.",
+                    tool_row.tool_name
+                ),
+            }
+        } else {
+            let exec_ctx = crate::ports::ToolRun {
+                tenant_id,
+                conversation_id,
+                pool: pool.clone(),
+                vault: ai.shared_vault(),
+                http: ai.tools_http(),
+            };
+            let outcome_result = ports
+                .tools
+                .execute(
+                    &exec_ctx,
+                    &resolved,
+                    tool_row.arguments.clone(),
+                    tool_request_id,
+                )
+                .await;
 
-        let (status, result_val, error_val) = match outcome_result {
-            crate::ports::ExecutionOutcome::Succeeded(v) => ("succeeded", Some(v), None),
-            crate::ports::ExecutionOutcome::Failed(e) => ("failed", None, Some(e)),
-            crate::ports::ExecutionOutcome::TimedOut => ("timed_out", None, None),
-        };
+            let (status, result_val, error_val) = match outcome_result {
+                crate::ports::ExecutionOutcome::Succeeded(v) => ("succeeded", Some(v), None),
+                crate::ports::ExecutionOutcome::Failed(e) => ("failed", None, Some(e)),
+                crate::ports::ExecutionOutcome::TimedOut => ("timed_out", None, None),
+            };
 
-        ports
-            .tools
-            .mark_terminal(
+            let terminal = mark_tool_terminal_with_retry(
+                ports,
                 pool,
                 tool_request_id,
                 tenant_id,
@@ -1684,28 +1798,34 @@ pub async fn run_followup_generation(
                 error_val.clone(),
             )
             .await?;
+            if !terminal {
+                return Err(sqlx::Error::Protocol(
+                    "follow-up tool terminal state was lost after execution".into(),
+                ));
+            }
 
-        // Broadcast tool.request.updated
-        let updated_ev = crate::ports::ToolRequestUpdated {
-            id: tool_request_id,
-            conversation_id,
-            status: status.into(),
-            decided_by_display_name: None,
-            duration_ms: None,
-            has_result: result_val.is_some(),
-            error: error_val.clone(),
-        };
-        ports.realtime.publish(
-            tenant_id,
-            crate::ports::AiRealtimeEvent::ToolRequestUpdated(updated_ev),
-        );
+            // Broadcast tool.request.updated
+            let updated_ev = crate::ports::ToolRequestUpdated {
+                id: tool_request_id,
+                conversation_id,
+                status: status.into(),
+                decided_by_display_name: None,
+                duration_ms: None,
+                has_result: result_val.is_some(),
+                error: error_val.clone(),
+            };
+            ports.realtime.publish(
+                tenant_id,
+                crate::ports::AiRealtimeEvent::ToolRequestUpdated(updated_ev),
+            );
 
-        if let Some(ref r) = result_val {
-            serde_json::to_string(r).unwrap_or_default()
-        } else if let Some(ref e) = error_val {
-            format!("Error: {}", e)
-        } else {
-            "The tool execution timed out.".into()
+            if let Some(ref r) = result_val {
+                serde_json::to_string(r).unwrap_or_default()
+            } else if let Some(ref e) = error_val {
+                format!("Error: {}", e)
+            } else {
+                "The tool execution timed out.".into()
+            }
         }
     } else {
         // Denied or expired — no execution
@@ -1843,15 +1963,7 @@ pub async fn run_followup_generation(
             );
             let _ = generation_record::insert_with_decisions(pool, &rec, &decisions).await;
 
-            crate::outbox::emit_response_failed(
-                pool,
-                tenant_id,
-                conversation_id,
-                chrono::Utc::now(),
-            )
-            .await;
-
-            return Ok(());
+            return Err(sqlx::Error::Protocol("follow-up generation failed".into()));
         }
     };
 
@@ -1894,6 +2006,15 @@ pub async fn run_followup_generation(
                 mid,
             )
             .await?;
+        }
+        let acked: bool = sqlx::query_scalar("SELECT xtenant.outbox_ack($1)")
+            .bind(event_id)
+            .fetch_one(tx.conn())
+            .await?;
+        if !acked {
+            return Err(sqlx::Error::Protocol(
+                "follow-up event was already handled".into(),
+            ));
         }
         tx.commit().await?;
         mid
@@ -1940,6 +2061,34 @@ pub async fn run_followup_generation(
     );
 
     Ok(())
+}
+
+async fn mark_tool_terminal_with_retry(
+    ports: &AiPorts,
+    pool: &PgPool,
+    id: Uuid,
+    tenant_id: Uuid,
+    status: &str,
+    result: Option<serde_json::Value>,
+    error: Option<String>,
+) -> sqlx::Result<bool> {
+    let mut last_error = None;
+    for attempt in 0..4 {
+        match ports
+            .tools
+            .mark_terminal(pool, id, tenant_id, status, result.clone(), error.clone())
+            .await
+        {
+            Ok(true) => return Ok(true),
+            Ok(false) => return Ok(false),
+            Err(e) => last_error = Some(e),
+        }
+        if attempt < 3 {
+            tokio::time::sleep(Duration::from_millis(50 * (attempt + 1) as u64)).await;
+        }
+    }
+    Err(last_error
+        .unwrap_or_else(|| sqlx::Error::Protocol("tool terminal update did not apply".into())))
 }
 
 /// The highest similarity among the passages. Fused results are not ordered by similarity, so
