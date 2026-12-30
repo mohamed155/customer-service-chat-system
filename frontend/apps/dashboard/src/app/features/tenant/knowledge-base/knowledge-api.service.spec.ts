@@ -104,6 +104,7 @@ describe('KnowledgeApiService', () => {
       data: { ...detail, indexStatus: { status: 'indexed', chunkCount: 2 } },
       requestId: 'req-get',
     });
+    expect(api.get).toHaveBeenLastCalledWith('tenant/knowledge/items/item-1');
     const payload = { title: 'Updated', categoryId: null };
     api.patch.mockReturnValue(of({ data: detail, requestId: 'req-update' }));
     expect(await firstValueFrom(service.updateItem('item-1', payload))).toEqual({
@@ -120,36 +121,48 @@ describe('KnowledgeApiService', () => {
       data: { ...detail, indexStatus: { status: 'indexed', chunkCount: 2 } },
       requestId: 'req-create',
     });
+    expect(api.post).toHaveBeenLastCalledWith('tenant/knowledge/items', createPayload);
     const setStatusWire: Schemas['SetStatusResponse'] = {
       id: 'item-1',
       status: 'archived',
       changed: true,
       updatedAt: '2026-07-02T00:00:00Z',
     };
+    const statusPayload = { status: 'archived' as const };
     api.post.mockReturnValue(of({ data: setStatusWire }));
-    expect(await firstValueFrom(service.setStatus('item-1', { status: 'archived' }))).toEqual({
+    expect(await firstValueFrom(service.setStatus('item-1', statusPayload))).toEqual({
       data: setStatusWire,
     });
+    expect(api.post).toHaveBeenLastCalledWith(
+      'tenant/knowledge/items/item-1/status',
+      statusPayload,
+    );
     const reindexWire: Schemas['ReindexResponse'] = { id: 'item-1', indexStatus };
     api.post.mockReturnValue(of({ data: reindexWire }));
     expect(await firstValueFrom(service.reindex('item-1'))).toEqual({
       data: { id: 'item-1', indexStatus: { status: 'indexed', chunkCount: 2 } },
     });
+    expect(api.post).toHaveBeenLastCalledWith('tenant/knowledge/items/item-1/reindex', {});
   });
 
   it('maps category responses and deletes with a void response', async () => {
     api.get.mockReturnValue(of({ data: [category] }));
     expect(await firstValueFrom(service.listCategories())).toEqual({ data: [category] });
+    expect(api.get).toHaveBeenLastCalledWith('tenant/knowledge/categories');
     api.post.mockReturnValue(of({ data: category }));
     expect(await firstValueFrom(service.createCategory({ name: 'General' }))).toEqual({
       data: category,
     });
+    expect(api.post).toHaveBeenLastCalledWith('tenant/knowledge/categories', { name: 'General' });
     api.patch.mockReturnValue(of({ data: category }));
     expect(await firstValueFrom(service.renameCategory('category-1', { name: 'General' }))).toEqual(
       {
         data: category,
       },
     );
+    expect(api.patch).toHaveBeenLastCalledWith('tenant/knowledge/categories/category-1', {
+      name: 'General',
+    });
     api.delete.mockReturnValue(of({ data: undefined }));
     expect(await firstValueFrom(service.deleteCategory('category-1'))).toEqual({ data: undefined });
     expect(api.delete).toHaveBeenCalledWith('tenant/knowledge/categories/category-1');
