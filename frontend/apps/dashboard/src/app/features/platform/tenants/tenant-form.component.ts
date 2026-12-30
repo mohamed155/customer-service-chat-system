@@ -16,7 +16,6 @@ import { ApiError } from '../../../core/api/api.models';
 import {
   CreateTenantPayload,
   PlatformTenantDetail,
-  TenantPlan,
   UpdateTenantPayload,
 } from '../../../core/api/tenant-api.models';
 import { PermissionsService } from '../../../core/authz/permissions.service';
@@ -297,12 +296,13 @@ export class TenantFormComponent {
         Validators.maxLength(SLUG_MAX_LENGTH),
       ],
     ],
-    plan: ['trial' as TenantPlan, Validators.required],
+    plan: ['trial', Validators.required],
     contactName: ['', [Validators.maxLength(200)]],
     contactEmail: ['', [Validators.pattern(EMAIL_PATTERN)]],
   });
 
   protected readonly slugMaxLength = SLUG_MAX_LENGTH;
+  protected readonly knownPlans = ['trial', 'starter', 'professional', 'enterprise'];
 
   protected readonly submitLabelKey = computed(() =>
     this.isEditMode()

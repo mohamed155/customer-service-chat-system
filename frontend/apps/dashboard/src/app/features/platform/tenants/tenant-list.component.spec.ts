@@ -5,7 +5,7 @@ import { provideRouter } from '@angular/router';
 import { provideTaiga } from '@taiga-ui/core';
 import { of } from 'rxjs';
 import { ApiError, ApiResponse, PaginatedResponse } from '../../../core/api/api.models';
-import { TenantSummary } from '../../../core/api/tenant-api.models';
+import { PlatformTenantSummary } from '../../../core/api/tenant-api.models';
 import { PermissionsService } from '../../../core/authz/permissions.service';
 import { APP_PATHS } from '../../../core/router/app-paths';
 import { PlatformTenantsService } from './platform-tenants.service';
@@ -20,7 +20,7 @@ const tenant = (
   name: string,
   slug: string,
   status: 'active' | 'suspended' = 'active',
-): TenantSummary => ({
+): PlatformTenantSummary => ({
   id,
   name,
   slug,
@@ -34,7 +34,7 @@ interface StoreMock {
   setStatusFilter: ReturnType<typeof vi.fn>;
   resetFilters: ReturnType<typeof vi.fn>;
   loadMore: ReturnType<typeof vi.fn>;
-  items: ReturnType<typeof signal<readonly TenantSummary[]>>;
+  items: ReturnType<typeof signal<readonly PlatformTenantSummary[]>>;
   query: ReturnType<typeof signal<string>>;
   statusFilter: ReturnType<typeof signal<'active' | 'suspended' | null>>;
   status: ReturnType<typeof signal<TenantListStatus>>;
@@ -52,7 +52,7 @@ const createStoreMock = (): StoreMock => ({
   setStatusFilter: vi.fn(),
   resetFilters: vi.fn(),
   loadMore: vi.fn(),
-  items: signal<readonly TenantSummary[]>([]),
+  items: signal<readonly PlatformTenantSummary[]>([]),
   query: signal<string>(''),
   statusFilter: signal<'active' | 'suspended' | null>(null),
   status: signal<TenantListStatus>('pending'),
@@ -469,7 +469,7 @@ describe('TenantListComponent', () => {
     let realFixture: ComponentFixture<TenantListComponent>;
     let service: { list: ReturnType<typeof vi.fn> };
 
-    const emptyPage = (): ApiResponse<PaginatedResponse<TenantSummary>> => ({
+    const emptyPage = (): ApiResponse<PaginatedResponse<PlatformTenantSummary>> => ({
       data: { items: [], nextCursor: null, hasMore: false },
     });
 
