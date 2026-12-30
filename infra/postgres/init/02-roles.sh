@@ -172,13 +172,17 @@ psql -v ON_ERROR_STOP=1 \
 	BEGIN
 	  IF to_regprocedure('public.audit_chain_note_key()') IS NOT NULL THEN
 	    ALTER FUNCTION public.audit_chain_note_key() OWNER TO app_platform;
+	    SET LOCAL ROLE app_platform;
 	    REVOKE ALL ON FUNCTION public.audit_chain_note_key() FROM PUBLIC, app_runtime;
 	    GRANT EXECUTE ON FUNCTION public.audit_chain_note_key() TO app_owner;
+	    RESET ROLE;
 	  END IF;
 	  IF to_regprocedure('public.audit_chain_append_row()') IS NOT NULL THEN
 	    ALTER FUNCTION public.audit_chain_append_row() OWNER TO app_platform;
+	    SET LOCAL ROLE app_platform;
 	    REVOKE ALL ON FUNCTION public.audit_chain_append_row() FROM PUBLIC, app_runtime;
 	    GRANT EXECUTE ON FUNCTION public.audit_chain_append_row() TO app_owner;
+	    RESET ROLE;
 	  END IF;
 	END
 	$$;
@@ -190,6 +194,7 @@ psql -v ON_ERROR_STOP=1 \
 	DECLARE
 	  obj record;
 	BEGIN
+	  SET LOCAL ROLE app_owner;
 	  FOR obj IN
 	    SELECT c.relkind, format('%I.%I', n.nspname, c.relname) AS name
 	    FROM pg_class c
@@ -220,12 +225,83 @@ psql -v ON_ERROR_STOP=1 \
 	  LOOP
 	    EXECUTE format('GRANT USAGE, SELECT ON SEQUENCE %s TO app_runtime, app_platform', obj.name);
 	  END LOOP;
+	  RESET ROLE;
 	END
 	$$;
 
-	-- Closed repair list for the broad grants this script used to apply. Future migration revokes
-	-- belong in the migration itself; do not add them here. Check successful migration history so
-	-- old databases and databases that have not reached a listed migration are left alone.
+	-- Before migration 0066, existing objects were still owned/granted by the bootstrap superuser.
+	-- Convert those legacy grants to the app_owner grantor once, while preserving the historical
+	-- standard DML baseline. Do not normalize them on role-aware databases: unrelated surviving
+	-- legacy ACL entries must not cause a later owner revoke to be granted back.
+	DO $$
+	DECLARE
+	  obj record;
+	  grantor_name text;
+	  has_legacy_grant boolean;
+	  pre_roles_database boolean;
+	BEGIN
+	  IF to_regclass('public._sqlx_migrations') IS NULL THEN
+	    pre_roles_database := true;
+	  ELSE
+	    EXECUTE 'SELECT NOT EXISTS (SELECT 1 FROM public._sqlx_migrations WHERE version >= 66 AND success)'
+	      INTO pre_roles_database;
+	  END IF;
+	  IF NOT pre_roles_database THEN
+	    RETURN;
+	  END IF;
+
+	  FOR obj IN
+	    SELECT c.oid, c.relkind, format('%I.%I', n.nspname, c.relname) AS name
+	    FROM pg_class c
+	    JOIN pg_namespace n ON n.oid = c.relnamespace
+	    WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p', 'v', 'm', 'f', 'S')
+	      AND c.relowner = 'app_owner'::regrole
+	      AND NOT EXISTS (SELECT 1 FROM pg_depend d
+	                      WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid
+	                        AND d.deptype IN ('e', 'a', 'i'))
+	  LOOP
+	    has_legacy_grant := false;
+	    FOR grantor_name IN
+	      SELECT DISTINCT grantor.rolname
+	      FROM pg_class c
+	      CROSS JOIN LATERAL aclexplode(c.relacl) acl
+	      JOIN pg_roles grantee ON grantee.oid = acl.grantee
+	      JOIN pg_roles grantor ON grantor.oid = acl.grantor AND grantor.rolsuper
+	      WHERE c.oid = obj.oid AND grantee.rolname IN ('app_runtime', 'app_platform')
+	    LOOP
+	      has_legacy_grant := true;
+	      IF obj.relkind = 'S' THEN
+	        EXECUTE format('REVOKE ALL PRIVILEGES ON SEQUENCE %s FROM app_runtime, app_platform GRANTED BY %I', obj.name, grantor_name);
+	      ELSE
+	        EXECUTE format('REVOKE ALL PRIVILEGES ON TABLE %s FROM app_runtime, app_platform GRANTED BY %I', obj.name, grantor_name);
+	      END IF;
+	    END LOOP;
+
+	    IF has_legacy_grant THEN
+	      SET LOCAL ROLE app_owner;
+	      IF obj.relkind = 'S' THEN
+	        EXECUTE format('GRANT USAGE, SELECT ON SEQUENCE %s TO app_runtime, app_platform', obj.name);
+	      ELSE
+	        EXECUTE format('GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE %s TO app_runtime, app_platform', obj.name);
+	      END IF;
+	      RESET ROLE;
+	    END IF;
+	  END LOOP;
+	END
+	$$;
+
+	-- ACL audit of every REVOKE in backend/migrations (SQLx versions below):
+	--   * relation ACLs: 0076 secret_keks; 0103 ai_model_prices; 0143 audit_chain_heads/links.
+	--     Subtract only the privileges the old blanket relation grants added beyond the migration ACL.
+	--   * schema ACLs: 0067 xtenant and 0144/0145 public. This script never grants CREATE on
+	--     either schema or changes xtenant's ACL; its public schema changes only revoke PUBLIC.
+	--   * function ACLs: 0068, 0070, 0071, 0074, 0076, 0082, 0098, 0100, 0105, 0109, 0110,
+	--     0112, 0114, 0116-0118, 0122, 0126, 0128, 0133, 0144, 0145 and 0151. The blanket grants
+	--     were relation/sequence-only, so these stay intact; the 0144 trigger functions are
+	--     explicitly repaired above because ownership transfer changes their owner ACL entry.
+	--   * default function ACL: 0067, owned by app_platform; this script never alters it.
+	-- This list repairs only historically widened ACLs. Check migration history so old databases
+	-- and databases that have not reached a listed migration are left alone.
 	DO $$
 	DECLARE
 	  repair record;
@@ -243,15 +319,16 @@ psql -v ON_ERROR_STOP=1 \
 	      (143::bigint, 'audit_chain_heads', 'ALL',    'app_runtime'),
 	      (143::bigint, 'audit_chain_heads', 'DELETE', 'app_platform'),
 	      (143::bigint, 'audit_chain_links', 'ALL',    'app_runtime'),
-	      (143::bigint, 'audit_chain_links', 'UPDATE', 'app_platform'),
-	      (143::bigint, 'audit_chain_links', 'DELETE', 'app_platform')
+	      (143::bigint, 'audit_chain_links', 'UPDATE, DELETE', 'app_platform')
 	    ) AS frozen(migration_version, relation_name, privilege, role_name)
 	  LOOP
 	    EXECUTE 'SELECT EXISTS (SELECT 1 FROM public._sqlx_migrations WHERE version = $1 AND success)'
 	      INTO migration_applied USING repair.migration_version;
-    IF migration_applied AND to_regclass(format('public.%I', repair.relation_name)) IS NOT NULL THEN
+	    IF migration_applied AND to_regclass(format('public.%I', repair.relation_name)) IS NOT NULL THEN
+	      SET LOCAL ROLE app_owner;
 	      EXECUTE format('REVOKE %s ON TABLE public.%I FROM %I',
 	                     repair.privilege, repair.relation_name, repair.role_name);
+	      RESET ROLE;
 	    END IF;
 	  END LOOP;
 	END
