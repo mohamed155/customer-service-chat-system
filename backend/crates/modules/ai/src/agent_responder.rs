@@ -361,24 +361,10 @@ pub async fn process_agent_responder_once(
     }
 
     // Phase B + C — Delegate to the engine
-    let prior_generation_ids: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM ai_generations WHERE tenant_id = $1 AND conversation_id = $2 AND trigger_message_id = $3",
-    )
-    .bind(tenant_id)
-    .bind(conversation_id)
-    .bind(message_id)
-    .fetch_all(pool)
-    .await?;
-    for generation_id in prior_generation_ids {
-        if ports
-            .tools
-            .has_request_for_generation(pool, generation_id, tenant_id)
-            .await?
-        {
-            return Err(sqlx::Error::Protocol(
-                "tool request already exists; terminal fallback required".into(),
-            ));
-        }
+    if tool_already_requested(pool, ports, tenant_id, conversation_id, message_id).await? {
+        return Err(sqlx::Error::Protocol(
+            "tool request already exists; terminal fallback required".into(),
+        ));
     }
     let generation_result = crate::engine::run_generation(
         pool,
@@ -393,13 +379,10 @@ pub async fn process_agent_responder_once(
         &channel,
     ).await;
     if let Err(error) = generation_result {
-        let generation_ids: Vec<Uuid> = sqlx::query_scalar(
-            "SELECT id FROM ai_generations WHERE tenant_id = $1 AND conversation_id = $2 AND trigger_message_id = $3",
-        ).bind(tenant_id).bind(conversation_id).bind(message_id).fetch_all(pool).await?;
-        for generation_id in generation_ids {
-            if ports.tools.has_request_for_generation(pool, generation_id, tenant_id).await? {
-                return Err(sqlx::Error::Protocol("tool request already exists; terminal fallback required".into()));
-            }
+        if tool_already_requested(pool, ports, tenant_id, conversation_id, message_id).await? {
+            return Err(sqlx::Error::Protocol(
+                "tool request already exists; terminal fallback required".into(),
+            ));
         }
         return Err(error);
     }
@@ -411,7 +394,13 @@ pub async fn process_agent_responder_once(
         Ok(()) => Ok(true),
         Err(error) => {
             let detail = error.to_string();
-            if detail.starts_with("missing ") && detail.contains("payload") {
+            // Matched on the variant: its `Display` adds a prefix in front of this message.
+            let malformed = matches!(
+                &error,
+                sqlx::Error::Protocol(message)
+                    if message.starts_with("missing ") && message.contains("payload")
+            );
+            if malformed {
                 let dead: bool = sqlx::query_scalar(
                     "SELECT xtenant.ai_responder_outbox_dead_letter($1, $2, $3)",
                 )
@@ -437,6 +426,14 @@ pub async fn process_agent_responder_once(
                 .await?;
                 if !dead {
                     tracing::warn!(%event_id, "AI responder lost exhausted event claim");
+                } else if let Some(conversation_id) = payload_conversation_id(&payload) {
+                    crate::outbox::emit_response_failed(
+                        pool,
+                        tenant_id,
+                        conversation_id,
+                        chrono::Utc::now(),
+                    )
+                    .await;
                 }
                 return Err(error);
             }
@@ -488,6 +485,39 @@ pub async fn process_agent_responder_once(
             Err(error)
         }
     }
+}
+
+/// Whether any generation answering this message has asked for a tool. Such a message is never
+/// generated again: the tool may already have acted.
+async fn tool_already_requested(
+    pool: &PgPool,
+    ports: &crate::ports::AiPorts,
+    tenant_id: Uuid,
+    conversation_id: Uuid,
+    message_id: Uuid,
+) -> sqlx::Result<bool> {
+    // Read in the tenant's Unit of Work: without it Row-Level Security returns no rows.
+    let mut tx = db::UnitOfWork::begin_for_tenant(pool, tenant_id).await?;
+    let generation_ids: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM ai_generations \
+         WHERE tenant_id = $1 AND conversation_id = $2 AND trigger_message_id = $3",
+    )
+    .bind(tenant_id)
+    .bind(conversation_id)
+    .bind(message_id)
+    .fetch_all(tx.conn())
+    .await?;
+    drop(tx);
+    for generation_id in generation_ids {
+        if ports
+            .tools
+            .has_request_for_generation(pool, generation_id, tenant_id)
+            .await?
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 async fn record_open_escalation_and_ack(
@@ -550,17 +580,9 @@ async fn provider_unavailable_fallback(
     event_id: Uuid,
     claim_token: Uuid,
 ) -> sqlx::Result<()> {
-    let conversation_key = if payload.get("conversation_id").is_some() {
-        "conversation_id"
-    } else {
-        "conversationId"
-    };
-    let conversation_id = payload[conversation_key]
-        .as_str()
-        .and_then(|s| Uuid::parse_str(s).ok())
-        .ok_or_else(|| {
-            sqlx::Error::Protocol("missing conversation id in responder fallback payload".into())
-        })?;
+    let conversation_id = payload_conversation_id(payload).ok_or_else(|| {
+        sqlx::Error::Protocol("missing conversation id in responder fallback payload".into())
+    })?;
     let mut tx = db::UnitOfWork::begin_for_tenant(pool, tenant_id).await?;
     ports.escalation.lock_routing(&mut tx, tenant_id).await?;
     let state =
@@ -569,6 +591,7 @@ async fn provider_unavailable_fallback(
     let active = state.as_ref().is_some_and(|(status, handling)| {
         !matches!(status.as_str(), "resolved" | "closed") && handling.as_deref() != Some("human")
     });
+    let mut cancelled = Vec::new();
     if active {
         let message_id = conversations::queries::insert_fallback_in_tx(
             &mut tx, tenant_id, conversation_id,
@@ -630,7 +653,7 @@ async fn provider_unavailable_fallback(
                 }
             }
         }
-        ports
+        cancelled = ports
             .tools
             .cancel_pending(&mut tx, tenant_id, conversation_id)
             .await?;
@@ -647,7 +670,44 @@ async fn provider_unavailable_fallback(
             "responder fallback lost event claim".into(),
         ));
     }
-    tx.commit().await
+    tx.commit().await?;
+
+    // Published after the commit, so nobody is told about a change that did not happen.
+    for id in cancelled {
+        ports.realtime.publish(
+            tenant_id,
+            crate::ports::AiRealtimeEvent::ToolRequestUpdated(crate::ports::ToolRequestUpdated {
+                id,
+                conversation_id,
+                status: "cancelled".into(),
+                decided_by_display_name: None,
+                duration_ms: None,
+                has_result: false,
+                error: None,
+            }),
+        );
+    }
+    if active {
+        ports.realtime.publish(
+            tenant_id,
+            crate::ports::AiRealtimeEvent::Failed(crate::ports::GenerationFailed {
+                conversation_id,
+                generation_id: kernel::ids::new_id(),
+                category: crate::ports::FailureCategory::Unavailable,
+            }),
+        );
+        crate::outbox::emit_response_failed(pool, tenant_id, conversation_id, chrono::Utc::now())
+            .await;
+    }
+    Ok(())
+}
+
+fn payload_conversation_id(payload: &serde_json::Value) -> Option<Uuid> {
+    payload
+        .get("conversation_id")
+        .or_else(|| payload.get("conversationId"))
+        .and_then(|value| value.as_str())
+        .and_then(|value| Uuid::parse_str(value).ok())
 }
 
 async fn release_expected_escalation_conflict(

@@ -407,6 +407,49 @@ async fn responder_attempt_limit_dead_letters_after_one_fallback_and_escalation(
     .await
     .expect("count fallback and escalation");
     assert_eq!((fallback_count, escalation_count), (1, 1));
+    let failed_events: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM outbox_events WHERE tenant_id = $1::text AND event_type = 'ai.response_failed'",
+    )
+    .bind(tenant)
+    .fetch_one(&db::testing::seed_pool())
+    .await
+    .expect("count failure events");
+    assert_eq!(failed_events, 1, "giving up is reported exactly once");
+}
+
+#[tokio::test]
+async fn a_malformed_responder_payload_is_dead_lettered_on_the_first_attempt() {
+    let Some(pool) = get_pool().await else { return };
+    db::testing::migrate().await;
+    clear_ready_responder_events().await;
+    let provider = MockServer::start().await;
+    let cfg = test_config(provider.uri());
+    let service = ai::AiService::from_config(pool.clone(), &cfg).expect("AI service");
+    let tenant = seed_tenant("Responder malformed payload").await;
+    let (_, _, event_id) = queue_responder_message(tenant, "Hello").await;
+    sqlx::query("UPDATE outbox_events SET payload = '{}'::jsonb WHERE id = $1")
+        .bind(event_id)
+        .execute(&db::testing::seed_pool())
+        .await
+        .expect("break the payload");
+    let ports = server::ai_ports::ai_ports(
+        pool.clone(),
+        escalations::presence::Runtime::new(pool.clone(), Duration::from_secs(1)),
+    );
+
+    assert!(
+        ai::agent_responder::process_agent_responder_once(&pool, &service, &ports)
+            .await
+            .is_err()
+    );
+    let (attempts, dead_lettered): (i32, bool) = sqlx::query_as(
+        "SELECT attempts, dead_lettered_at IS NOT NULL FROM outbox_events WHERE id = $1",
+    )
+    .bind(event_id)
+    .fetch_one(&db::testing::seed_pool())
+    .await
+    .expect("read event state");
+    assert_eq!((attempts, dead_lettered), (1, true));
 }
 
 async fn run(

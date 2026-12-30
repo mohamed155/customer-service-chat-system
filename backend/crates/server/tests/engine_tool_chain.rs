@@ -248,26 +248,15 @@ impl Respond for ToolThenTextResponder {
     }
 }
 
-// ── T025: Auto tool executes (lookup_customer) ─────────────────────────────────
-
-#[tokio::test]
-async fn engine_tool_chain_executes_lookup_customer() {
-    let pool = match get_pool().await {
-        Some(p) => p,
-        None => return,
-    };
-    setup(&pool).await;
-
-    let openai_mock = MockServer::start().await;
-    let state = wiremock_state(pool.clone(), &openai_mock.uri());
-
-    let tenant_id = seed_tenant(&pool).await;
-    let user_id = seed_user(&pool, "t025@test.com").await;
-    let membership_id = seed_membership(&pool, tenant_id, user_id, "admin").await;
+/// A queued customer message for a tenant whose agent may run `lookup_customer` without approval.
+async fn seed_lookup_turn(pool: &sqlx::PgPool, openai_uri: &str) -> (Uuid, Uuid) {
+    let tenant_id = seed_tenant(pool).await;
+    let user_id = seed_user(pool, "t025@test.com").await;
+    let membership_id = seed_membership(pool, tenant_id, user_id, "admin").await;
     let master = master_key();
 
-    seed_ai_config(&pool, None, "openai", "gpt-4").await;
-    seed_ai_credential(&pool, None, "openai", "sk-t025-test-key", &master).await;
+    seed_ai_config(pool, None, "openai", "gpt-4").await;
+    seed_ai_credential(pool, None, "openai", "sk-t025-test-key", &master).await;
 
     // Enable lookup_customer via policy
     sqlx::query(
@@ -290,7 +279,7 @@ async fn engine_tool_chain_executes_lookup_customer() {
         "enabledChannels": ["web_chat"],
         "providerSelection": { "provider": "openai", "model": "gpt-4" },
     });
-    let app_state_for_put = wiremock_state(pool.clone(), &openai_mock.uri());
+    let app_state_for_put = wiremock_state(pool.clone(), openai_uri);
     let bytes = serde_json::to_vec(&agent_payload).unwrap();
     let put_resp = axum::body::Body::from(bytes);
     let req = axum::http::Request::builder()
@@ -359,6 +348,23 @@ async fn engine_tool_chain_executes_lookup_customer() {
     .execute(&db::testing::seed_pool())
     .await
     .unwrap();
+
+    (tenant_id, conversation_id)
+}
+
+// ── T025: Auto tool executes (lookup_customer) ─────────────────────────────────
+
+#[tokio::test]
+async fn engine_tool_chain_executes_lookup_customer() {
+    let pool = match get_pool().await {
+        Some(p) => p,
+        None => return,
+    };
+    setup(&pool).await;
+
+    let openai_mock = MockServer::start().await;
+    let state = wiremock_state(pool.clone(), &openai_mock.uri());
+    let (tenant_id, conversation_id) = seed_lookup_turn(&pool, &openai_mock.uri()).await;
 
     // Mock OpenAI: first call returns tool_call, second returns text with profile data
     let tool_response = tool_call_response("lookup_customer", "{}");
@@ -482,4 +488,75 @@ async fn engine_tool_chain_executes_lookup_customer() {
         finished_at.is_some(),
         "finished_at should be non-null for succeeded tool"
     );
+}
+
+#[tokio::test]
+async fn a_failure_after_an_auto_approved_tool_is_terminal_and_never_reexecutes_it() {
+    let Some(pool) = get_pool().await else { return };
+    setup(&pool).await;
+    let openai_mock = MockServer::start().await;
+    let state = wiremock_state(pool.clone(), &openai_mock.uri());
+    let (tenant_id, conversation_id) = seed_lookup_turn(&pool, &openai_mock.uri()).await;
+    Mock::given(wiremock::matchers::method("POST"))
+        .and(wiremock::matchers::path("/v1/chat/completions"))
+        .respond_with(ToolThenTextResponder {
+            called: AtomicBool::new(false),
+            tool_call: openai_mock::streaming_template(&tool_call_response(
+                "lookup_customer",
+                "{}",
+            )),
+            text: openai_mock::streaming_template(&text_response("Found it.")),
+        })
+        .mount(&openai_mock)
+        .await;
+
+    // Storing the reply fails, after the tool has run. The system fallback is still allowed.
+    // The schema owner: creating a trigger needs rights the seeding role does not have.
+    let owner = sqlx::PgPool::connect(
+        &std::env::var("MIGRATION_DATABASE_URL").expect("MIGRATION_DATABASE_URL"),
+    )
+    .await
+    .expect("connect as schema owner");
+    for statement in [
+        "CREATE OR REPLACE FUNCTION test_reject_ai_reply() RETURNS trigger LANGUAGE plpgsql \
+         AS 'BEGIN RAISE EXCEPTION ''reply rejected by test''; END'"
+            .to_string(),
+        format!(
+            "CREATE TRIGGER test_reject_ai_reply BEFORE INSERT ON messages FOR EACH ROW \
+             WHEN (NEW.kind = 'ai' AND NEW.conversation_id = '{conversation_id}') \
+             EXECUTE FUNCTION test_reject_ai_reply()"
+        ),
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(statement))
+            .execute(&owner)
+            .await
+            .expect("install failing trigger");
+    }
+
+    let first = process_agent_responder_once(&pool, &state.ai, &state.ai_ports()).await;
+    let second = process_agent_responder_once(&pool, &state.ai, &state.ai_ports()).await;
+    for statement in [
+        "DROP TRIGGER test_reject_ai_reply ON messages",
+        "DROP FUNCTION test_reject_ai_reply()",
+    ] {
+        sqlx::query(statement)
+            .execute(&owner)
+            .await
+            .expect("remove failing trigger");
+    }
+    assert!(first.is_err(), "the failure is reported: {first:?}");
+    assert!(!second.expect("nothing left to claim"));
+
+    let (tool_runs, fallbacks, dead): (i64, i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM tool_requests WHERE tenant_id = $1 AND conversation_id = $2), \
+                (SELECT count(*) FROM messages WHERE tenant_id = $1 AND conversation_id = $2 AND kind = 'system'), \
+                (SELECT count(*) FROM outbox_events WHERE tenant_id = $1::text \
+                   AND event_type = 'conversation.customer_message' AND dead_lettered_at IS NOT NULL)",
+    )
+    .bind(tenant_id)
+    .bind(conversation_id)
+    .fetch_one(&db::testing::seed_pool())
+    .await
+    .expect("read terminal state");
+    assert_eq!((tool_runs, fallbacks, dead), (1, 1, 1));
 }
