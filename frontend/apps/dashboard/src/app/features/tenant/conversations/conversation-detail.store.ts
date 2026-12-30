@@ -16,7 +16,6 @@ import {
   AiMessageDelta,
   AiMessageStarted,
   ConversationDetailEscalation,
-  ConversationDetailWire,
   ConversationStatus,
   Message,
   MessageDelivery,
@@ -29,6 +28,8 @@ import { ConversationsApiService } from './conversations-api.service';
 import { withTenantScope } from '../../../core/state/tenant-scope';
 import { ApiError } from '../../../core/api/api.models';
 import { toApiError } from '../../../core/errors/api-error';
+import type { components } from '../../../core/api/generated/api';
+type Schemas = components['schemas'];
 
 export type GenerationPhase = 'idle' | 'thinking' | 'streaming';
 
@@ -480,7 +481,7 @@ export const ConversationDetailStore = signalStore(
       const error = toApiError(err);
       const detail = error.details?.find((item) => 'current' in item);
       const currentWire = (detail as { current?: unknown } | undefined)?.current as
-        ConversationDetailWire | undefined;
+        Schemas['ConversationDetail'] | undefined;
       if (error.code === 'version_conflict' && currentWire) {
         const stored = store.conversation();
         const openId = store.openConversationId();

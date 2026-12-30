@@ -12,19 +12,13 @@
 
 import type { components } from './generated/api';
 import type {
-  AddMessageResponseWire,
   BillingMetricWire,
   BillingOverviewWire,
   BillingPeriodWire,
   BillingPlanWire,
   BillingUsageWire,
-  CitationWire,
-  MessageAttachmentWire,
-  MessageDeliveryWire,
-  MessageWire,
   NotificationListWire,
   NotificationWire,
-  ParticipantWire,
   PlatformSubscriptionRowWire,
 } from './tenant-api.models';
 import type {
@@ -95,19 +89,13 @@ export type CheckerBehaviour = [
 type AssertAll<T extends Record<keyof T, true>> = T;
 
 type Responses = {
-  AddMessageResponse: Accepts<AddMessageResponseWire, Schema['AddMessageResponse']>;
   BillingMetric: Accepts<BillingMetricWire, Schema['MetricUsageDto']>;
   BillingOverview: Accepts<BillingOverviewWire, Schema['BillingOverviewDto']>;
   BillingPeriod: Accepts<BillingPeriodWire, Schema['PeriodDto']>;
   BillingPlan: Accepts<BillingPlanWire, Schema['PlanDto']>;
   BillingUsage: Accepts<BillingUsageWire, Schema['UsageDto']>;
-  Citation: Accepts<CitationWire, Schema['CitationView']>;
-  MessageAttachment: Accepts<MessageAttachmentWire, Schema['AttachmentInfo']>;
-  MessageDelivery: Accepts<MessageDeliveryWire, Schema['DeliveryInfo']>;
-  Message: Accepts<MessageWire, Schema['Message']>;
   Notification: Accepts<NotificationWire, Schema['NotificationDto']>;
   NotificationList: Accepts<NotificationListWire, Schema['NotificationListResponse']>;
-  Participant: Accepts<ParticipantWire, Schema['Participant']>;
   PlatformSubscriptionRow: Accepts<PlatformSubscriptionRowWire, Schema['SubscriptionRowDto']>;
   PlatformSummary: Accepts<PlatformSummaryWire, Schema['PlatformUsageSummaryDto']>;
   ProviderStatus: Accepts<ProviderStatusWire, Schema['ProviderStatusDto']>;

@@ -292,10 +292,10 @@ export function customerDetailFromWire(wire: Schemas['CustomerDetail']): Custome
 }
 
 export type ConversationStatus = 'open' | 'pending' | 'resolved' | 'closed';
-export type MessageKind = 'customer' | 'reply' | 'note' | 'ai';
+export type MessageKind = 'customer' | 'reply' | 'note' | 'ai' | 'system';
 
 export interface Participant {
-  readonly type: 'customer' | 'member';
+  readonly type: 'customer' | 'member' | 'ai_agent' | 'system';
   readonly id?: string;
   readonly membershipId?: string;
   readonly displayName: string;
@@ -462,7 +462,7 @@ export interface Message {
   readonly id: string;
   readonly kind: MessageKind;
   readonly sender: {
-    readonly type: 'customer' | 'member';
+    readonly type: 'customer' | 'member' | 'ai_agent' | 'system';
     readonly displayName: string;
     readonly membershipId?: string;
   };
@@ -497,7 +497,6 @@ export interface CreateConversationPayload {
   readonly message: { readonly body: string };
 }
 export type AssigneeFilter = 'me' | 'unassigned' | string;
-
 
 export interface WidgetInstanceRef {
   readonly id: string;
@@ -556,7 +555,7 @@ export function conversationFromWire(wire: ConversationWire): Conversation {
       : null,
     lastActivityAt: wire.last_activity_at,
     createdAt: wire.created_at,
-    rating: wire.rating !== undefined ? wire.rating : null,
+    rating: wire.rating ?? null,
     ...(wire.widget_instance
       ? { widgetInstance: { id: wire.widget_instance.id, name: wire.widget_instance.name } }
       : {}),
@@ -619,11 +618,11 @@ export function updatePayloadToWire(
 
 export function participantFromWire(wire: ParticipantWire): Participant {
   return {
-    type: wire.type as Participant['type'],
+    type: wire.type === 'agent' ? 'member' : (wire.type as Participant['type']),
     ...(wire.id ? { id: wire.id } : {}),
     ...(wire.membership_id ? { membershipId: wire.membership_id } : {}),
     displayName: wire.display_name,
-    ...(wire.active !== undefined ? { active: wire.active } : {}),
+    ...(wire.active != null ? { active: wire.active } : {}),
   };
 }
 
@@ -636,25 +635,41 @@ export function conversationDetailFromWire(wire: ConversationDetailWire): Conver
     feedback: wire.feedback
       ? {
           rating: wire.feedback.rating,
-          comment: wire.feedback.comment,
+          comment: wire.feedback.comment ?? null,
           submittedAt: wire.feedback.submitted_at,
         }
       : null,
     legalHold: wire.legal_hold,
-    legalHoldSince: wire.legal_hold_since,
+    legalHoldSince: wire.legal_hold_since ?? null,
   };
 }
 
 export function conversationDetailEscalationFromWire(
-  wire: ConversationDetailEscalationWire,
+  wire: Schemas['ConversationDetailWithEscalation'],
 ): ConversationDetailEscalation {
   return {
     ...conversationDetailFromWire(wire),
-    escalation: wire.escalation,
+    escalation: wire.escalation ? escalationFromWire(wire.escalation) : null,
   };
 }
 
-export function citationFromWire(wire: CitationWire): Citation {
+export function escalationFromWire(wire: Schemas['Escalation']): Escalation {
+  return {
+    id: wire.id,
+    conversationId: wire.conversationId,
+    reason: wire.reason,
+    requiredSkills: wire.requiredSkills.map((skill) => ({
+      id: skill.id ?? null,
+      name: skill.name,
+    })),
+    status: wire.status,
+    routing: wire.routing ?? null,
+    escalatedAt: wire.escalatedAt,
+    closedAt: wire.closedAt ?? null,
+  };
+}
+
+export function citationFromWire(wire: Schemas['CitationView']): Citation {
   return {
     knowledgeItemId: wire.knowledge_item_id,
     itemTitle: wire.item_title,
@@ -670,7 +685,8 @@ export function messageFromWire(wire: MessageWire): Message {
     id: wire.id,
     kind: wire.kind as MessageKind,
     sender: {
-      type: wire.sender.type as Message['sender']['type'],
+      type:
+        wire.sender.type === 'agent' ? 'member' : (wire.sender.type as Message['sender']['type']),
       displayName: wire.sender.display_name,
       ...(wire.sender.membership_id ? { membershipId: wire.sender.membership_id } : {}),
     },
@@ -694,10 +710,10 @@ export function messageFromWire(wire: MessageWire): Message {
             id: a.id,
             kind: a.kind as MessageAttachment['kind'],
             status: a.status as MessageAttachment['status'],
-            mimeType: a.mime_type,
-            sizeBytes: a.size_bytes,
-            fileName: a.file_name,
-            url: a.url,
+            mimeType: a.mime_type ?? null,
+            sizeBytes: a.size_bytes ?? null,
+            fileName: a.file_name ?? null,
+            url: a.url ?? null,
           })),
         }
       : {}),
@@ -705,20 +721,20 @@ export function messageFromWire(wire: MessageWire): Message {
       ? {
           delivery: {
             status: wire.delivery.status as MessageDelivery['status'],
-            failureReason: wire.delivery.failure_reason,
+            failureReason: wire.delivery.failure_reason ?? null,
           },
         }
       : {}),
   };
 }
 
-export function addMessagePayloadToWire(payload: AddMessagePayload): AddMessagePayloadWire {
+export function addMessagePayloadToWire(payload: AddMessagePayload): Schemas['AddMessagePayload'] {
   return { kind: payload.kind, body: payload.body };
 }
 
 export function patchPayloadToWire(
   payload: PatchConversationPayload,
-): PatchConversationPayloadWire {
+): Schemas['PatchConversationPayload'] {
   return {
     version: payload.version,
     ...('status' in payload ? { status: payload.status } : {}),
@@ -731,7 +747,7 @@ export function patchPayloadToWire(
 export interface ToolRequest {
   readonly id: string;
   readonly toolName: string;
-  readonly toolSource: 'builtin' | 'tenant';
+  readonly toolSource: string;
   readonly arguments: unknown;
   readonly status: string;
   readonly approvalRequired: boolean;
@@ -742,6 +758,60 @@ export interface ToolRequest {
   readonly result?: unknown;
   readonly error?: string;
   readonly decidedByDisplayName?: string;
+}
+
+export function toolRequestFromWire(wire: {
+  readonly id: string;
+  readonly toolName: string;
+  readonly toolSource: string;
+  readonly arguments: unknown;
+  readonly status: string;
+  readonly approvalRequired: boolean;
+  readonly chainIndex: number;
+  readonly createdAt: string;
+  readonly expiresAt: string | null;
+  readonly durationMs?: number | null;
+  readonly result: unknown | null;
+  readonly error: string | null;
+  readonly decidedAt?: string | null;
+  readonly decidedBy?: { readonly membershipId: string; readonly displayName: string } | null;
+  readonly decidedByDisplayName?: string | null;
+}): ToolRequest {
+  return {
+    id: wire.id,
+    toolName: wire.toolName,
+    toolSource: wire.toolSource === 'tenant' ? 'tenant' : 'builtin',
+    arguments: wire.arguments,
+    status: wire.status,
+    approvalRequired: wire.approvalRequired,
+    chainIndex: wire.chainIndex,
+    createdAt: wire.createdAt,
+    ...(wire.expiresAt !== null ? { expiresAt: wire.expiresAt } : {}),
+    ...(wire.durationMs !== null ? { durationMs: wire.durationMs } : {}),
+    ...(wire.result !== null ? { result: wire.result } : {}),
+    ...(wire.error !== null ? { error: wire.error } : {}),
+    ...((wire.decidedBy?.displayName ?? wire.decidedByDisplayName) != null
+      ? { decidedByDisplayName: wire.decidedBy?.displayName ?? wire.decidedByDisplayName! }
+      : {}),
+  };
+}
+
+export function teamMemberFromWire(wire: Schemas['TeamMemberWithSkills']): TeamMember {
+  return {
+    id: wire.id,
+    userId: wire.userId,
+    displayName: wire.displayName,
+    email: wire.email,
+    role: wire.role as MembershipRole,
+    status: wire.status as MemberStatus,
+    joinedAt: wire.joinedAt,
+    skills: wire.skills.map((skill) => ({
+      id: skill.id,
+      name: skill.name,
+      agentCount: skill.agentCount,
+    })),
+    availability: wire.availability,
+  };
 }
 
 export interface ToolRequestCreatedEvent {
@@ -832,7 +902,7 @@ export function feedbackSummaryFromWire(wire: Schemas['FeedbackSummaryDto']): Fe
 
 export function createConversationPayloadToWire(
   payload: CreateConversationPayload,
-): CreateConversationPayloadWire {
+): Schemas['CreateConversationPayload'] {
   return {
     customer_id: payload.customerId,
     channel: payload.channel,
