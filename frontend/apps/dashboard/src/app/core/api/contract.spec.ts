@@ -18,7 +18,6 @@ import type {
   BillingPeriodWire,
   BillingPlanWire,
   BillingUsageWire,
-  CitationWire,
   MessageAttachmentWire,
   MessageDeliveryWire,
   MessageWire,
@@ -101,7 +100,6 @@ type Responses = {
   BillingPeriod: Accepts<BillingPeriodWire, Schema['PeriodDto']>;
   BillingPlan: Accepts<BillingPlanWire, Schema['PlanDto']>;
   BillingUsage: Accepts<BillingUsageWire, Schema['UsageDto']>;
-  Citation: Accepts<CitationWire, Schema['CitationView']>;
   MessageAttachment: Accepts<MessageAttachmentWire, Schema['AttachmentInfo']>;
   MessageDelivery: Accepts<MessageDeliveryWire, Schema['DeliveryInfo']>;
   Message: Accepts<MessageWire, Schema['Message']>;
