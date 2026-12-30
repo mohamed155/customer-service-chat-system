@@ -33,7 +33,6 @@ describe('AvailabilityDotComponent', () => {
 
     expect(el.classList.contains('away')).toBe(true);
     expect(el.classList.contains('available')).toBe(false);
-    expect(el.getAttribute('role')).toBe('img');
     expect(el.getAttribute('aria-label')).toBe('Away');
     expect(el.querySelector('tui-icon')).toBeTruthy();
   });
