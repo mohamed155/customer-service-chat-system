@@ -11,16 +11,7 @@
 // does not matter, a missing or extra field, a different type, or optional vs required does.
 
 import type { components } from './generated/api';
-import type {
-  BillingMetricWire,
-  BillingOverviewWire,
-  BillingPeriodWire,
-  BillingPlanWire,
-  BillingUsageWire,
-  NotificationListWire,
-  NotificationWire,
-  PlatformSubscriptionRowWire,
-} from './tenant-api.models';
+import type { NotificationListWire, NotificationWire } from './tenant-api.models';
 import type {
   PlatformSummaryWire,
   ProviderStatusWire,
@@ -89,14 +80,8 @@ export type CheckerBehaviour = [
 type AssertAll<T extends Record<keyof T, true>> = T;
 
 type Responses = {
-  BillingMetric: Accepts<BillingMetricWire, Schema['MetricUsageDto']>;
-  BillingOverview: Accepts<BillingOverviewWire, Schema['BillingOverviewDto']>;
-  BillingPeriod: Accepts<BillingPeriodWire, Schema['PeriodDto']>;
-  BillingPlan: Accepts<BillingPlanWire, Schema['PlanDto']>;
-  BillingUsage: Accepts<BillingUsageWire, Schema['UsageDto']>;
   Notification: Accepts<NotificationWire, Schema['NotificationDto']>;
   NotificationList: Accepts<NotificationListWire, Schema['NotificationListResponse']>;
-  PlatformSubscriptionRow: Accepts<PlatformSubscriptionRowWire, Schema['SubscriptionRowDto']>;
   PlatformSummary: Accepts<PlatformSummaryWire, Schema['PlatformUsageSummaryDto']>;
   ProviderStatus: Accepts<ProviderStatusWire, Schema['ProviderStatusDto']>;
   SystemHealth: Accepts<SystemHealthWire, Schema['SystemHealthDto']>;

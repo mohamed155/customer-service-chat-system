@@ -3,7 +3,10 @@ import { HttpTestingController, provideHttpClientTesting } from '@angular/common
 import { TestBed } from '@angular/core/testing';
 import { firstValueFrom } from 'rxjs';
 import { APP_CONFIG } from '../../../core/config/app-config';
+import type { components } from '../../../core/api/generated/api';
 import { PlatformBillingApiService } from './platform-billing-api.service';
+
+type Schemas = components['schemas'];
 
 describe('PlatformBillingApiService wire contracts', () => {
   beforeEach(() =>
@@ -23,7 +26,7 @@ describe('PlatformBillingApiService wire contracts', () => {
     const api = TestBed.inject(PlatformBillingApiService);
     const http = TestBed.inject(HttpTestingController);
     const plans = firstValueFrom(api.getPlans());
-    http.expectOne('/api/v1/platform/billing/plans').flush({
+    const planList: Schemas['PlanListResponse'] = {
       plans: [
         {
           id: 'p1',
@@ -36,7 +39,8 @@ describe('PlatformBillingApiService wire contracts', () => {
           provider_price_id: null,
         },
       ],
-    });
+    };
+    http.expectOne('/api/v1/platform/billing/plans').flush(planList);
     expect((await plans).data[0]).toMatchObject({ id: 'p1', providerPriceId: null });
 
     const subscriptions = firstValueFrom(api.getSubscriptions());
@@ -60,7 +64,7 @@ describe('PlatformBillingApiService wire contracts', () => {
   it('uses the generated mutation paths and bare DTO bodies', async () => {
     const api = TestBed.inject(PlatformBillingApiService);
     const http = TestBed.inject(HttpTestingController);
-    const planWire = {
+    const planWire: Schemas['PlanDto'] = {
       id: 'p1',
       name: 'Free',
       monthly_price_cents: 0,
@@ -108,6 +112,40 @@ describe('PlatformBillingApiService wire contracts', () => {
       next_cursor: null,
     });
     expect((await issues).data.items[0].event_id).toBe('evt_1');
+    http.verify();
+  });
+
+  it('sends the generated create plan body and normalizes an omitted issue cursor', async () => {
+    const api = TestBed.inject(PlatformBillingApiService);
+    const http = TestBed.inject(HttpTestingController);
+    const created = firstValueFrom(
+      api.createPlan({ name: 'Starter', monthlyPriceCents: 1200, tokenAllowance: 5000 }),
+    );
+    const request = http.expectOne('/api/v1/platform/billing/plans');
+    expect(request.request.method).toBe('POST');
+    expect(request.request.body).toEqual({
+      name: 'Starter',
+      monthly_price_cents: 1200,
+      token_allowance: 5000,
+      conversation_allowance: undefined,
+    });
+    request.flush({
+      id: 'p2',
+      name: 'Starter',
+      monthly_price_cents: 1200,
+      token_allowance: 5000,
+      conversation_allowance: null,
+      is_default: false,
+      status: 'active',
+      provider_price_id: null,
+    } satisfies Schemas['PlanDto']);
+    await created;
+
+    const issues = firstValueFrom(api.getIssues());
+    http.expectOne('/api/v1/platform/billing/issues?limit=50').flush({
+      items: [],
+    } satisfies Schemas['ProviderIssueList']);
+    expect((await issues).data.next_cursor).toBeNull();
     http.verify();
   });
 });
