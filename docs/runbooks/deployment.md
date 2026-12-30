@@ -55,7 +55,11 @@ Before migrating, it runs `infra/postgres/init/02-roles.sh` in the Postgres cont
 is idempotent and makes sure `app_owner`, `app_runtime` and `app_platform` (the login-less owner of
 the cross-tenant functions) exist with the right attributes and grants. It fails the deploy if the
 container has no `APP_OWNER_PASSWORD` / `APP_RUNTIME_PASSWORD`. Migration 0067 needs `app_platform`,
-so a host must run this step before it deploys that release (the script does it every time).
+so a host must run this step before it deploys that release (the script does it every time). Object
+handover is limited to superuser-owned objects, preserving objects owned by `app_platform` or other
+application roles. After migration 0144, each run also restores `app_platform` ownership and the
+migration's explicit execution ACL on both audit-chain SECURITY DEFINER trigger functions. This
+repairs databases where an earlier handover changed those owners.
 
 ## Run Modes
 
@@ -123,7 +127,7 @@ Hosts created before MOH-45 have tables owned by the bootstrap superuser, and th
 connects as that superuser. Row-Level Security never applies to a superuser, so switch it over:
 
 1. Back up first: `ops/backup.sh`.
-2. Create the roles and hand the existing tables to `app_owner`. The script runs as the
+2. Create the roles and hand superuser-created objects to `app_owner`. The script runs as the
    superuser inside the container. Pass the passwords if the container was created without them:
 
    ```bash

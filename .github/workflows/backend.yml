@@ -82,6 +82,18 @@ jobs:
             exit 1
           fi
           echo "OK: $COUNT tests run >= floor $FLOOR"
+      - name: Verify role-script rerun against an isolated scratch database
+        working-directory: .
+        env:
+          PGHOST: localhost
+          PGPASSWORD: customer_service
+          POSTGRES_USER: customer_service
+          POSTGRES_PASSWORD: customer_service
+          POSTGRES_DB: customer_service
+          APP_OWNER_PASSWORD: app_owner_ci
+          APP_RUNTIME_PASSWORD: app_runtime_ci
+          ROLES_REQUIRED: "1"
+        run: bash infra/postgres/test-roles-rerun.sh
       - run: cargo install cargo-audit
       - run: cargo audit
       # Licences, banned crates and crate sources (MOH-84): backend/deny.toml. Advisories stay with

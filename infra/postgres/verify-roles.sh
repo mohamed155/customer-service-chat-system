@@ -9,7 +9,7 @@
 # and bypass it as app_runtime, and drops it again. Exits non-zero on the first failed check.
 set -uo pipefail
 
-host="$(hostname -i | cut -d' ' -f1)"   # non-loopback, so password authentication applies
+host="${PGHOST:-$(hostname -i | cut -d' ' -f1)}"   # non-loopback, so password authentication applies
 db="${POSTGRES_DB}"
 probe="rls_probe_$$"
 tenant_a="00000000-0000-0000-0000-00000000000a"
@@ -49,6 +49,16 @@ expect_eq "app_platform: BYPASSRLS, not superuser, no CREATEDB/CREATEROLE/REPLIC
 expect_eq "app_owner can SET ROLE app_platform but does not inherit it" "t f" \
   "$(as_super "select pg_has_role('app_owner', 'app_platform', 'SET'), pg_has_role('app_owner', 'app_platform', 'USAGE')" | tr '|' ' ')"
 expect_eq "app_runtime cannot become app_platform" "f" "$(as_super "select pg_has_role('app_runtime', 'app_platform', 'SET')")"
+
+echo "== audit-chain SECURITY DEFINER functions retain their platform owner after migration 0144"
+for function in audit_chain_note_key audit_chain_append_row; do
+  if [ "$(as_super "select to_regprocedure('public.${function}()') IS NOT NULL")" = "t" ]; then
+    owner="$(as_super "select pg_get_userbyid(proowner) from pg_proc where oid = 'public.${function}()'::regprocedure")"
+    expect_eq "${function} is owned by app_platform" "app_platform" "${owner}"
+  else
+    pass "${function} owner check skipped (function not installed)"
+  fi
+done
 
 echo "== sample RLS policy, set up as app_owner"
 setup() { local out; out="$("$@")" || { echo "FAIL  setup step failed: $*"; echo "      got: ${out}"; exit 1; }; }

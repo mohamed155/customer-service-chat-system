@@ -19,8 +19,9 @@
 #   - CI, against the plain Postgres service container (PGHOST/PGPASSWORD set, ROLES_REQUIRED=1);
 #   - an existing database, e.g. a local volume created before the roles existed or staging:
 #       docker compose ... exec -T -e ROLES_REQUIRED=1 postgres bash -s < infra/postgres/init/02-roles.sh
-#     On an existing database it also hands every table, sequence, view, function and type in
-#     `public` that the superuser created over to app_owner, so migrations can run as app_owner.
+#     On an existing database it hands superuser-created objects in `public` to app_owner, while
+#     preserving objects owned by application roles. It also repairs ownership and execution
+#     grants for the audit-chain SECURITY DEFINER triggers after migration 0144.
 #
 # Passwords come from the environment (.env, see .env.example). There are deliberately no
 # defaults: if either is unset the roles are NOT created, so a stack started without them never
@@ -111,7 +112,7 @@ psql -v ON_ERROR_STOP=1 \
 	    JOIN pg_namespace n ON n.oid = c.relnamespace
 	    WHERE n.nspname = 'public'
 	      AND c.relkind IN ('r', 'p', 'v', 'm', 'f', 'S')
-	      AND c.relowner <> 'app_owner'::regrole
+	      AND c.relowner IN (SELECT oid FROM pg_roles WHERE rolsuper)
 	      AND NOT EXISTS (SELECT 1 FROM pg_depend d
 	                      WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid
 	                        AND d.deptype IN ('e', 'a', 'i'))
@@ -130,7 +131,7 @@ psql -v ON_ERROR_STOP=1 \
 	    FROM pg_proc p
 	    JOIN pg_namespace n ON n.oid = p.pronamespace
 	    WHERE n.nspname = 'public'
-	      AND p.proowner <> 'app_owner'::regrole
+	      AND p.proowner IN (SELECT oid FROM pg_roles WHERE rolsuper)
 	      AND NOT EXISTS (SELECT 1 FROM pg_depend d
 	                      WHERE d.classid = 'pg_proc'::regclass AND d.objid = p.oid
 	                        AND d.deptype = 'e')
@@ -148,7 +149,7 @@ psql -v ON_ERROR_STOP=1 \
 	    FROM pg_type t
 	    JOIN pg_namespace n ON n.oid = t.typnamespace
 	    WHERE n.nspname = 'public'
-	      AND t.typowner <> 'app_owner'::regrole
+	      AND t.typowner IN (SELECT oid FROM pg_roles WHERE rolsuper)
 	      AND t.typtype IN ('e', 'd', 'c', 'r')
 	      AND (t.typtype <> 'c' OR (SELECT c.relkind FROM pg_class c WHERE c.oid = t.typrelid) = 'c')
 	      AND NOT EXISTS (SELECT 1 FROM pg_depend d
@@ -159,6 +160,25 @@ psql -v ON_ERROR_STOP=1 \
 	                   CASE obj.typtype WHEN 'd' THEN 'DOMAIN' ELSE 'TYPE' END,
 	                   obj.name);
 	  END LOOP;
+	END
+	$$;
+
+	-- Migration 0144 needs these SECURITY DEFINER triggers to bypass forced RLS. A prior version
+	-- of this script transferred them to app_owner; a no-owner restore can leave them superuser-owned
+	-- and the handover above also transfers those. Repair both states, and restore migration 0144's
+	-- explicit ACL after ALTER OWNER removes app_owner's owner grant. Fresh/pre-0144 DBs do nothing.
+	DO $$
+	BEGIN
+	  IF to_regprocedure('public.audit_chain_note_key()') IS NOT NULL THEN
+	    ALTER FUNCTION public.audit_chain_note_key() OWNER TO app_platform;
+	    REVOKE ALL ON FUNCTION public.audit_chain_note_key() FROM PUBLIC, app_runtime;
+	    GRANT EXECUTE ON FUNCTION public.audit_chain_note_key() TO app_owner;
+	  END IF;
+	  IF to_regprocedure('public.audit_chain_append_row()') IS NOT NULL THEN
+	    ALTER FUNCTION public.audit_chain_append_row() OWNER TO app_platform;
+	    REVOKE ALL ON FUNCTION public.audit_chain_append_row() FROM PUBLIC, app_runtime;
+	    GRANT EXECUTE ON FUNCTION public.audit_chain_append_row() TO app_owner;
+	  END IF;
 	END
 	$$;
 
