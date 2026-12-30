@@ -147,6 +147,14 @@ If the automated script is unavailable, follow these steps:
       --dbname postgresql://<user>:<password>@<host>:5432/<dbname> backup.dump
    ```
 
+   The restore keeps no owners or grants. Run the roles script again as the superuser before
+   anything connects, so the `audit` schema and chain tables are owned by `app_audit` again:
+
+   ```bash
+   docker compose -f infra/docker-compose.yml -f infra/docker-compose.staging.yml exec -T \
+     -e ROLES_REQUIRED=1 postgres bash -s < infra/postgres/init/02-roles.sh
+   ```
+
 4. Apply any pending migrations if the backup was older:
 
    ```bash

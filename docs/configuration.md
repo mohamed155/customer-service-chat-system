@@ -43,7 +43,7 @@ The backend uses two PostgreSQL roles (ADR-004 §3), created by `infra/postgres/
 | Variable | Role | Read by | Secret |
 |----------|------|---------|--------|
 | `DATABASE_URL` | `app_runtime`: reads and writes rows only. No DDL, no `TRUNCATE`, owns nothing, `NOBYPASSRLS`, so Row-Level Security applies to it. | the server | yes |
-| `MIGRATION_DATABASE_URL` | `app_owner`: owns the schema and every table. | `server migrate` only (also test setup) | yes |
+| `MIGRATION_DATABASE_URL` | `app_owner`: owns the `public` schema and its tables. | `server migrate` only (also test setup) | yes |
 
 A third role, `app_platform`, has no password and no `DATABASE_URL`: it cannot log in. It owns the
 audited cross-tenant functions in the `xtenant` schema (see [Tenant Unit of Work](security/tenant-unit-of-work.md#the-audited-cross-tenant-path))
@@ -53,6 +53,11 @@ table. `02-roles.sh` creates it, because only a superuser can grant `BYPASSRLS`.
 privileges): migrations create the functions as `app_platform`, and tests check what `app_runtime`
 can see. Migration 0067 fails with a clear message when the role is missing; on an existing
 database run `just roles` (or the deployment runbook's role step) first.
+
+A fourth role, `app_audit`, cannot log in and has no members. It owns the `audit` schema and the
+audit chain tables, so neither the application nor a migration can rename or alter them
+([ADR-025](adr/0025-audit-chain-ownership.md)). `02-roles.sh` creates it and must have run before
+migration 0152; on an existing database run `just roles` (`ops/deploy.sh` does it).
 
 The server never runs migrations on startup. Run them as a separate step, before starting a new
 release: `cargo run -p server -- migrate` locally (or `sqlx migrate run --database-url
@@ -274,6 +279,7 @@ reads them. They control which test suites run and how failures are reported.
 |----------|---------|---------|
 | `REQUIRE_DB_TESTS` | Set to `1` to make database- and Redis-backed tests **fail** instead of silently skipping when the dependency is unreachable. **Required for any run whose result you intend to trust**; the CI gate sets it. | unset (tests self-skip) |
 | `MIGRATION_DATABASE_URL` | Test setup that needs the schema owner (applying migrations, `TRUNCATE` between tests) uses it, through `db::testing`; the code under test uses `DATABASE_URL` (`app_runtime`). Required when `REQUIRE_DB_TESTS=1`; otherwise falls back to `DATABASE_URL`. | unset |
+| `TEST_SUPERUSER_DATABASE_URL` | Tests only: the database superuser, used by `db::testing` to reset tables (`app_owner` cannot `TRUNCATE` the audit chain) and to simulate an attacker stronger than `app_owner`. Never set it on a deployed host. Required when `REQUIRE_DB_TESTS=1`. | unset |
 | `TEST_DATABASE_URL` | PostgreSQL connection string for live-dep tests. Read by `crates/server/tests/live_deps.rs`. | unset (suite skips) |
 | `TEST_REDIS_URL` | Redis connection string for live-dep tests. Read by `crates/server/tests/live_deps.rs`. | unset (suite skips) |
 | `LIVE_AI_OPENAI_KEY` | API key to opt into live-provider tests in `crates/server/tests/ai.rs`. Never commit a real key. | unset (suite skips) |

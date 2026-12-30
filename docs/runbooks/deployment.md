@@ -57,6 +57,14 @@ the cross-tenant functions) exist with the right attributes and grants. It fails
 container has no `APP_OWNER_PASSWORD` / `APP_RUNTIME_PASSWORD`. Migration 0067 needs `app_platform`,
 so a host must run this step before it deploys that release (the script does it every time).
 
+The release containing migration 0152 moves the audit chain tables to the `audit` schema
+([ADR-025](../adr/0025-audit-chain-ownership.md)). Update the host checkout to the release before
+deploying, so the deploy script runs the new `02-roles.sh`; otherwise the migration stops with a
+message naming the script and the old release keeps running. A host migrated by hand runs the
+script first. No data is rewritten, so there is nothing else to do. An image from before this
+release cannot run `server audit verify` against the migrated database, so after a rollback the
+nightly audit verification fails until the newer release is back.
+
 ## Run Modes
 
 One image, one binary, four run modes selected with `APP_RUN_MODE` (see
