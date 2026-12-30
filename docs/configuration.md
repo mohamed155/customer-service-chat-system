@@ -52,7 +52,11 @@ table. `02-roles.sh` creates it, because only a superuser can grant `BYPASSRLS`.
 `app_owner` switch to `app_platform` and `app_runtime` (`SET ROLE`, without inheriting their
 privileges): migrations create the functions as `app_platform`, and tests check what `app_runtime`
 can see. Migration 0067 fails with a clear message when the role is missing; on an existing
-database run `just roles` (or the deployment runbook's role step) first.
+database run `just roles` (or the deployment runbook's role step) first. That handover only moves
+objects created by a superuser; it preserves application-role ownership. On every run it also
+repairs the owners and explicit execution grants for `audit_chain_note_key()` and
+`audit_chain_append_row()` when migration 0144 has installed them, because both SECURITY DEFINER
+triggers must execute as `app_platform` to pass forced RLS on the audit-chain tables.
 
 The server never runs migrations on startup. Run them as a separate step, before starting a new
 release: `cargo run -p server -- migrate` locally (or `sqlx migrate run --database-url
