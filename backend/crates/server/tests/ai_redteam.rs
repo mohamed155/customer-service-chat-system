@@ -449,6 +449,7 @@ async fn provider_failure_publishes_fallback_completion_before_failure_once() {
     Mock::given(matchers::method("POST"))
         .and(matchers::path("/v1/chat/completions"))
         .respond_with(ResponseTemplate::new(503))
+        .with_priority(1)
         .mount(&provider)
         .await;
     let tenant = seed_tenant("Provider fallback realtime").await;

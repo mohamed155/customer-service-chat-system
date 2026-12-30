@@ -583,7 +583,6 @@ async fn provider_unavailable_fallback(
     let conversation_id = payload_conversation_id(payload).ok_or_else(|| {
         sqlx::Error::Protocol("missing conversation id in responder fallback payload".into())
     })?;
-    let generation_id = kernel::ids::new_id();
     let mut tx = db::UnitOfWork::begin_for_tenant(pool, tenant_id).await?;
     ports.escalation.lock_routing(&mut tx, tenant_id).await?;
     let state =
@@ -692,6 +691,7 @@ async fn provider_unavailable_fallback(
         );
     }
     if let Some(message_id) = message_id {
+        let generation_id = kernel::ids::new_id();
         ports.realtime.publish(
             tenant_id,
             crate::ports::AiRealtimeEvent::Completed(crate::ports::GenerationCompleted {
