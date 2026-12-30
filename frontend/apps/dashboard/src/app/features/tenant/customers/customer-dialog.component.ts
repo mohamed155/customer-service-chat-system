@@ -19,7 +19,7 @@ import {
   Validators,
 } from '@angular/forms';
 import {
-  ChannelIdentifier,
+  CustomerChannel,
   CreateCustomerPayload,
   CustomerDetail,
   UpdateCustomerPayload,
@@ -33,12 +33,18 @@ import { ApiError } from '../../../core/api/api.models';
 import { ErrorReferenceComponent } from '../../../shared/components/error-reference/error-reference.component';
 import { errorMessageKey, fieldErrorKey } from '../../../core/errors/error-message';
 import { marker } from '../../../core/i18n/marker';
-import { ownValue } from '../../../core/i18n/own-value';
+import { channelLabelKey } from '../../../core/i18n/labels';
 import { TranslocoPipe, provideTranslocoScope } from '@jsverse/transloco';
 
 export type CustomerDialogMode = 'create' | 'edit';
 
-const CHANNELS = ['email', 'phone', 'web_chat', 'whatsapp', 'telegram'] as const;
+const CHANNELS = [
+  'email',
+  'phone',
+  'web_chat',
+  'whatsapp',
+  'telegram',
+] as const satisfies readonly CustomerChannel[];
 
 /** What a form error says: a catalog key and the values its message needs. */
 export interface ErrorText {
@@ -116,15 +122,6 @@ function contactOrIdentifierValidator(control: AbstractControl): ValidationError
   return { contactOrIdentifier: text(marker('customers.dialog.errors.contactRequired')) };
 }
 
-/** Catalog keys (shared) of the channel names. */
-const CHANNEL_LABEL_KEYS: Readonly<Record<string, string>> = {
-  email: marker('channels.email'),
-  phone: marker('channels.phone'),
-  web_chat: marker('channels.web_chat'),
-  whatsapp: marker('channels.whatsapp'),
-  telegram: marker('channels.telegram'),
-};
-
 @Component({
   selector: 'app-customer-dialog',
   providers: [provideTranslocoScope('customers')],
@@ -183,6 +180,7 @@ const CHANNEL_LABEL_KEYS: Readonly<Record<string, string>> = {
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class CustomerDialogComponent {
+  protected readonly channelLabelKey = channelLabelKey;
   readonly mode = input<CustomerDialogMode>('create');
   readonly customer = input<CustomerDetail | null>(null);
   readonly conflictAnnouncement = input('');
@@ -193,8 +191,6 @@ export class CustomerDialogComponent {
   readonly update = output<UpdateCustomerPayload>();
 
   private readonly fb = inject(FormBuilder);
-
-  protected readonly channels = CHANNELS;
 
   protected readonly form = this.fb.group(
     {
@@ -277,11 +273,14 @@ export class CustomerDialogComponent {
     });
   }
 
-  protected channelLabel(channel: string): string {
-    return ownValue(CHANNEL_LABEL_KEYS, channel) ?? channel;
+  protected channelsForRow(index: number): readonly string[] {
+    const current = this.form.controls.identifiers.at(index)?.controls['channel']?.value;
+    return current && !CHANNELS.some((channel) => channel === current)
+      ? [...CHANNELS, current]
+      : CHANNELS;
   }
 
-  protected addIdentifier(channel: ChannelIdentifier['channel'] = 'email', identifier = ''): void {
+  protected addIdentifier(channel: string = 'email', identifier = ''): void {
     const group = this.fb.nonNullable.group(
       {
         channel: [channel, Validators.required],
@@ -509,7 +508,7 @@ export class CustomerDialogComponent {
           id != null && !!id.channel && !!id.identifier,
       )
       .map((id) => ({
-        channel: id.channel as ChannelIdentifier['channel'],
+        channel: id.channel,
         identifier: id.identifier,
       }));
 

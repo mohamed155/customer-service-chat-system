@@ -2,42 +2,22 @@ import { HttpParams } from '@angular/common/http';
 import { inject, Injectable } from '@angular/core';
 import { map, Observable } from 'rxjs';
 import { ApiListQuery, ApiResponse, PaginatedResponse } from './api.models';
+import type { components } from './generated/api';
 import { ApiService } from './api.service';
+
+type Schemas = components['schemas'];
 import {
   ConversationSummary,
   conversationSummaryFromWire,
-  ConversationSummaryWire,
   CreateCustomerPayload,
   createPayloadToWire,
   Customer,
   CustomerDetail,
   customerDetailFromWire,
-  CustomerDetailWire,
   customerFromWire,
-  CustomerWire,
   UpdateCustomerRequest,
   updatePayloadToWire,
 } from './tenant-api.models';
-
-interface CustomerListWireResponse {
-  readonly data: CustomerWire[];
-  readonly pagination: {
-    readonly next_cursor: string | null;
-    readonly has_more: boolean;
-  };
-}
-
-interface CustomerDetailWireResponse {
-  readonly data: CustomerDetailWire;
-}
-
-interface ConversationHistoryWireResponse {
-  readonly data: ConversationSummaryWire[];
-  readonly pagination: {
-    readonly next_cursor: string | null;
-    readonly has_more: boolean;
-  };
-}
 
 @Injectable({ providedIn: 'root' })
 export class CustomersApiService {
@@ -48,13 +28,16 @@ export class CustomersApiService {
     cursor?: string,
   ): Observable<ApiResponse<PaginatedResponse<Customer>>> {
     return this.api
-      .get<CustomerListWireResponse>('/tenant/customers', this.buildParams({ ...query, cursor }))
+      .get<Schemas['CustomerListResponse']>(
+        '/tenant/customers',
+        this.buildParams({ ...query, cursor }),
+      )
       .pipe(
         map(({ data, ...response }) => ({
           ...response,
           data: {
             items: data.data.map(customerFromWire),
-            nextCursor: data.pagination.next_cursor,
+            nextCursor: data.pagination.next_cursor ?? null,
             hasMore: data.pagination.has_more,
           },
         })),
@@ -62,7 +45,7 @@ export class CustomersApiService {
   }
 
   getCustomer(id: string): Observable<ApiResponse<CustomerDetail>> {
-    return this.api.get<CustomerDetailWireResponse>(`/tenant/customers/${id}`).pipe(
+    return this.api.get<Schemas['CustomerDetailResponse']>(`/tenant/customers/${id}`).pipe(
       map(({ data, ...response }) => ({
         ...response,
         data: customerDetailFromWire(data.data),
@@ -72,7 +55,7 @@ export class CustomersApiService {
 
   createCustomer(payload: CreateCustomerPayload): Observable<ApiResponse<CustomerDetail>> {
     const wirePayload = createPayloadToWire(payload);
-    return this.api.post<CustomerDetailWireResponse>('/tenant/customers', wirePayload).pipe(
+    return this.api.post<Schemas['CustomerDetailResponse']>('/tenant/customers', wirePayload).pipe(
       map(({ data, ...response }) => ({
         ...response,
         data: customerDetailFromWire(data.data),
@@ -85,29 +68,29 @@ export class CustomersApiService {
     payload: UpdateCustomerRequest,
   ): Observable<ApiResponse<CustomerDetail>> {
     const wirePayload = updatePayloadToWire(payload);
-    return this.api.patch<CustomerDetailWireResponse>(`/tenant/customers/${id}`, wirePayload).pipe(
-      map(({ data, ...response }) => ({
-        ...response,
-        data: customerDetailFromWire(data.data),
-      })),
-    );
+    return this.api
+      .patch<Schemas['CustomerDetailResponse']>(`/tenant/customers/${id}`, wirePayload)
+      .pipe(
+        map(({ data, ...response }) => ({
+          ...response,
+          data: customerDetailFromWire(data.data),
+        })),
+      );
   }
 
   getConversationHistory(
     id: string,
   ): Observable<ApiResponse<PaginatedResponse<ConversationSummary>>> {
-    return this.api
-      .get<ConversationHistoryWireResponse>(`/tenant/customers/${id}/conversations`)
-      .pipe(
-        map(({ data, ...response }) => ({
-          ...response,
-          data: {
-            items: data.data.map(conversationSummaryFromWire),
-            nextCursor: data.pagination.next_cursor,
-            hasMore: data.pagination.has_more,
-          },
-        })),
-      );
+    return this.api.get<Schemas['HistoryResponse']>(`/tenant/customers/${id}/conversations`).pipe(
+      map(({ data, ...response }) => ({
+        ...response,
+        data: {
+          items: data.data.map(conversationSummaryFromWire),
+          nextCursor: data.pagination.next_cursor ?? null,
+          hasMore: data.pagination.has_more,
+        },
+      })),
+    );
   }
 
   private buildParams(query: ApiListQuery): HttpParams {
