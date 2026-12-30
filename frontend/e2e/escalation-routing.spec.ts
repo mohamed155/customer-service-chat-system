@@ -459,11 +459,12 @@ test.describe('Escalation Routing', () => {
     }, testTenant);
 
     await page.goto('/tenant/team');
-    await expect(page.getByRole('heading', { name: /team|members/i })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Team', exact: true })).toBeVisible();
 
     await page.getByRole('button', { name: /skills/i }).click();
-    await expect(page.getByRole('heading', { name: /skills/i })).toBeVisible();
-    await expect(page.getByText('billing', { exact: true })).toBeVisible();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByText('billing', { exact: true })).toBeVisible();
   });
 
   test('Agent: escalated inbox filter narrows conversations', async ({ page }) => {

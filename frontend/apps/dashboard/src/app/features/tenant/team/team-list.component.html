@@ -301,7 +301,7 @@
 }
 
 @if (showSkillsManager()) {
-  <app-dialog-shell (close)="showSkillsManager.set(false)">
+  <app-dialog-shell [open]="true" (close)="showSkillsManager.set(false)">
     <app-skills-manager />
   </app-dialog-shell>
 }
