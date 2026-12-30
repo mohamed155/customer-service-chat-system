@@ -44,11 +44,22 @@ describe('TeamApiService', () => {
       'tenant/members',
       expect.objectContaining({ toString: expect.any(Function) }),
     );
+    expect(api.get.mock.calls[0]?.[1]?.toString()).toBe('status=active&limit=25');
     expect(result.data).toEqual({
       items: [{ ...member, role: 'agent', status: 'active' }],
       nextCursor: null,
       hasMore: true,
     });
+  });
+
+  it('uses an empty query for the default member list and propagates API errors', async () => {
+    api.get.mockReturnValue(of({ data: { items: [], nextCursor: null, hasMore: false } }));
+    await firstValueFrom(service.getMembers());
+    expect(api.get.mock.calls[0]?.[1]?.toString()).toBe('');
+
+    const error = { code: 'forbidden', message: 'Access denied', status: 403 };
+    api.get.mockReturnValue(throwError(() => error));
+    await expect(firstValueFrom(service.getMembers())).rejects.toEqual(error);
   });
 
   it('maps the member patch response, which has no skills or availability', async () => {
@@ -88,6 +99,13 @@ describe('TeamApiService', () => {
 
     expect(api.get).toHaveBeenCalledWith('tenant/members/invitations', expect.anything());
     expect(result.data.items[0]).toEqual(invitation);
+  });
+
+  it('passes invitation query parameters and normalizes a missing cursor', async () => {
+    api.get.mockReturnValue(of({ data: { items: [], hasMore: true } }));
+    const result = await firstValueFrom(service.getInvitations({ status: 'pending', limit: 15 }));
+    expect(api.get.mock.calls[0]?.[1]?.toString()).toBe('status=pending&limit=15');
+    expect(result.data).toEqual({ items: [], nextCursor: null, hasMore: true });
   });
 
   it('maps create invitation wire response', async () => {
@@ -130,6 +148,13 @@ describe('TeamApiService', () => {
     ).toBe('queued');
   });
 
+  it('revokes an invitation', async () => {
+    api.delete.mockReturnValue(of({ data: undefined }));
+    const result = await firstValueFrom(service.revokeInvitation('i-1'));
+    expect(api.delete).toHaveBeenCalledWith('tenant/members/invitations/i-1');
+    expect(result.data).toBeUndefined();
+  });
+
   it('unwraps GET /tenant/skills SkillListResponse', async () => {
     const skills: Schemas['Skill'][] = [
       { id: 's-1', name: 'billing', agentCount: 3 },
@@ -155,6 +180,13 @@ describe('TeamApiService', () => {
     const result = await firstValueFrom(service.renameSkill('s-1', { name: 'billing-v2' }));
     expect(api.patch).toHaveBeenCalledWith('tenant/skills/s-1', { name: 'billing-v2' });
     expect(result.data).toEqual(skill);
+  });
+
+  it('deletes a skill', async () => {
+    api.delete.mockReturnValue(of({ data: undefined }));
+    const result = await firstValueFrom(service.deleteSkill('s-1'));
+    expect(api.delete).toHaveBeenCalledWith('tenant/skills/s-1');
+    expect(result.data).toBeUndefined();
   });
 
   it('unwraps the member skills response envelope', async () => {

@@ -174,10 +174,7 @@ export interface InvitationPreview {
   readonly accountExists: boolean;
 }
 
-export interface AcceptInvitationRequest {
-  readonly displayName?: string | null;
-  readonly password?: string | null;
-}
+export type AcceptInvitationRequest = Schemas['AcceptInvitationPayload'];
 
 /** The sign-up body: the generated type, so a change of the contract is a type error here. */
 export type SignupRequest = Schemas['SignupRequest'];
