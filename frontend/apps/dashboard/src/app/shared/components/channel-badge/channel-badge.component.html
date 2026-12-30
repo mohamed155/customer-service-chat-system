@@ -3,4 +3,10 @@
 } @else {
   <span class="dot"></span>
 }
-<span>{{ label() | transloco }}</span>
+<span>
+  @if (labelKey(); as key) {
+    {{ key | transloco }}
+  } @else {
+    {{ channel() }}
+  }
+</span>

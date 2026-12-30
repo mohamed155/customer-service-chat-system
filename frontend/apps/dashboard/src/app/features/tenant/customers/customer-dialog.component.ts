@@ -19,7 +19,7 @@ import {
   Validators,
 } from '@angular/forms';
 import {
-  ChannelIdentifier,
+  CustomerChannel,
   CreateCustomerPayload,
   CustomerDetail,
   UpdateCustomerPayload,
@@ -38,7 +38,13 @@ import { TranslocoPipe, provideTranslocoScope } from '@jsverse/transloco';
 
 export type CustomerDialogMode = 'create' | 'edit';
 
-const CHANNELS = ['email', 'phone', 'web_chat', 'whatsapp', 'telegram'] as const;
+const CHANNELS = [
+  'email',
+  'phone',
+  'web_chat',
+  'whatsapp',
+  'telegram',
+] as const satisfies readonly CustomerChannel[];
 
 /** What a form error says: a catalog key and the values its message needs. */
 export interface ErrorText {
@@ -194,7 +200,10 @@ export class CustomerDialogComponent {
 
   private readonly fb = inject(FormBuilder);
 
-  protected readonly channels = CHANNELS;
+  protected readonly channels = computed(() => {
+    const existing = this.customer()?.identifiers.map((identifier) => identifier.channel) ?? [];
+    return [...new Set<string>([...CHANNELS, ...existing])];
+  });
 
   protected readonly form = this.fb.group(
     {
@@ -277,11 +286,11 @@ export class CustomerDialogComponent {
     });
   }
 
-  protected channelLabel(channel: string): string {
-    return ownValue(CHANNEL_LABEL_KEYS, channel) ?? channel;
+  protected channelLabelKey(channel: string): string | null {
+    return ownValue(CHANNEL_LABEL_KEYS, channel) ?? null;
   }
 
-  protected addIdentifier(channel: ChannelIdentifier['channel'] = 'email', identifier = ''): void {
+  protected addIdentifier(channel: string = 'email', identifier = ''): void {
     const group = this.fb.nonNullable.group(
       {
         channel: [channel, Validators.required],
@@ -509,7 +518,7 @@ export class CustomerDialogComponent {
           id != null && !!id.channel && !!id.identifier,
       )
       .map((id) => ({
-        channel: id.channel as ChannelIdentifier['channel'],
+        channel: id.channel,
         identifier: id.identifier,
       }));
 

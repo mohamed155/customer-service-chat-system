@@ -98,6 +98,57 @@ describe('CustomerDialogComponent', () => {
     expect(emailInput?.value).toBe('sara@example.com');
   });
 
+  it('keeps an unknown channel identifier when another identifier is edited', async () => {
+    const fixture = create('edit');
+    fixture.componentRef.setInput('customer', {
+      id: 'cust-unknown',
+      version: 1,
+      displayName: 'Sara Ali',
+      email: null,
+      phone: null,
+      channels: ['matrix'],
+      identifiers: [
+        { id: 'id-matrix', channel: 'matrix', identifier: '@sara:matrix.test' },
+        { id: 'id-email', channel: 'email', identifier: 'sara@example.com' },
+      ],
+      metadata: {},
+      legalHold: false,
+      legalHoldSince: null,
+      createdAt: '2026-07-13T10:00:00Z',
+      updatedAt: '2026-07-13T10:00:00Z',
+    });
+    await TestBed.compileComponents();
+    fixture.detectChanges();
+    let emitted: unknown = null;
+    fixture.componentInstance.update.subscribe((payload) => (emitted = payload));
+
+    const matrixSelect = fixture.nativeElement.querySelector(
+      'select[formControlName="channel"]',
+    ) as HTMLSelectElement;
+    expect(Array.from(matrixSelect.options).some((option) => option.value === 'matrix')).toBe(true);
+    expect(matrixSelect.value).toBe('matrix');
+    const emailInput = Array.from(
+      fixture.nativeElement.querySelectorAll(
+        '.identifier-row input',
+      ) as NodeListOf<HTMLInputElement>,
+    )[1];
+    emailInput.value = 'new@example.com';
+    emailInput.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+
+    const save = Array.from(
+      fixture.nativeElement.querySelectorAll('button') as NodeListOf<HTMLButtonElement>,
+    ).find((button) => button.textContent?.includes('Save changes'))!;
+    save.click();
+    fixture.detectChanges();
+    expect(emitted).toMatchObject({
+      identifiers: [
+        { channel: 'matrix', identifier: '@sara:matrix.test' },
+        { channel: 'email', identifier: 'new@example.com' },
+      ],
+    });
+  });
+
   it('validates required display name on submit', async () => {
     const fixture = create('create');
     await TestBed.compileComponents();
