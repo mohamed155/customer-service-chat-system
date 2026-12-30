@@ -1224,27 +1224,6 @@ export function notificationListFromWire(wire: Schemas['NotificationListResponse
 
 // ── Billing (T022) ───────────────────────────────────────────────────────────
 
-export type BillingPlanWire = Schemas['PlanDto'];
-
-export interface BillingPeriodWire {
-  readonly start: string;
-  readonly end: string;
-}
-
-export interface BillingMetricWire {
-  readonly used: number;
-  readonly allowance: number | null;
-  readonly percent: number | null;
-  readonly state: string;
-}
-
-export interface BillingUsageWire {
-  readonly tokens: BillingMetricWire;
-  readonly conversations: BillingMetricWire;
-}
-
-export type BillingOverviewWire = Schemas['BillingOverviewDto'];
-
 export interface BillingPlan {
   readonly id: string;
   readonly name: string;
@@ -1286,10 +1265,9 @@ export interface BillingOverview {
 
 // ── Platform billing types (T047) ─────────────────────────────────────────────
 
-export type PlatformPlanWire = BillingPlanWire;
 export type PlatformPlan = BillingPlan;
 
-function planFromWire(wire: BillingPlanWire): BillingPlan {
+function planFromWire(wire: Schemas['PlanDto']): BillingPlan {
   return {
     id: wire.id,
     name: wire.name,
@@ -1302,8 +1280,6 @@ function planFromWire(wire: BillingPlanWire): BillingPlan {
   };
 }
 
-export type PlatformSubscriptionRowWire = Schemas['SubscriptionRowDto'];
-
 export interface PlatformSubscriptionRow {
   readonly tenantId: string;
   readonly tenantName: string;
@@ -1314,12 +1290,12 @@ export interface PlatformSubscriptionRow {
   readonly explicit: boolean;
 }
 
-export function platformPlansFromWire(wire: BillingPlanWire[]): BillingPlan[] {
+export function platformPlansFromWire(wire: Schemas['PlanDto'][]): BillingPlan[] {
   return wire.map(planFromWire);
 }
 
 export function platformSubscriptionsFromWire(
-  wire: PlatformSubscriptionRowWire[],
+  wire: Schemas['SubscriptionRowDto'][],
 ): PlatformSubscriptionRow[] {
   return wire.map((s) => ({
     tenantId: s.tenant_id,
@@ -1332,7 +1308,7 @@ export function platformSubscriptionsFromWire(
   }));
 }
 
-export function billingOverviewFromWire(wire: BillingOverviewWire): BillingOverview {
+export function billingOverviewFromWire(wire: Schemas['BillingOverviewDto']): BillingOverview {
   return {
     plan: planFromWire(wire.plan),
     subscriptionStatus: wire.subscription_status,

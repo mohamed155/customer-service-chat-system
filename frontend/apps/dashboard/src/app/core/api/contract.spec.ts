@@ -13,16 +13,10 @@
 import type { components } from './generated/api';
 import type {
   AddMessageResponseWire,
-  BillingMetricWire,
-  BillingOverviewWire,
-  BillingPeriodWire,
-  BillingPlanWire,
-  BillingUsageWire,
   MessageAttachmentWire,
   MessageDeliveryWire,
   MessageWire,
   ParticipantWire,
-  PlatformSubscriptionRowWire,
 } from './tenant-api.models';
 type Schema = components['schemas'];
 
@@ -87,16 +81,10 @@ type AssertAll<T extends Record<keyof T, true>> = T;
 
 type Responses = {
   AddMessageResponse: Accepts<AddMessageResponseWire, Schema['AddMessageResponse']>;
-  BillingMetric: Accepts<BillingMetricWire, Schema['MetricUsageDto']>;
-  BillingOverview: Accepts<BillingOverviewWire, Schema['BillingOverviewDto']>;
-  BillingPeriod: Accepts<BillingPeriodWire, Schema['PeriodDto']>;
-  BillingPlan: Accepts<BillingPlanWire, Schema['PlanDto']>;
-  BillingUsage: Accepts<BillingUsageWire, Schema['UsageDto']>;
   MessageAttachment: Accepts<MessageAttachmentWire, Schema['AttachmentInfo']>;
   MessageDelivery: Accepts<MessageDeliveryWire, Schema['DeliveryInfo']>;
   Message: Accepts<MessageWire, Schema['Message']>;
   Participant: Accepts<ParticipantWire, Schema['Participant']>;
-  PlatformSubscriptionRow: Accepts<PlatformSubscriptionRowWire, Schema['SubscriptionRowDto']>;
 };
 
 // If this line fails to compile, the error says which key (which pair) is `false`.
