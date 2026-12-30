@@ -1164,11 +1164,7 @@ export function analyticsTimeseriesFromWire(
 
 // ── Notifications (spec 027) ──────────────────────────────────────────
 
-// The notification wire types are the generated ones: the backend's `NotificationDto` is camelCase,
-// unlike the snake_case conversation DTOs, and its pagination block is snake_case (`contract.spec.ts`
-// still pins the other hand-written wire types to the contract).
-export type NotificationWire = Schemas['NotificationDto'];
-export type NotificationListWire = Schemas['NotificationListResponse'];
+// NotificationDto is camelCase, while its pagination block is snake_case.
 
 export interface NotificationActor {
   readonly membershipId: string;
@@ -1188,7 +1184,7 @@ export interface NotificationEntry {
   readonly readAt: string | null;
 }
 
-export function notificationFromWire(wire: NotificationWire): NotificationEntry {
+export function notificationFromWire(wire: Schemas['NotificationDto']): NotificationEntry {
   return {
     id: wire.id,
     kind: wire.kind,
@@ -1208,7 +1204,7 @@ export function notificationFromWire(wire: NotificationWire): NotificationEntry 
   };
 }
 
-export function notificationListFromWire(wire: NotificationListWire): {
+export function notificationListFromWire(wire: Schemas['NotificationListResponse']): {
   items: NotificationEntry[];
   hasMore: boolean;
   nextCursor: string | null;

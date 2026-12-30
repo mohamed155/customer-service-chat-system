@@ -21,17 +21,9 @@ import type {
   MessageAttachmentWire,
   MessageDeliveryWire,
   MessageWire,
-  NotificationListWire,
-  NotificationWire,
   ParticipantWire,
   PlatformSubscriptionRowWire,
 } from './tenant-api.models';
-import type {
-  PlatformSummaryWire,
-  ProviderStatusWire,
-  SystemHealthWire,
-} from './platform-analytics.models';
-
 type Schema = components['schemas'];
 
 /**
@@ -103,13 +95,8 @@ type Responses = {
   MessageAttachment: Accepts<MessageAttachmentWire, Schema['AttachmentInfo']>;
   MessageDelivery: Accepts<MessageDeliveryWire, Schema['DeliveryInfo']>;
   Message: Accepts<MessageWire, Schema['Message']>;
-  Notification: Accepts<NotificationWire, Schema['NotificationDto']>;
-  NotificationList: Accepts<NotificationListWire, Schema['NotificationListResponse']>;
   Participant: Accepts<ParticipantWire, Schema['Participant']>;
   PlatformSubscriptionRow: Accepts<PlatformSubscriptionRowWire, Schema['SubscriptionRowDto']>;
-  PlatformSummary: Accepts<PlatformSummaryWire, Schema['PlatformUsageSummaryDto']>;
-  ProviderStatus: Accepts<ProviderStatusWire, Schema['ProviderStatusDto']>;
-  SystemHealth: Accepts<SystemHealthWire, Schema['SystemHealthDto']>;
 };
 
 // If this line fails to compile, the error says which key (which pair) is `false`.

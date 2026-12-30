@@ -3,11 +3,13 @@ import { inject, Injectable } from '@angular/core';
 import { map, Observable } from 'rxjs';
 import { ApiResponse } from '../../../core/api/api.models';
 import { ApiService } from '../../../core/api/api.service';
+import type { components } from '../../../core/api/generated/api';
 import {
   PlatformSummary,
-  PlatformSummaryWire,
   platformSummaryFromWire,
 } from '../../../core/api/platform-analytics.models';
+
+type Schemas = components['schemas'];
 
 @Injectable({ providedIn: 'root' })
 export class PlatformOverviewApiService {
@@ -21,7 +23,7 @@ export class PlatformOverviewApiService {
       if (query.to) params = params.set('to', query.to);
     }
     return this.api
-      .get<PlatformSummaryWire>('/platform/analytics/summary', params)
+      .get<Schemas['PlatformUsageSummaryDto']>('/platform/analytics/summary', params)
       .pipe(map(({ data, ...rest }) => ({ ...rest, data: platformSummaryFromWire(data) })));
   }
 }
