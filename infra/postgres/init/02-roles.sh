@@ -19,9 +19,10 @@
 #   - CI, against the plain Postgres service container (PGHOST/PGPASSWORD set, ROLES_REQUIRED=1);
 #   - an existing database, e.g. a local volume created before the roles existed or staging:
 #       docker compose ... exec -T -e ROLES_REQUIRED=1 postgres bash -s < infra/postgres/init/02-roles.sh
-#     On an existing database it hands superuser-created objects in `public` to app_owner, while
-#     preserving objects owned by application roles. It also repairs ownership and execution
-#     grants for the audit-chain SECURITY DEFINER triggers after migration 0144.
+#     On an existing database it hands superuser-created objects in `public` to app_owner, grants
+#     standard access only to untouched relations, and repairs the frozen set of historic table
+#     revokes. It also repairs ownership and execution grants for the audit-chain SECURITY DEFINER
+#     triggers after migration 0144.
 #
 # Passwords come from the environment (.env, see .env.example). There are deliberately no
 # defaults: if either is unset the roles are NOT created, so a stack started without them never
@@ -182,10 +183,79 @@ psql -v ON_ERROR_STOP=1 \
 	END
 	$$;
 
-	-- Tables that already exist are DML-accessible to the runtime role (migration 0066 does the
-	-- same, for databases whose roles were created elsewhere) ...
-	GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO app_runtime, app_platform;
-	GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO app_runtime, app_platform;
+	-- Migrations 0066/0067 cover pre-role databases and default privileges cover later objects.
+	-- For a pre-role database whose objects were handed over above, grant only relations that have
+	-- never had an explicit ACL. A migration REVOKE makes relacl non-NULL, which preserves it.
+	DO $$
+	DECLARE
+	  obj record;
+	BEGIN
+	  FOR obj IN
+	    SELECT c.relkind, format('%I.%I', n.nspname, c.relname) AS name
+	    FROM pg_class c
+	    JOIN pg_namespace n ON n.oid = c.relnamespace
+	    WHERE n.nspname = 'public'
+	      AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
+	      AND c.relowner = 'app_owner'::regrole
+	      AND c.relacl IS NULL
+	      AND NOT EXISTS (SELECT 1 FROM pg_depend d
+	                      WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid
+	                        AND d.deptype = 'e')
+	  LOOP
+	    EXECUTE format('GRANT SELECT, INSERT, UPDATE, DELETE ON %s TO app_runtime, app_platform', obj.name);
+	  END LOOP;
+
+	  -- Table-owned and identity sequences are not transferred in the ownership loop above.
+	  FOR obj IN
+	    SELECT format('%I.%I', n.nspname, c.relname) AS name
+	    FROM pg_class c
+	    JOIN pg_namespace n ON n.oid = c.relnamespace
+	    WHERE n.nspname = 'public'
+	      AND c.relkind = 'S'
+	      AND c.relowner = 'app_owner'::regrole
+	      AND c.relacl IS NULL
+	      AND NOT EXISTS (SELECT 1 FROM pg_depend d
+	                      WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid
+	                        AND d.deptype = 'e')
+	  LOOP
+	    EXECUTE format('GRANT USAGE, SELECT ON SEQUENCE %s TO app_runtime, app_platform', obj.name);
+	  END LOOP;
+	END
+	$$;
+
+	-- Closed repair list for the broad grants this script used to apply. Future migration revokes
+	-- belong in the migration itself; do not add them here. Check successful migration history so
+	-- old databases and databases that have not reached a listed migration are left alone.
+	DO $$
+	DECLARE
+	  repair record;
+	  migration_applied boolean;
+	BEGIN
+	  IF to_regclass('public._sqlx_migrations') IS NULL THEN
+	    RETURN;
+	  END IF;
+
+	  FOR repair IN
+	    SELECT * FROM (VALUES
+	      (76::bigint,  'secret_keks',       'DELETE', 'app_runtime'),
+	      (103::bigint, 'ai_model_prices',   'UPDATE', 'app_runtime'),
+	      (103::bigint, 'ai_model_prices',   'DELETE', 'app_runtime'),
+	      (143::bigint, 'audit_chain_heads', 'ALL',    'app_runtime'),
+	      (143::bigint, 'audit_chain_heads', 'DELETE', 'app_platform'),
+	      (143::bigint, 'audit_chain_links', 'ALL',    'app_runtime'),
+	      (143::bigint, 'audit_chain_links', 'UPDATE', 'app_platform'),
+	      (143::bigint, 'audit_chain_links', 'DELETE', 'app_platform')
+	    ) AS frozen(migration_version, relation_name, privilege, role_name)
+	  LOOP
+	    EXECUTE 'SELECT EXISTS (SELECT 1 FROM public._sqlx_migrations WHERE version = $1 AND success)'
+	      INTO migration_applied USING repair.migration_version;
+    IF migration_applied AND to_regclass(format('public.%I', repair.relation_name)) IS NOT NULL THEN
+	      EXECUTE format('REVOKE %s ON TABLE public.%I FROM %I',
+	                     repair.privilege, repair.relation_name, repair.role_name);
+	    END IF;
+	  END LOOP;
+	END
+	$$;
 
 	-- ... and so is everything migrations (run as app_owner) create later.
 	ALTER DEFAULT PRIVILEGES FOR ROLE app_owner IN SCHEMA public
