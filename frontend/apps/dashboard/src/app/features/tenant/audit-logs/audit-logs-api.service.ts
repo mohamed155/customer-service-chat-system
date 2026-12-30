@@ -3,7 +3,11 @@ import { inject, Injectable } from '@angular/core';
 import { map, Observable } from 'rxjs';
 import { ApiResponse } from '../../../core/api/api.models';
 import { ApiService } from '../../../core/api/api.service';
-import { AuditList, AuditListWire, auditListFromWire } from '../../../core/api/tenant-api.models';
+import type { components, operations } from '../../../core/api/generated/api';
+import { AuditList, auditListFromWire } from '../../../core/api/tenant-api.models';
+
+type Schemas = components['schemas'];
+type AuditQuery = NonNullable<operations['list_tenant_audit_logs']['parameters']['query']>;
 
 @Injectable({ providedIn: 'root' })
 export class AuditLogsApiService {
@@ -16,21 +20,29 @@ export class AuditLogsApiService {
     category?: string | null;
     actorId?: string | null;
   }): Observable<ApiResponse<AuditList>> {
-    return this.api.get<AuditListWire>('/tenant/audit-logs', this.buildParams(query)).pipe(
-      map(({ data, ...response }) => ({
-        ...response,
-        data: auditListFromWire(data),
-      })),
-    );
+    const params: AuditQuery = {
+      cursor: query.cursor ?? undefined,
+      from: query.from,
+      to: query.to,
+      category: query.category ?? undefined,
+      actor_id: query.actorId ?? undefined,
+    };
+    return this.api
+      .get<Schemas['AuditListResponse']>('/tenant/audit-logs', this.buildParams(params))
+      .pipe(
+        map(({ data, ...response }) => ({
+          ...response,
+          data: auditListFromWire(data),
+        })),
+      );
   }
 
-  private buildParams(query: Record<string, string | null | undefined>): HttpParams | undefined {
+  private buildParams(query: AuditQuery): HttpParams | undefined {
     let params = new HttpParams();
     let hasParam = false;
     for (const [key, value] of Object.entries(query)) {
       if (value !== null && value !== undefined && value !== '') {
-        const wireKey = key === 'actorId' ? 'actor_id' : key;
-        params = params.set(wireKey, value);
+        params = params.set(key, String(value));
         hasParam = true;
       }
     }

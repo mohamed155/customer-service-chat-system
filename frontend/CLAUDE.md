@@ -67,7 +67,7 @@
 - Shared components: `shared/components/audit-log-table/` (table with Time/Actor/Action/Target/Tenant columns, clickable rows, empty/loading states), `shared/components/audit-detail-drawer/` (drawer-right dialog with definition list and pretty-printed JSON metadata).
 - Tenant feature: `features/tenant/audit-logs/` — API service, SignalStore, component with category/date/actor filters.
 - Platform feature: `features/platform/audit-logs/` — same layout plus tenant filter and `showTenantColumn="true"`.
-- Wire types and mapper in `core/api/tenant-api.models.ts` (`AuditEntryWire`, `AuditListWire`, `auditListFromWire`).
+- Generated `AuditListResponse` schema and mapper in `core/api/tenant-api.models.ts` (`auditListFromWire`); arbitrary `details` JSON is retained as an object or wrapped under `value`.
 - Fixtures in `shared/fixtures/audit.fixtures.ts`.
 
 ## Integrations

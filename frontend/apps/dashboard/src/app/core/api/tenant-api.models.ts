@@ -3,7 +3,7 @@ import type { components } from './generated/api';
 
 type Schemas = components['schemas'];
 
-export type SlaBreachAnalyticsWire = Schemas['SlaBreachAnalytics'];
+export type SlaBreachAnalytics = Schemas['SlaBreachAnalytics'];
 
 export type TenantStatus = 'active' | 'suspended';
 
@@ -1005,22 +1005,6 @@ export function createConversationPayloadToWire(
 
 // ── Analytics models (spec 025) ──────────────────────────────────────────────
 
-export interface AnalyticsSummaryWire {
-  readonly range: { from: string; to: string };
-  readonly channel: string | null;
-  readonly conversation_volume: number;
-  readonly concluded_count: number;
-  readonly ai_resolution_rate: number | null;
-  readonly handoff_rate: number | null;
-  readonly avg_first_response_seconds: number | null;
-  readonly avg_response_seconds: number | null;
-  readonly satisfaction_avg: number | null;
-  readonly satisfaction_count: number;
-  readonly total_tokens: number;
-  readonly unattributed_tokens: number;
-  readonly channels: { channel: string; conversation_count: number; share: number }[];
-}
-
 export interface AnalyticsChannelShare {
   readonly channel: string;
   readonly conversationCount: number;
@@ -1043,20 +1027,6 @@ export interface AnalyticsSummary {
   readonly channels: AnalyticsChannelShare[];
 }
 
-export interface AnalyticsTimeseriesWire {
-  readonly range: { from: string; to: string };
-  readonly channel: string | null;
-  readonly days: {
-    readonly date: string;
-    readonly conversation_volume: number;
-    readonly ai_resolved: number;
-    readonly handed_off: number;
-    readonly satisfaction_avg: number | null;
-    readonly satisfaction_count: number;
-    readonly total_tokens: number;
-  }[];
-}
-
 export interface AnalyticsTimeseriesDay {
   readonly date: string;
   readonly conversationVolume: number;
@@ -1074,7 +1044,7 @@ export interface AnalyticsTimeseries {
 }
 
 function mapChannelShares(
-  channels: { channel: string; conversation_count: number; share: number }[],
+  channels: Schemas['AnalyticsSummaryDto']['channels'],
 ): AnalyticsChannelShare[] {
   return channels.map((c) => ({
     channel: c.channel,
@@ -1083,17 +1053,17 @@ function mapChannelShares(
   }));
 }
 
-export function analyticsSummaryFromWire(wire: AnalyticsSummaryWire): AnalyticsSummary {
+export function analyticsSummaryFromWire(wire: Schemas['AnalyticsSummaryDto']): AnalyticsSummary {
   return {
     range: wire.range,
-    channel: wire.channel,
+    channel: wire.channel ?? null,
     conversationVolume: wire.conversation_volume,
     concludedCount: wire.concluded_count,
-    aiResolutionRate: wire.ai_resolution_rate,
-    handoffRate: wire.handoff_rate,
-    avgFirstResponseSeconds: wire.avg_first_response_seconds,
-    avgResponseSeconds: wire.avg_response_seconds,
-    satisfactionAvg: wire.satisfaction_avg,
+    aiResolutionRate: wire.ai_resolution_rate ?? null,
+    handoffRate: wire.handoff_rate ?? null,
+    avgFirstResponseSeconds: wire.avg_first_response_seconds ?? null,
+    avgResponseSeconds: wire.avg_response_seconds ?? null,
+    satisfactionAvg: wire.satisfaction_avg ?? null,
     satisfactionCount: wire.satisfaction_count,
     totalTokens: wire.total_tokens,
     unattributedTokens: wire.unattributed_tokens,
@@ -1102,38 +1072,6 @@ export function analyticsSummaryFromWire(wire: AnalyticsSummaryWire): AnalyticsS
 }
 
 // ── Audit logs (spec 026) ──────────────────────────────────────────
-
-export interface AuditActorWire {
-  kind: string;
-  id: string | null;
-  display_name: string | null;
-  email: string | null;
-  is_platform_staff: boolean;
-  deleted: boolean;
-}
-
-export interface AuditEntryWire {
-  id: string;
-  action: string;
-  category: string;
-  actor: AuditActorWire;
-  resource_type: string;
-  resource_id: string;
-  tenant_id: string | null;
-  platform_access_session_id?: Schemas['AuditEntryDto']['platform_access_session_id'];
-  details: Record<string, unknown>;
-  created_at: string;
-}
-
-export interface AuditPaginationWire {
-  next_cursor: string | null;
-  has_more: boolean;
-}
-
-export interface AuditListWire {
-  data: AuditEntryWire[];
-  pagination: AuditPaginationWire;
-}
 
 export interface AuditActor {
   kind: string;
@@ -1167,7 +1105,18 @@ export interface AuditList {
   pagination: AuditPagination;
 }
 
-export function auditListFromWire(wire: AuditListWire): AuditList {
+function detailsRecord(details: unknown): Record<string, unknown> {
+  if (details === null || details === undefined) return {};
+  if (typeof details === 'object' && !Array.isArray(details)) {
+    const prototype = Object.getPrototypeOf(details);
+    if (prototype === Object.prototype || prototype === null) {
+      return Object.fromEntries(Object.entries(details));
+    }
+  }
+  return { value: details };
+}
+
+export function auditListFromWire(wire: Schemas['AuditListResponse']): AuditList {
   return {
     data: wire.data.map((entry) => ({
       id: entry.id,
@@ -1175,36 +1124,38 @@ export function auditListFromWire(wire: AuditListWire): AuditList {
       category: entry.category,
       actor: {
         kind: entry.actor.kind,
-        id: entry.actor.id,
-        displayName: entry.actor.display_name,
-        email: entry.actor.email,
+        id: entry.actor.id ?? null,
+        displayName: entry.actor.display_name ?? null,
+        email: entry.actor.email ?? null,
         isPlatformStaff: entry.actor.is_platform_staff,
         deleted: entry.actor.deleted,
       },
       resourceType: entry.resource_type,
       resourceId: entry.resource_id,
-      tenantId: entry.tenant_id,
+      tenantId: entry.tenant_id ?? null,
       platformAccessSessionId: entry.platform_access_session_id ?? null,
-      details: entry.details,
+      details: detailsRecord(entry.details),
       createdAt: entry.created_at,
     })),
     pagination: {
-      nextCursor: wire.pagination.next_cursor,
+      nextCursor: wire.pagination.next_cursor ?? null,
       hasMore: wire.pagination.has_more,
     },
   };
 }
 
-export function analyticsTimeseriesFromWire(wire: AnalyticsTimeseriesWire): AnalyticsTimeseries {
+export function analyticsTimeseriesFromWire(
+  wire: Schemas['AnalyticsTimeseriesDto'],
+): AnalyticsTimeseries {
   return {
     range: wire.range,
-    channel: wire.channel,
+    channel: wire.channel ?? null,
     days: wire.days.map((d) => ({
       date: d.date,
       conversationVolume: d.conversation_volume,
       aiResolved: d.ai_resolved,
       handedOff: d.handed_off,
-      satisfactionAvg: d.satisfaction_avg,
+      satisfactionAvg: d.satisfaction_avg ?? null,
       satisfactionCount: d.satisfaction_count,
       totalTokens: d.total_tokens,
     })),

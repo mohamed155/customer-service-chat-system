@@ -117,8 +117,8 @@ describe('OverviewStore', () => {
     }
     expect(store.summary().status).toBe('loading');
 
-    requests[0].flush({ data: SUMMARY_WIRE });
-    requests[1].flush({ data: TIMESERIES_WIRE });
+    requests[0].flush(SUMMARY_WIRE);
+    requests[1].flush(TIMESERIES_WIRE);
     requests[2].flush({
       data: [CONVERSATION_WIRE],
       pagination: { next_cursor: null, has_more: false },
@@ -172,8 +172,8 @@ describe('OverviewStore', () => {
 
     expect(store.canViewConversations()).toBe(false);
     http.expectNone(urlIs(CONVERSATIONS_URL));
-    http.expectOne(urlIs(SUMMARY_URL)).flush({ data: SUMMARY_WIRE });
-    http.expectOne(urlIs(TIMESERIES_URL)).flush({ data: TIMESERIES_WIRE });
+    http.expectOne(urlIs(SUMMARY_URL)).flush(SUMMARY_WIRE);
+    http.expectOne(urlIs(TIMESERIES_URL)).flush(TIMESERIES_WIRE);
     expect(store.recent().status).toBe('idle');
   });
 
@@ -188,7 +188,7 @@ describe('OverviewStore', () => {
   it('keeps one failing section from blanking the others', () => {
     const store = setup(['analytics.view', 'conversations.view']);
 
-    http.expectOne(urlIs(SUMMARY_URL)).flush({ data: SUMMARY_WIRE });
+    http.expectOne(urlIs(SUMMARY_URL)).flush(SUMMARY_WIRE);
     http
       .expectOne(urlIs(TIMESERIES_URL))
       .flush({ code: 'internal_error' }, { status: 500, statusText: 'Server Error' });
@@ -205,7 +205,7 @@ describe('OverviewStore', () => {
 
   it('retries only the failed section', () => {
     const store = setup(['analytics.view', 'conversations.view']);
-    http.expectOne(urlIs(SUMMARY_URL)).flush({ data: SUMMARY_WIRE });
+    http.expectOne(urlIs(SUMMARY_URL)).flush(SUMMARY_WIRE);
     http.expectOne(urlIs(TIMESERIES_URL)).flush({}, { status: 500, statusText: 'Server Error' });
     http.expectOne(urlIs(CONVERSATIONS_URL)).flush({
       data: [],
@@ -215,7 +215,7 @@ describe('OverviewStore', () => {
     store.retryTimeseries();
 
     expect(store.timeseries().status).toBe('loading');
-    http.expectOne(urlIs(TIMESERIES_URL)).flush({ data: TIMESERIES_WIRE });
+    http.expectOne(urlIs(TIMESERIES_URL)).flush(TIMESERIES_WIRE);
     expect(store.timeseries().status).toBe('ready');
     http.expectNone(urlIs(SUMMARY_URL));
     http.expectNone(urlIs(CONVERSATIONS_URL));
@@ -225,12 +225,10 @@ describe('OverviewStore', () => {
     const store = setup(['analytics.view']);
     http
       .expectOne(urlIs(SUMMARY_URL))
-      .flush({ data: { ...SUMMARY_WIRE, conversation_volume: 0, channels: [] } });
+      .flush({ ...SUMMARY_WIRE, conversation_volume: 0, channels: [] });
     http.expectOne(urlIs(TIMESERIES_URL)).flush({
-      data: {
-        ...TIMESERIES_WIRE,
-        days: [{ ...TIMESERIES_WIRE.days[0], conversation_volume: 0 }],
-      },
+      ...TIMESERIES_WIRE,
+      days: [{ ...TIMESERIES_WIRE.days[0], conversation_volume: 0 }],
     });
 
     expect(store.channelsEmpty()).toBe(true);
@@ -239,8 +237,8 @@ describe('OverviewStore', () => {
 
   it('drops the old workspace and loads the new one on a tenant switch', () => {
     const store = setup(['analytics.view', 'conversations.view'], 'tenant-a');
-    http.expectOne(urlIs(SUMMARY_URL)).flush({ data: SUMMARY_WIRE });
-    http.expectOne(urlIs(TIMESERIES_URL)).flush({ data: TIMESERIES_WIRE });
+    http.expectOne(urlIs(SUMMARY_URL)).flush(SUMMARY_WIRE);
+    http.expectOne(urlIs(TIMESERIES_URL)).flush(TIMESERIES_WIRE);
     http.expectOne(urlIs(CONVERSATIONS_URL)).flush({
       data: [CONVERSATION_WIRE],
       pagination: { next_cursor: null, has_more: false },
