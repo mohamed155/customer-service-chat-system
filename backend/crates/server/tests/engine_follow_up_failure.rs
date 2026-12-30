@@ -552,8 +552,11 @@ async fn a_failed_follow_up_retries_with_the_stored_tool_result_without_reexecut
     assert_eq!(tool_status, "succeeded");
     sqlx::query("UPDATE outbox_events SET available_at = now() WHERE event_type = 'ai.tool_decision' AND payload->>'toolRequestId' = $1")
         .bind(tool_request_id.to_string()).execute(&db::testing::seed_pool()).await.unwrap();
+    // The forced server errors opened the provider circuit breaker, which would refuse the
+    // retry for 30 seconds. A fresh state stands for the breaker having closed again.
+    let recovered = wiremock_state(pool.clone(), &openai_mock.uri());
     assert!(
-        process_agent_responder_once(&pool, &state.ai, &state.ai_ports())
+        process_agent_responder_once(&pool, &recovered.ai, &recovered.ai_ports())
             .await
             .unwrap()
     );
