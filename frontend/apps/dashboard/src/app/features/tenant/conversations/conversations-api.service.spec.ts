@@ -100,8 +100,20 @@ describe('ConversationsApiService', () => {
 
   describe('listAssignableMembers', () => {
     it('calls GET /tenant/members and returns the page items', async () => {
-      const members = [{ id: 'm1', displayName: 'Alice' }];
-      api.get.mockReturnValue(of({ data: { items: members, nextCursor: null, hasMore: false } }));
+      const members = [
+        {
+          id: 'm1',
+          userId: 'u1',
+          displayName: 'Alice',
+          email: 'alice@test.com',
+          role: 'agent',
+          status: 'active',
+          joinedAt: '2026-01-01T00:00:00Z',
+          skills: [{ id: 's1', name: 'billing', agentCount: 1 }],
+          availability: 'available',
+        },
+      ];
+      api.get.mockReturnValue(of({ data: { items: members, hasMore: false } }));
 
       const result = await firstValueFrom(service.listAssignableMembers());
 

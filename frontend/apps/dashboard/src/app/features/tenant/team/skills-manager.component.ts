@@ -124,7 +124,7 @@ export class SkillsManagerComponent {
   addSkill(name: string): void {
     const trimmed = name.trim();
     if (!trimmed) return;
-    this.api.createSkill(trimmed).subscribe({
+    this.api.createSkill({ name: trimmed }).subscribe({
       next: (res) => {
         this.skills.update((list) => [...list, res.data]);
       },
@@ -135,7 +135,7 @@ export class SkillsManagerComponent {
     this.editingId.set(null);
     const trimmed = name.trim();
     if (!trimmed) return;
-    this.api.renameSkill(id, trimmed).subscribe({
+    this.api.renameSkill(id, { name: trimmed }).subscribe({
       next: (res) => {
         this.skills.update((list) => list.map((s) => (s.id === id ? res.data : s)));
       },
