@@ -120,7 +120,7 @@ pub async fn handle(
     // Self-harm gets the safety text even when it is escalated, so the customer is not left
     // with silence until somebody picks the conversation up.
     let reply = if safe_reply || category == AbuseCategory::SelfHarm {
-        let reply_id = conversations::queries::insert_fallback_in_tx(
+        let (reply_id, _) = conversations::queries::insert_fallback_in_tx(
             &mut tx,
             tenant_id,
             conversation_id,

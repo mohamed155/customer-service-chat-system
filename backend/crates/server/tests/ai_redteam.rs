@@ -476,8 +476,8 @@ async fn provider_failure_publishes_fallback_completion_before_failure_once() {
     .await
     .expect("provider failure is handled by fallback");
 
-    let stored: (Uuid, String) = sqlx::query_as(
-        "SELECT id, body FROM messages WHERE tenant_id = $1 AND conversation_id = $2 AND kind = 'system' ORDER BY seq DESC LIMIT 1",
+    let stored: (Uuid, String, chrono::DateTime<chrono::Utc>) = sqlx::query_as(
+        "SELECT id, body, created_at FROM messages WHERE tenant_id = $1 AND conversation_id = $2 AND kind = 'system' ORDER BY seq DESC LIMIT 1",
     )
     .bind(tenant)
     .bind(conversation)
@@ -492,11 +492,16 @@ async fn provider_failure_publishes_fallback_completion_before_failure_once() {
                     "completed",
                     payload.message["id"].clone(),
                     payload.message["body"].clone(),
+                    payload.message["createdAt"].clone(),
                     payload.generation_id,
                 )),
-                escalations::model::ConversationAiEvent::Failed(payload) => {
-                    observed.push(("failed", Value::Null, Value::Null, payload.generation_id))
-                }
+                escalations::model::ConversationAiEvent::Failed(payload) => observed.push((
+                    "failed",
+                    Value::Null,
+                    Value::Null,
+                    Value::Null,
+                    payload.generation_id,
+                )),
                 _ => {}
             }
         }
@@ -509,8 +514,9 @@ async fn provider_failure_publishes_fallback_completion_before_failure_once() {
     assert_eq!(observed[0].0, "completed");
     assert_eq!(observed[0].1, json!(stored.0));
     assert_eq!(observed[0].2, json!(stored.1));
+    assert_eq!(observed[0].3, json!(stored.2));
     assert_eq!(observed[1].0, "failed");
-    assert_eq!(observed[0].3, observed[1].3);
+    assert_eq!(observed[0].4, observed[1].4);
 }
 
 #[tokio::test]

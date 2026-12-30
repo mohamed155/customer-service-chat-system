@@ -94,12 +94,19 @@ impl WidgetEventStream {
                         } else {
                             "assistant"
                         };
+                        let created_at = payload.message["createdAt"]
+                            .as_str()
+                            .map(str::to_owned)
+                            .unwrap_or_else(|| {
+                                chrono::Utc::now()
+                                    .to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true)
+                            });
                         let msg_view = serde_json::json!({
                             "id": payload.message["id"],
                             "sender": sender,
                             "senderDisplayName": null,
                             "body": payload.message["body"],
-                            "createdAt": payload.message["createdAt"],
+                            "createdAt": created_at,
                         });
                         let data = serde_json::json!({
                             "message": msg_view,
@@ -154,6 +161,41 @@ impl WidgetEventStream {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn completed_reply_without_a_timestamp_has_a_valid_widget_timestamp() {
+        let conversation_id = Uuid::now_v7();
+        let stream = WidgetEventStream {
+            inner: BroadcastStream::new(tokio::sync::broadcast::channel(1).1),
+            conversation_id,
+            team_online: false,
+            seq: 0,
+        };
+        let event = escalations::presence::Event::ConversationAi(
+            escalations::model::ConversationAiEvent::Completed(
+                escalations::model::ConversationAiCompleted {
+                    conversation_id,
+                    generation_id: Uuid::now_v7(),
+                    message: serde_json::json!({
+                        "id": Uuid::now_v7(),
+                        "kind": "ai",
+                        "body": "How can I help?",
+                    }),
+                },
+            ),
+        );
+
+        let (event_type, payload) = stream
+            .filter_and_map(&event)
+            .expect("AI reply is projected");
+        assert_eq!(event_type, "message.created");
+        let value: serde_json::Value = serde_json::from_str(&payload).expect("valid JSON");
+        assert_eq!(value["message"]["sender"], "assistant");
+        let created_at = value["message"]["createdAt"]
+            .as_str()
+            .expect("timestamp string");
+        chrono::DateTime::parse_from_rfc3339(created_at).expect("valid RFC 3339 timestamp");
+    }
 
     #[test]
     fn completed_fallback_is_projected_once_only_to_its_conversation() {

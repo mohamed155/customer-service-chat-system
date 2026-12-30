@@ -1497,8 +1497,8 @@ pub async fn run_generation(
                     !matches!(status.as_str(), "resolved" | "closed")
                         && handling.as_deref() != Some("human")
                 });
-                let fallback_mid = if active {
-                    let fallback_mid = conversations::queries::insert_fallback_in_tx(
+                let fallback = if active {
+                    let (message_id, created_at) = conversations::queries::insert_fallback_in_tx(
                         &mut tx,
                         tenant_id,
                         conversation_id,
@@ -1510,7 +1510,7 @@ pub async fn run_generation(
                             &mut tx,
                             tenant_id,
                             conversation_id,
-                            fallback_mid,
+                            message_id,
                         )
                         .await?;
                     }
@@ -1576,7 +1576,7 @@ pub async fn run_generation(
                             crate::ports::AiRealtimeEvent::ToolRequestUpdated(updated_ev),
                         );
                     }
-                    Some(fallback_mid)
+                    Some((message_id, created_at))
                 } else {
                     None
                 };
@@ -1593,12 +1593,12 @@ pub async fn run_generation(
                     tracing::error!(%e, "engine: fallback tx commit failed");
                     e
                 })?;
-                Ok::<_, sqlx::Error>(fallback_mid)
+                Ok::<_, sqlx::Error>(fallback)
             }
             .await;
             let fallback_ok = fallback_result.is_ok();
-            let fallback_mid = match fallback_result {
-                Ok(fallback_mid) => fallback_mid,
+            let fallback = match fallback_result {
+                Ok(fallback) => fallback,
                 Err(e) => {
                     tracing::error!(%e, "engine: fallback insert itself failed");
                     None
@@ -1648,7 +1648,7 @@ pub async fn run_generation(
                 ));
             }
 
-            if let Some(message_id) = fallback_mid {
+            if let Some((message_id, created_at)) = fallback {
                 ports.realtime.publish(
                     tenant_id,
                     crate::ports::AiRealtimeEvent::Completed(crate::ports::GenerationCompleted {
@@ -1658,7 +1658,7 @@ pub async fn run_generation(
                             "id": message_id,
                             "kind": "system",
                             "body": fallback_body,
-                            "createdAt": chrono::Utc::now(),
+                            "createdAt": created_at,
                         }),
                     }),
                 );

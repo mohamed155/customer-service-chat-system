@@ -405,10 +405,10 @@ pub async fn insert_fallback_in_tx(
     tenant_id: Uuid,
     conversation_id: Uuid,
     body: &str,
-) -> sqlx::Result<Uuid> {
-    let id: Uuid = sqlx::query_scalar(
+) -> sqlx::Result<(Uuid, chrono::DateTime<chrono::Utc>)> {
+    let message = sqlx::query_as(
         "INSERT INTO messages (tenant_id, conversation_id, kind, body) \
-         VALUES ($1, $2, 'system', $3) RETURNING id",
+         VALUES ($1, $2, 'system', $3) RETURNING id, created_at",
     )
     .bind(tenant_id)
     .bind(conversation_id)
@@ -425,7 +425,7 @@ pub async fn insert_fallback_in_tx(
     .execute(&mut **tx)
     .await?;
 
-    Ok(id)
+    Ok(message)
 }
 
 pub async fn summary_history(

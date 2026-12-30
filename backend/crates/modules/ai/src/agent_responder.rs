@@ -592,8 +592,8 @@ async fn provider_unavailable_fallback(
         !matches!(status.as_str(), "resolved" | "closed") && handling.as_deref() != Some("human")
     });
     let mut cancelled = Vec::new();
-    let message_id = if active {
-        let message_id = conversations::queries::insert_fallback_in_tx(
+    let fallback = if active {
+        let (message_id, created_at) = conversations::queries::insert_fallback_in_tx(
             &mut tx, tenant_id, conversation_id,
             "I'm sorry — I'm having trouble responding right now. A team member will follow up shortly.",
         ).await?;
@@ -657,7 +657,7 @@ async fn provider_unavailable_fallback(
             .tools
             .cancel_pending(&mut tx, tenant_id, conversation_id)
             .await?;
-        Some(message_id)
+        Some((message_id, created_at))
     } else {
         None
     };
@@ -690,7 +690,7 @@ async fn provider_unavailable_fallback(
             }),
         );
     }
-    if let Some(message_id) = message_id {
+    if let Some((message_id, created_at)) = fallback {
         let generation_id = kernel::ids::new_id();
         ports.realtime.publish(
             tenant_id,
@@ -701,7 +701,7 @@ async fn provider_unavailable_fallback(
                     "id": message_id,
                     "kind": "system",
                     "body": "I'm sorry — I'm having trouble responding right now. A team member will follow up shortly.",
-                    "createdAt": chrono::Utc::now(),
+                    "createdAt": created_at,
                 }),
             }),
         );
