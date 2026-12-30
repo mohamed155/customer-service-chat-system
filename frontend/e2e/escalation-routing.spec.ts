@@ -66,6 +66,7 @@ function makeConversation(
   const now = new Date().toISOString();
   return {
     id,
+    version: 1,
     customer,
     channel,
     status: 'open',
@@ -73,6 +74,9 @@ function makeConversation(
     last_message: null,
     last_activity_at: now,
     created_at: now,
+    awaiting_ai_decision: false,
+    legal_hold: false,
+    legal_hold_since: null,
     participants: [{ type: 'customer', id: customer.id, display_name: customer.display_name }],
     escalation: null,
   };
@@ -168,6 +172,24 @@ async function installEscalationApi(page: Page) {
     const method = route.request().method();
 
     if (path === '/me') return json(route, agentAIdentity());
+    if (path === '/tenant/members' && method === 'GET')
+      return json(route, {
+        items: [
+          {
+            id: AGENT_A_MEMBERSHIP,
+            userId: 'user-agent-a',
+            displayName: 'Agent A',
+            email: 'agent-a@test.com',
+            role: 'agent',
+            status: 'active',
+            joinedAt: new Date().toISOString(),
+            skills: skillsStore,
+            availability: 'available',
+          },
+        ],
+        nextCursor: null,
+        hasMore: false,
+      });
     if (path === '/tenant/routing/capacity' && method === 'GET')
       return json(route, routingCapacity());
 
@@ -349,6 +371,10 @@ async function installEscalationApi(page: Page) {
     }
 
     const convDetail = path.match(/^\/tenant\/conversations\/([^/]+)$/);
+    if (/^\/tenant\/conversations\/[^/]+\/messages$/.test(path) && method === 'GET')
+      return json(route, { data: [], pagination: { next_cursor: null, has_more: false } });
+    if (/^\/tenant\/conversations\/[^/]+\/tool-activity$/.test(path) && method === 'GET')
+      return json(route, { items: [] });
     if (convDetail && method === 'GET') {
       const conv = conversations.find((c) => c.id === convDetail[1]);
       if (!conv) return json(route, { error: { message: 'not found' } }, 404);
