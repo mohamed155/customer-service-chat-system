@@ -318,49 +318,15 @@ export interface ConversationDetail extends Conversation {
   readonly legalHoldSince: string | null;
 }
 
-export interface RequiredSkillRef {
-  readonly id: string | null;
-  readonly name: string;
-}
+export type EscalationStatus = Schemas['EscalationStatus'];
 
-export type EscalationStatus = 'queued' | 'assigned' | 'closed';
+export type RoutingReason = Schemas['RoutingReason'];
 
-export type RoutingReason =
-  'skill_match' | 'load_fallback' | 'manual_claim' | 'queue_auto' | 'manual_reassignment';
+export type Escalation = Schemas['Escalation'];
 
-export interface RoutingInfo {
-  readonly reason: RoutingReason;
-  readonly matchedSkills: string[];
-  readonly assignedMembershipId: string;
-  readonly assignedAt: string;
-}
+export type QueueEntry = Schemas['QueueEntry'];
 
-export interface Escalation {
-  readonly id: string;
-  readonly conversationId: string;
-  readonly reason: string;
-  readonly requiredSkills: RequiredSkillRef[];
-  readonly status: EscalationStatus;
-  readonly routing: RoutingInfo | null;
-  readonly escalatedAt: string;
-  readonly closedAt: string | null;
-}
-
-export interface QueueEntry {
-  readonly escalation: Escalation;
-  readonly conversation: {
-    readonly id: string;
-    readonly channel: string;
-    readonly customer: { readonly id: string; readonly name: string };
-  };
-  readonly waitingSeconds: number;
-}
-
-export interface Skill {
-  readonly id: string;
-  readonly name: string;
-  readonly agentCount: number;
-}
+export type Skill = Schemas['Skill'];
 
 export function skillFromWire(wire: Schemas['Skill']): Skill {
   return { id: wire.id, name: wire.name, agentCount: wire.agentCount };
@@ -437,36 +403,6 @@ export type MessageWire = Schemas['Message'];
 
 export interface ConversationDetailEscalation extends ConversationDetail {
   readonly escalation: Escalation | null;
-}
-
-export interface EscalationAssignedEvent {
-  readonly v: number;
-  readonly escalationId: string;
-  readonly conversationId: string;
-  readonly reason: string;
-  readonly routingReason: RoutingReason;
-  readonly matchedSkills: string[];
-  readonly assignedAt: string;
-}
-
-export interface EscalationQueuedEvent {
-  readonly v: number;
-  readonly escalationId: string;
-  readonly conversationId: string;
-  readonly escalatedAt: string;
-  readonly requiredSkills: string[];
-}
-
-export interface EscalationRemovedEvent {
-  readonly v: number;
-  readonly escalationId: string;
-  readonly cause: string;
-}
-
-export interface AvailabilityChangedEvent {
-  readonly v: number;
-  readonly membershipId: string;
-  readonly state: AvailabilityState;
 }
 
 // AI conversation SSE event types (from contracts/ai-events-sse.md)

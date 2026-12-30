@@ -57,7 +57,7 @@ export class AvailabilityToggleComponent {
       ?.events()
       .pipe(filter((e) => e.event === 'availability.changed'))
       .subscribe((e) => {
-        const data = JSON.parse(e.data);
+        const data = JSON.parse(e.data) as Schemas['AvailabilityChangedEvent'];
         this.state.set(data.state);
       });
   }

@@ -215,7 +215,7 @@ async function installEscalationApi(page: Page) {
         agentCount: 0,
       };
       skillsStore.push(skill);
-      return json(route, { data: skill }, 201);
+      return json(route, skill, 201);
     }
     const skillMatch = path.match(/^\/tenant\/skills\/([^/]+)$/);
     if (skillMatch && method === 'PATCH') {
@@ -223,39 +223,38 @@ async function installEscalationApi(page: Page) {
       const skill = skillsStore.find((s) => s.id === skillMatch[1]);
       if (!skill) return json(route, { error: { message: 'not found' } }, 404);
       skill.name = body.name;
-      return json(route, { data: skill });
+      return json(route, skill);
     }
     if (skillMatch && method === 'DELETE') {
       const idx = skillsStore.findIndex((s) => s.id === skillMatch[1]);
       if (idx === -1) return json(route, { error: { message: 'not found' } }, 404);
       skillsStore.splice(idx, 1);
-      return json(route, null, 204);
+      return route.fulfill({ status: 204 });
     }
     const memberSkillsMatch = path.match(/^\/tenant\/members\/([^/]+)\/skills$/);
     if (memberSkillsMatch && method === 'PUT') {
-      return json(route, { data: null });
+      return json(route, { data: skillsStore });
     }
+
+    if (path === '/tenant/members/invitations' && method === 'GET')
+      return json(route, { items: [], nextCursor: null, hasMore: false });
 
     // Availability
     if (path === '/tenant/availability/me' && method === 'GET') {
       const state = availabilityStore[AGENT_A_MEMBERSHIP] || 'away';
       return json(route, {
-        data: {
-          membershipId: AGENT_A_MEMBERSHIP,
-          state,
-          stateChangedAt: state === 'available' ? new Date().toISOString() : null,
-        },
+        membershipId: AGENT_A_MEMBERSHIP,
+        state,
+        stateChangedAt: state === 'available' ? new Date().toISOString() : null,
       });
     }
     if (path === '/tenant/availability/me' && method === 'PUT') {
       const body = route.request().postDataJSON() as { state: AvailabilityState };
       availabilityStore[AGENT_A_MEMBERSHIP] = body.state;
       return json(route, {
-        data: {
-          membershipId: AGENT_A_MEMBERSHIP,
-          state: body.state,
-          stateChangedAt: new Date().toISOString(),
-        },
+        membershipId: AGENT_A_MEMBERSHIP,
+        state: body.state,
+        stateChangedAt: new Date().toISOString(),
       });
     }
 
@@ -272,7 +271,7 @@ async function installEscalationApi(page: Page) {
           },
           waitingSeconds: Math.floor((Date.now() - new Date(e.escalatedAt).getTime()) / 1000),
         })),
-        pagination: { next_cursor: null, has_more: false },
+        pagination: { nextCursor: null, hasMore: false },
       });
     }
 
@@ -298,7 +297,7 @@ async function installEscalationApi(page: Page) {
         assignedMembershipId: AGENT_A_MEMBERSHIP,
         assignedAt: new Date().toISOString(),
       };
-      return json(route, { data: esc });
+      return json(route, esc);
     }
 
     const escalateMatch = path.match(/^\/tenant\/conversations\/([^/]+)\/escalate$/);
@@ -484,12 +483,19 @@ test.describe('Escalation Routing', () => {
     }, testTenant);
 
     await page.goto('/tenant/team');
-    await expect(page.getByRole('heading', { name: /team|members/i })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Team', exact: true })).toBeVisible();
 
-    const skillsSection = page.getByText(/skill/i);
-    if (await skillsSection.isVisible().catch(() => false)) {
-      await expect(skillsSection).toBeVisible();
-    }
+    await page.getByRole('button', { name: /skills/i }).click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByText('billing', { exact: true })).toBeVisible();
+    await dialog.getByRole('button', { name: 'Rename skill billing' }).click();
+    const renameInput = dialog.locator('.skill-item input');
+    await expect(renameInput).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
   });
 
   test('Agent: escalated inbox filter narrows conversations', async ({ page }) => {

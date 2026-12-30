@@ -68,7 +68,12 @@
   "skills": {
     "title": "Skill Catalog",
     "newPlaceholder": "New skill name",
+    "add": "Add skill",
     "agents": "{count, plural, one {# agent} other {# agents}}",
+    "duplicate": "A skill with this name already exists.",
+    "loading": "Loading skills…",
+    "retry": "Try again",
+    "renameLabel": "Rename skill {name}",
     "deleteLabel": "Delete skill {name}",
     "empty": "No skills defined yet."
   },
