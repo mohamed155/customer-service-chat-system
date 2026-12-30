@@ -89,9 +89,14 @@ impl WidgetEventStream {
                         Some(("ai.delta", serde_json::to_string(&data).unwrap_or_default()))
                     }
                     escalations::model::ConversationAiEvent::Completed(payload) => {
+                        let sender = if payload.message["kind"] == "system" {
+                            "system"
+                        } else {
+                            "assistant"
+                        };
                         let msg_view = serde_json::json!({
                             "id": payload.message["id"],
-                            "sender": "assistant",
+                            "sender": sender,
                             "senderDisplayName": null,
                             "body": payload.message["body"],
                             "createdAt": chrono::Utc::now(),

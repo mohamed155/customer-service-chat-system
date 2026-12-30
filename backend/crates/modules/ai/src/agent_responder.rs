@@ -583,6 +583,7 @@ async fn provider_unavailable_fallback(
     let conversation_id = payload_conversation_id(payload).ok_or_else(|| {
         sqlx::Error::Protocol("missing conversation id in responder fallback payload".into())
     })?;
+    let generation_id = kernel::ids::new_id();
     let mut tx = db::UnitOfWork::begin_for_tenant(pool, tenant_id).await?;
     ports.escalation.lock_routing(&mut tx, tenant_id).await?;
     let state =
@@ -592,7 +593,7 @@ async fn provider_unavailable_fallback(
         !matches!(status.as_str(), "resolved" | "closed") && handling.as_deref() != Some("human")
     });
     let mut cancelled = Vec::new();
-    if active {
+    let message_id = if active {
         let message_id = conversations::queries::insert_fallback_in_tx(
             &mut tx, tenant_id, conversation_id,
             "I'm sorry — I'm having trouble responding right now. A team member will follow up shortly.",
@@ -657,7 +658,10 @@ async fn provider_unavailable_fallback(
             .tools
             .cancel_pending(&mut tx, tenant_id, conversation_id)
             .await?;
-    }
+        Some(message_id)
+    } else {
+        None
+    };
     let dead: bool =
         sqlx::query_scalar("SELECT xtenant.ai_responder_outbox_dead_letter($1, $2, $3)")
             .bind(event_id)
@@ -687,15 +691,46 @@ async fn provider_unavailable_fallback(
             }),
         );
     }
-    if active {
+    if let Some(message_id) = message_id {
+        if let Some(trigger_message_id) = payload
+            .get("message_id")
+            .or_else(|| payload.get("messageId"))
+            .and_then(|value| value.as_str())
+            .and_then(|value| Uuid::parse_str(value).ok())
+        {
+            ports.realtime.publish(
+                tenant_id,
+                crate::ports::AiRealtimeEvent::Started(crate::ports::GenerationStarted {
+                    conversation_id,
+                    generation_id,
+                    trigger_message_id,
+                    started_at: chrono::Utc::now(),
+                }),
+            );
+        }
+        ports.realtime.publish(
+            tenant_id,
+            crate::ports::AiRealtimeEvent::Completed(crate::ports::GenerationCompleted {
+                conversation_id,
+                generation_id,
+                message: serde_json::json!({
+                    "id": message_id,
+                    "kind": "system",
+                    "body": "I'm sorry — I'm having trouble responding right now. A team member will follow up shortly.",
+                    "createdAt": chrono::Utc::now(),
+                }),
+            }),
+        );
         ports.realtime.publish(
             tenant_id,
             crate::ports::AiRealtimeEvent::Failed(crate::ports::GenerationFailed {
                 conversation_id,
-                generation_id: kernel::ids::new_id(),
+                generation_id,
                 category: crate::ports::FailureCategory::Unavailable,
             }),
         );
+    }
+    if active {
         crate::outbox::emit_response_failed(pool, tenant_id, conversation_id, chrono::Utc::now())
             .await;
     }
