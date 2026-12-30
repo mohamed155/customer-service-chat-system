@@ -133,7 +133,7 @@ async function installApi(
       const tenant = route.request().headers()['x-tenant-id'];
       await held[`queue:${tenant ?? ''}`];
       const data = QUEUES[tenant ?? ''] ?? [];
-      return json(route, { data, pagination: { next_cursor: null, has_more: false } }).catch(
+      return json(route, { data, pagination: { nextCursor: null, hasMore: false } }).catch(
         () => undefined,
       );
     }

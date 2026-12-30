@@ -301,9 +301,17 @@
 }
 
 @if (showSkillsManager()) {
-  <app-dialog-shell (close)="showSkillsManager.set(false)">
-    <app-skills-manager />
-  </app-dialog-shell>
+  @defer (on immediate) {
+    <app-dialog-shell
+      [open]="true"
+      ariaLabelledby="skills-dialog-title"
+      (dismiss)="showSkillsManager.set(false)"
+    >
+      <app-skills-manager />
+    </app-dialog-shell>
+  } @error {
+    <app-inline-alert tone="error">{{ 'errors.unavailable' | transloco }}</app-inline-alert>
+  }
 }
 
 @if (resetResult(); as result) {

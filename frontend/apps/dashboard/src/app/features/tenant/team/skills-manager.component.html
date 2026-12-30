@@ -1,50 +1,83 @@
 <div class="skills-manager">
   <div class="header">
-    <h3>{{ 'team.skills.title' | transloco }}</h3>
+    <h3 id="skills-dialog-title">{{ 'team.skills.title' | transloco }}</h3>
     @if (canManage()) {
       <div class="add-form">
         <input
           #newName
           type="text"
           [placeholder]="'team.skills.newPlaceholder' | transloco"
-          (keydown.enter)="addSkill(newName.value); newName.value = ''"
+          (keydown.enter)="addSkill(newName, $event)"
         />
-        <button type="button" class="add-btn" (click)="addSkill(newName.value); newName.value = ''">
+        <button
+          type="button"
+          class="add-btn"
+          [attr.aria-label]="'team.skills.add' | transloco"
+          [disabled]="creating() || loading() || loadError()"
+          (click)="addSkill(newName)"
+        >
           <tui-icon icon="@tui.plus" />
         </button>
       </div>
     }
   </div>
-  <ul class="skill-list">
-    @for (skill of skills(); track skill.id) {
-      <li class="skill-item">
-        @if (editingId() === skill.id) {
-          <input
-            #editInput
-            [value]="skill.name"
-            (keydown.enter)="renameSkill(skill.id, editInput.value)"
-            (keydown.escape)="editingId.set(null)"
-            (blur)="renameSkill(skill.id, editInput.value)"
-          />
-        } @else {
-          <span class="skill-name" (dblclick)="startEdit(skill.id)">{{ skill.name }}</span>
-        }
-        <span class="skill-count">{{
-          'team.skills.agents' | transloco: { count: skill.agentCount }
-        }}</span>
-        @if (canManage()) {
-          <button
-            type="button"
-            class="delete-btn"
-            [attr.aria-label]="'team.skills.deleteLabel' | transloco: { name: skill.name }"
-            (click)="deleteSkill(skill.id)"
-          >
-            <tui-icon icon="@tui.trash" />
-          </button>
-        }
-      </li>
-    } @empty {
-      <li class="empty">{{ 'team.skills.empty' | transloco }}</li>
-    }
-  </ul>
+  @if (loading()) {
+    <p class="empty" role="status">{{ 'team.skills.loading' | transloco }}</p>
+  } @else if (loadError(); as error) {
+    <app-inline-alert tone="error" [requestId]="error.requestId">
+      {{ errorKey(error) | transloco }}
+    </app-inline-alert>
+    <app-button variant="ghost" (pressed)="loadSkills()">
+      {{ 'team.skills.retry' | transloco }}
+    </app-button>
+  } @else if (skills().length === 0) {
+    <p class="empty">{{ 'team.skills.empty' | transloco }}</p>
+  } @else {
+    <ul class="skill-list">
+      @for (skill of skills(); track skill.id) {
+        <li class="skill-item">
+          @if (editingId() === skill.id) {
+            <input
+              #editInput
+              [value]="skill.name"
+              [attr.aria-label]="'team.skills.renameLabel' | transloco: { name: skill.name }"
+              (keydown.enter)="handleRenameEnter(skill.id, editInput, $event)"
+              (keydown.escape)="cancelEdit(skill.id, $event)"
+              (blur)="renameSkill(skill.id, editInput.value)"
+            />
+          } @else {
+            <span class="skill-name" (dblclick)="startEdit(skill.id)">{{ skill.name }}</span>
+          }
+          <span class="skill-count">{{
+            'team.skills.agents' | transloco: { count: skill.agentCount }
+          }}</span>
+          @if (canManage()) {
+            <button
+              type="button"
+              class="rename-btn"
+              #renameButton
+              [attr.data-skill-id]="skill.id"
+              [attr.aria-label]="'team.skills.renameLabel' | transloco: { name: skill.name }"
+              (click)="startEdit(skill.id)"
+            >
+              <tui-icon icon="@tui.edit" />
+            </button>
+            <button
+              type="button"
+              class="delete-btn"
+              [attr.aria-label]="'team.skills.deleteLabel' | transloco: { name: skill.name }"
+              (click)="deleteSkill(skill.id)"
+            >
+              <tui-icon icon="@tui.trash" />
+            </button>
+          }
+        </li>
+      }
+    </ul>
+  }
+  @if (actionError(); as error) {
+    <app-inline-alert tone="error" [requestId]="error.requestId">
+      {{ errorKey(error) | transloco }}
+    </app-inline-alert>
+  }
 </div>

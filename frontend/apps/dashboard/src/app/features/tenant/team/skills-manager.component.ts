@@ -1,15 +1,31 @@
-import { ChangeDetectionStrategy, Component, inject, signal } from '@angular/core';
+import {
+  afterNextRender,
+  ChangeDetectionStrategy,
+  Component,
+  ElementRef,
+  Injector,
+  inject,
+  signal,
+  viewChild,
+  viewChildren,
+} from '@angular/core';
 import { TuiIcon } from '@taiga-ui/core';
-import { FormsModule } from '@angular/forms';
-import { Skill } from '../../../core/api/tenant-api.models';
+import type { ApiError } from '../../../core/api/api.models';
+import type { Skill } from '../../../core/api/tenant-api.models';
 import { PermissionsService } from '../../../core/authz/permissions.service';
+import { toApiError } from '../../../core/errors/api-error';
+import { errorMessageKey } from '../../../core/errors/error-message';
+import { marker } from '../../../core/i18n/marker';
+import { onTenantChange } from '../../../core/state/tenant-scope';
 import { TranslocoPipe, provideTranslocoScope } from '@jsverse/transloco';
+import { ButtonComponent } from '../../../shared/components/button/button.component';
+import { InlineAlertComponent } from '../../../shared/components/inline-alert/inline-alert.component';
 import { TeamApiService } from './team-api.service';
 
 @Component({
   selector: 'app-skills-manager',
   providers: [provideTranslocoScope('team')],
-  imports: [TuiIcon, FormsModule, TranslocoPipe],
+  imports: [ButtonComponent, InlineAlertComponent, TuiIcon, TranslocoPipe],
   templateUrl: './skills-manager.component.html',
   styles: [
     `
@@ -80,7 +96,8 @@ import { TeamApiService } from './team-api.service';
         color: var(--app-text-3);
         font-size: var(--app-font-xs);
       }
-      .delete-btn {
+      .delete-btn,
+      .rename-btn {
         width: 28px;
         height: 28px;
         display: grid;
@@ -94,6 +111,10 @@ import { TeamApiService } from './team-api.service';
       .delete-btn:hover {
         background: var(--app-red-soft);
         color: var(--app-red-text);
+      }
+      .rename-btn:hover {
+        background: var(--app-panel-2);
+        color: var(--app-text);
       }
       .empty {
         color: var(--app-text-3);
@@ -109,48 +130,116 @@ export class SkillsManagerComponent {
   private readonly permissions = inject(PermissionsService);
   readonly skills = signal<Skill[]>([]);
   readonly editingId = signal<string | null>(null);
+  readonly loading = signal(true);
+  readonly loadError = signal<ApiError | null>(null);
+  readonly actionError = signal<ApiError | null>(null);
+  readonly creating = signal(false);
   readonly canManage = () => this.permissions.has('members.manage');
+  private readonly editInput = viewChild<ElementRef<HTMLInputElement>>('editInput');
+  private readonly renameButtons = viewChildren<ElementRef<HTMLButtonElement>>('renameButton');
+  private readonly injector = inject(Injector);
 
   constructor() {
     this.loadSkills();
+    onTenantChange(() => this.editingId.set(null));
   }
 
-  private loadSkills(): void {
-    this.api.getSkills().subscribe((res) => {
-      this.skills.set(res.data);
-    });
-  }
-
-  addSkill(name: string): void {
-    const trimmed = name.trim();
-    if (!trimmed) return;
-    this.api.createSkill({ name: trimmed }).subscribe({
+  protected loadSkills(): void {
+    this.loading.set(true);
+    this.loadError.set(null);
+    this.api.getSkills().subscribe({
       next: (res) => {
-        this.skills.update((list) => [...list, res.data]);
+        this.skills.set(res.data);
+        this.loading.set(false);
+      },
+      error: (error: unknown) => {
+        this.loadError.set(toApiError(error));
+        this.loading.set(false);
       },
     });
   }
 
-  renameSkill(id: string, name: string): void {
+  addSkill(input: HTMLInputElement, event?: Event): void {
+    if (event instanceof KeyboardEvent && event.isComposing) return;
+    event?.preventDefault();
+    if (this.loading() || this.loadError() || this.creating()) return;
+    const submittedValue = input.value;
+    const name = submittedValue.trim();
+    if (!name) return;
+    this.actionError.set(null);
+    this.creating.set(true);
+    this.api.createSkill({ name }).subscribe({
+      next: (res) => {
+        this.skills.update((list) => [...list, res.data]);
+        if (input.value === submittedValue) input.value = '';
+        this.creating.set(false);
+      },
+      error: (error: unknown) => {
+        this.actionError.set(toApiError(error));
+        this.creating.set(false);
+      },
+    });
+  }
+
+  renameSkill(id: string, name: string, event?: Event): void {
+    if (event instanceof KeyboardEvent && event.isComposing) return;
+    event?.preventDefault();
+    if (this.editingId() !== id) return;
     this.editingId.set(null);
     const trimmed = name.trim();
     if (!trimmed) return;
+    this.actionError.set(null);
     this.api.renameSkill(id, { name: trimmed }).subscribe({
       next: (res) => {
         this.skills.update((list) => list.map((s) => (s.id === id ? res.data : s)));
       },
+      error: (error: unknown) => this.actionError.set(toApiError(error)),
     });
   }
 
+  handleRenameEnter(id: string, input: HTMLInputElement, event: Event): void {
+    if (event instanceof KeyboardEvent && event.isComposing) return;
+    this.renameSkill(id, input.value, event);
+    this.focusRename(id);
+  }
+
   deleteSkill(id: string): void {
+    this.actionError.set(null);
     this.api.deleteSkill(id).subscribe({
       next: () => {
         this.skills.update((list) => list.filter((s) => s.id !== id));
       },
+      error: (error: unknown) => this.actionError.set(toApiError(error)),
     });
   }
 
   startEdit(id: string): void {
+    this.actionError.set(null);
     this.editingId.set(id);
+    afterNextRender(
+      () => {
+        if (this.editingId() === id) this.editInput()?.nativeElement.focus();
+      },
+      { injector: this.injector },
+    );
+  }
+
+  cancelEdit(id: string, event: Event): void {
+    event.stopPropagation();
+    if (this.editingId() === id) {
+      this.editingId.set(null);
+      this.focusRename(id);
+    }
+  }
+
+  protected focusRename(id: string): void {
+    this.renameButtons()
+      .find(({ nativeElement }) => nativeElement.getAttribute('data-skill-id') === id)
+      ?.nativeElement.focus();
+  }
+
+  errorKey(error: ApiError): string {
+    const duplicateName = marker('team.skills.duplicate');
+    return errorMessageKey(error, { conflict: duplicateName, 409: duplicateName });
   }
 }

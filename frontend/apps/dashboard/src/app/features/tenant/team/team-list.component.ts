@@ -449,6 +449,7 @@ export class TeamListComponent {
     // What this page holds itself belongs to the old workspace too: an open dialog, a picked
     // member, a result message.
     onTenantChange(() => {
+      this.showSkillsManager.set(false);
       this.closeInviteDialog();
       this.resetTarget.set(null);
       this.resetResult.set(null);

@@ -8,7 +8,10 @@ import { EscalationsApiService } from './escalations-api.service';
 import { RealtimeService } from '../../../core/realtime/realtime.service';
 import { withTenantScope } from '../../../core/state/tenant-scope';
 import { ApiError } from '../../../core/api/api.models';
+import type { components } from '../../../core/api/generated/api';
 import { toApiError } from '../../../core/errors/api-error';
+
+type Schemas = components['schemas'];
 
 interface EscalationQueueState {
   items: QueueEntry[];
@@ -102,7 +105,9 @@ export const EscalationQueueStore = signalStore(
             store.loadQueue();
           }
           if (event.event === 'escalation.assigned' || event.event === 'escalation.removed') {
-            const data = JSON.parse(event.data) as { escalationId?: string };
+            const data = JSON.parse(event.data) as Partial<
+              Pick<Schemas['EscalationRemovedEvent'], 'escalationId'>
+            >;
             if (data.escalationId) {
               patchState(store, {
                 items: store.items().filter((item) => item.escalation.id !== data.escalationId),

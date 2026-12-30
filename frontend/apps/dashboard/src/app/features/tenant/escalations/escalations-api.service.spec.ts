@@ -20,11 +20,11 @@ describe('EscalationsApiService', () => {
   });
 
   describe('listQueue', () => {
-    it('maps the { data, pagination } wire envelope to a paginated response', async () => {
+    it('maps camelCase pagination from the queue envelope to a paginated response', async () => {
       const entry = { escalation: { id: 'esc-1' } };
       api.get.mockReturnValue(
         of({
-          data: { data: [entry], pagination: { next_cursor: 'next-1', has_more: true } },
+          data: { data: [entry], pagination: { nextCursor: 'next-1', hasMore: true } },
           requestId: 'req-1',
         }),
       );
@@ -39,7 +39,7 @@ describe('EscalationsApiService', () => {
 
     it('passes cursor and limit as query params', async () => {
       api.get.mockReturnValue(
-        of({ data: { data: [], pagination: { next_cursor: null, has_more: false } } }),
+        of({ data: { data: [], pagination: { nextCursor: null, hasMore: false } } }),
       );
 
       await firstValueFrom(service.listQueue({ cursor: 'prev-cursor', limit: 20 }));
@@ -52,13 +52,22 @@ describe('EscalationsApiService', () => {
   });
 
   describe('claim', () => {
-    it('sends POST with escalation id and empty body', async () => {
-      api.post.mockReturnValue(of({ data: undefined }));
+    it('returns the flat claimed escalation from POST', async () => {
+      const escalation = {
+        id: 'esc-1',
+        conversationId: 'conv-1',
+        reason: 'customer_requested',
+        requiredSkills: [],
+        status: 'assigned',
+        escalatedAt: '2026-12-01T00:00:00Z',
+        routing: null,
+      };
+      api.post.mockReturnValue(of({ data: escalation }));
 
       const result = await firstValueFrom(service.claim('esc-1'));
 
       expect(api.post).toHaveBeenCalledWith('tenant/escalations/esc-1/claim', {});
-      expect(result.data).toBeUndefined();
+      expect(result.data).toEqual(escalation);
     });
 
     it('propagates 409 Conflict', async () => {
