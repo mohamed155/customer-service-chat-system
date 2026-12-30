@@ -136,7 +136,7 @@ if [[ "$TARGET" =~ ^(db|all)$ ]]; then
   checkpoint_path="audit-heads/${TIMESTAMP}"
   log "Creating off-host audit-head checkpoint: ${BACKUP_S3_BUCKET}/${checkpoint_path}"
   if $DRY_RUN; then
-    echo "[DRY-RUN] psql -c \"COPY public.audit_chain_heads (chain_key, last_seq, last_hash) TO STDOUT WITH (FORMAT csv)\""
+    echo "[DRY-RUN] psql -c \"COPY audit.audit_chain_heads (chain_key, last_seq, last_hash) TO STDOUT WITH (FORMAT csv)\""
     echo "[DRY-RUN] mc cp <checkpoint> remote/${BACKUP_S3_BUCKET}/${checkpoint_path}"
   else
     # This runs as the superuser against a table app_owner controls, so it must not evaluate
@@ -144,9 +144,9 @@ if [[ "$TARGET" =~ ^(db|all)$ ]]; then
     # would run a view's functions as the superuser). bytea prints as \x<hex>.
     # The same query message is one transaction: the check holds for the rows COPY reads. A child
     # table would be left out by COPY but read by the verifier, so it fails the checkpoint too.
-    heads_check="DO \$\$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_class c WHERE c.oid = 'public.audit_chain_heads'::pg_catalog.regclass AND c.relkind = 'r') OR EXISTS (SELECT 1 FROM pg_catalog.pg_inherits i WHERE i.inhparent = 'public.audit_chain_heads'::pg_catalog.regclass) OR (SELECT pg_catalog.count(*) FROM pg_catalog.pg_attribute a WHERE a.attrelid = 'public.audit_chain_heads'::pg_catalog.regclass AND (a.attname, a.atttypid) IN (('chain_key', 'pg_catalog.uuid'::pg_catalog.regtype), ('last_seq', 'pg_catalog.int8'::pg_catalog.regtype), ('last_hash', 'pg_catalog.bytea'::pg_catalog.regtype))) <> 3 THEN RAISE EXCEPTION 'audit_chain_heads was altered'; END IF; END \$\$"
+    heads_check="DO \$\$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_class c WHERE c.oid = 'audit.audit_chain_heads'::pg_catalog.regclass AND c.relkind = 'r') OR EXISTS (SELECT 1 FROM pg_catalog.pg_inherits i WHERE i.inhparent = 'audit.audit_chain_heads'::pg_catalog.regclass) OR (SELECT pg_catalog.count(*) FROM pg_catalog.pg_attribute a WHERE a.attrelid = 'audit.audit_chain_heads'::pg_catalog.regclass AND (a.attname, a.atttypid) IN (('chain_key', 'pg_catalog.uuid'::pg_catalog.regtype), ('last_seq', 'pg_catalog.int8'::pg_catalog.regtype), ('last_hash', 'pg_catalog.bytea'::pg_catalog.regtype))) <> 3 THEN RAISE EXCEPTION 'audit_chain_heads was altered'; END IF; END \$\$"
     if ! PGOPTIONS='-c bytea_output=hex' psql -XAtq -v ON_ERROR_STOP=1 \
-      -c "SET LOCAL search_path = pg_catalog, pg_temp; LOCK TABLE public.audit_chain_heads IN ACCESS SHARE MODE; ${heads_check}; COPY public.audit_chain_heads (chain_key, last_seq, last_hash) TO STDOUT WITH (FORMAT csv)" \
+      -c "SET LOCAL search_path = pg_catalog, pg_temp; LOCK TABLE audit.audit_chain_heads IN ACCESS SHARE MODE; ${heads_check}; COPY audit.audit_chain_heads (chain_key, last_seq, last_hash) TO STDOUT WITH (FORMAT csv)" \
       | sed 's/,\\x/,/' > "$WORK_DIR/audit-heads-${TIMESTAMP}"; then
       error "Could not read audit chain heads; continuing database backup without checkpoint"
       CHECKPOINT_FAILED=true

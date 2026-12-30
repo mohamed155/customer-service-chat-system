@@ -41,6 +41,11 @@ for role in app_owner app_runtime; do
   attrs="$(as_super "select concat(rolsuper::int, rolbypassrls::int, rolcreatedb::int, rolcreaterole::int, rolreplication::int) from pg_roles where rolname = '${role}'")"
   expect_eq "${role}: not superuser, no BYPASSRLS, no CREATEDB/CREATEROLE/REPLICATION" "00000" "${attrs}"
 done
+attrs="$(as_super "select concat(rolsuper::int, rolbypassrls::int, rolcreatedb::int, rolcreaterole::int, rolreplication::int, rolcanlogin::int) from pg_roles where rolname = 'app_audit'")"
+expect_eq "app_audit: NOLOGIN and no elevated attributes" "000000" "${attrs}"
+for role in app_owner app_runtime app_platform; do
+  expect_eq "${role} is not a member of app_audit" "f" "$(as_super "select pg_has_role('${role}', 'app_audit', 'MEMBER')")"
+done
 
 # app_platform owns the audited cross-tenant functions: it cannot log in, but it bypasses RLS so
 # those functions keep working once policies are forced.
@@ -49,6 +54,15 @@ expect_eq "app_platform: BYPASSRLS, not superuser, no CREATEDB/CREATEROLE/REPLIC
 expect_eq "app_owner can SET ROLE app_platform but does not inherit it" "t f" \
   "$(as_super "select pg_has_role('app_owner', 'app_platform', 'SET'), pg_has_role('app_owner', 'app_platform', 'USAGE')" | tr '|' ' ')"
 expect_eq "app_runtime cannot become app_platform" "f" "$(as_super "select pg_has_role('app_runtime', 'app_platform', 'SET')")"
+expect_eq "audit schema is owned by app_audit" "app_audit" "$(as_super "select pg_get_userbyid(nspowner) from pg_namespace where nspname='audit'")"
+expect_eq "app_owner cannot create in audit schema" "f" "$(as_super "select has_schema_privilege('app_owner', 'audit', 'CREATE')")"
+expect_eq "app_platform cannot create in audit schema" "f" "$(as_super "select has_schema_privilege('app_platform', 'audit', 'CREATE')")"
+if [ "$(as_super "select to_regclass('audit.audit_chain_heads') is not null and to_regclass('audit.audit_chain_links') is not null")" = "t" ]; then
+  expect_denied "app_owner cannot rename audit chain heads, even after SET ROLE app_platform" \
+    as_owner "BEGIN; SET LOCAL ROLE app_platform; ALTER TABLE audit.audit_chain_heads RENAME TO audit_chain_heads_probe; ROLLBACK"
+  expect_denied "app_owner cannot alter audit chain links, even after SET ROLE app_platform" \
+    as_owner "BEGIN; SET LOCAL ROLE app_platform; ALTER TABLE audit.audit_chain_links ADD COLUMN owner_probe integer; ROLLBACK"
+fi
 
 echo "== sample RLS policy, set up as app_owner"
 setup() { local out; out="$("$@")" || { echo "FAIL  setup step failed: $*"; echo "      got: ${out}"; exit 1; }; }

@@ -91,8 +91,8 @@ pub async fn verify_with_checkpoints(
         return Ok(broken);
     }
     let chain_keys: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT chain_key FROM ONLY public.audit_chain_heads \
-         UNION SELECT chain_key FROM ONLY public.audit_chain_links \
+        "SELECT chain_key FROM ONLY audit.audit_chain_heads \
+         UNION SELECT chain_key FROM ONLY audit.audit_chain_links \
          UNION SELECT tenant_id FROM ONLY public.audit_logs WHERE tenant_id IS NOT NULL \
          UNION SELECT '00000000-0000-0000-0000-000000000000'::uuid \
            FROM ONLY public.audit_logs WHERE tenant_id IS NULL \
@@ -198,7 +198,7 @@ pub async fn verify_chain_connection_with_checkpoints(
     }
     for checkpoint in checkpoints {
         let saved_link: Option<Vec<u8>> = sqlx::query_scalar(
-            "SELECT hash FROM ONLY public.audit_chain_links WHERE chain_key=$1 AND seq=$2",
+            "SELECT hash FROM ONLY audit.audit_chain_links WHERE chain_key=$1 AND seq=$2",
         )
         .bind(chain_key)
         .bind(checkpoint.last_seq)
@@ -207,7 +207,7 @@ pub async fn verify_chain_connection_with_checkpoints(
         let reason = match saved_link {
             None => Some(
                 if sqlx::query_scalar::<_, bool>(
-                    "SELECT EXISTS(SELECT 1 FROM ONLY public.audit_chain_links WHERE chain_key=$1)",
+                    "SELECT EXISTS(SELECT 1 FROM ONLY audit.audit_chain_links WHERE chain_key=$1)",
                 )
                 .bind(chain_key)
                 .fetch_one(&mut *connection)
@@ -265,8 +265,8 @@ pub async fn pin_name_resolution(connection: &mut PgConnection) -> Result<(), sq
     // Held to the end of the transaction, so no table can be renamed or retyped between the check
     // and the reads. It takes no snapshot. A child table can still be attached: reads use ONLY.
     sqlx::query(
-        "LOCK TABLE ONLY public.audit_logs, ONLY public.audit_chain_links, \
-         ONLY public.audit_chain_heads IN ACCESS SHARE MODE",
+        "LOCK TABLE ONLY public.audit_logs, ONLY audit.audit_chain_links, \
+         ONLY audit.audit_chain_heads IN ACCESS SHARE MODE",
     )
     .execute(&mut *connection)
     .await?;
@@ -294,14 +294,19 @@ pub async fn chain_schema_altered(connection: &mut PgConnection) -> Result<bool,
         "SELECT EXISTS ( \
            SELECT 1 FROM (VALUES {CHAIN_COLUMNS}) AS expected(table_name, column_name, type_name) \
            LEFT JOIN pg_catalog.pg_class c \
-             ON c.relnamespace = 'public'::pg_catalog.regnamespace \
+             ON c.relnamespace = CASE WHEN expected.table_name = 'audit_logs' \
+                                      THEN 'public'::pg_catalog.regnamespace \
+                                      ELSE 'audit'::pg_catalog.regnamespace END \
             AND c.relname = expected.table_name AND c.relkind = 'r' \
            LEFT JOIN pg_catalog.pg_attribute a \
              ON a.attrelid = c.oid AND a.attname = expected.column_name AND NOT a.attisdropped \
            LEFT JOIN pg_catalog.pg_type t \
              ON t.oid = a.atttypid AND t.typnamespace = 'pg_catalog'::pg_catalog.regnamespace \
            WHERE t.typname IS DISTINCT FROM expected.type_name \
-              OR EXISTS (SELECT 1 FROM pg_catalog.pg_inherits i WHERE i.inhparent = c.oid))"
+              OR EXISTS (SELECT 1 FROM pg_catalog.pg_inherits i WHERE i.inhparent = c.oid) \
+              OR (expected.table_name <> 'audit_logs' AND pg_catalog.pg_get_userbyid(c.relowner) <> 'app_audit') \
+              OR NOT EXISTS (SELECT 1 FROM pg_catalog.pg_namespace n \
+                             WHERE n.nspname = 'audit' AND pg_catalog.pg_get_userbyid(n.nspowner) = 'app_audit'))"
     )))
     .fetch_one(connection)
     .await
@@ -322,7 +327,7 @@ pub async fn verify_chain_connection(
                         IS DISTINCT FROM l.hash \
                       ELSE false END AS hash_mismatch, \
                     a.id IS NOT NULL AND NOT isfinite(a.created_at) AS invalid_timestamp \
-               FROM ONLY public.audit_chain_links l LEFT JOIN ONLY public.audit_logs a ON a.id=l.audit_log_id \
+               FROM ONLY audit.audit_chain_links l LEFT JOIN ONLY public.audit_logs a ON a.id=l.audit_log_id \
               WHERE l.chain_key=$1 AND l.seq>$2 ORDER BY l.seq LIMIT $3"
         );
         let rows = sqlx::query(sqlx::AssertSqlSafe(query))
@@ -376,7 +381,7 @@ pub async fn verify_chain_connection(
     }
 
     let head = sqlx::query(
-        "SELECT last_seq, last_hash FROM ONLY public.audit_chain_heads WHERE chain_key=$1",
+        "SELECT last_seq, last_hash FROM ONLY audit.audit_chain_heads WHERE chain_key=$1",
     )
     .bind(chain_key)
     .fetch_optional(&mut *connection)
@@ -386,7 +391,7 @@ pub async fn verify_chain_connection(
     let unlinked = if chain_key.is_nil() {
         sqlx::query(
             "SELECT a.id FROM ONLY public.audit_logs a WHERE a.tenant_id IS NULL \
-             AND NOT EXISTS (SELECT 1 FROM ONLY public.audit_chain_links l WHERE l.audit_log_id=a.id) \
+             AND NOT EXISTS (SELECT 1 FROM ONLY audit.audit_chain_links l WHERE l.audit_log_id=a.id) \
              ORDER BY a.id LIMIT 1",
         )
         .fetch_optional(&mut *connection)
@@ -394,7 +399,7 @@ pub async fn verify_chain_connection(
     } else {
         sqlx::query(
             "SELECT a.id FROM ONLY public.audit_logs a WHERE a.tenant_id=$1 \
-             AND NOT EXISTS (SELECT 1 FROM ONLY public.audit_chain_links l WHERE l.audit_log_id=a.id) \
+             AND NOT EXISTS (SELECT 1 FROM ONLY audit.audit_chain_links l WHERE l.audit_log_id=a.id) \
              ORDER BY a.id LIMIT 1",
         )
         .bind(chain_key)

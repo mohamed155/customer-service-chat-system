@@ -154,11 +154,11 @@ else
 
   # Discover tenant tables and count rows per tenant
   tables=$(psql -AtX -p 5433 -U verify -d verify -c "
-    SELECT tablename FROM pg_tables
-    WHERE schemaname = 'public'
+    SELECT schemaname || '.' || tablename FROM pg_tables
+    WHERE schemaname IN ('public', 'audit')
       AND tablename NOT LIKE '_sqlx%'
       AND tablename NOT LIKE 'sqlx%'
-    ORDER BY tablename
+    ORDER BY schemaname, tablename
   " 2>/dev/null)
 
   mismatches=0
@@ -168,8 +168,8 @@ else
   while IFS= read -r table; do
     [[ -z "$table" ]] && continue
 
-    rows_source=$(psql "${VERIFY_TARGET_DATABASE_URL}" -AtX -c "SELECT COUNT(*) FROM \"$table\"" 2>/dev/null || echo "0")
-    rows_restored=$(psql -AtX -p 5433 -U verify -d verify -c "SELECT COUNT(*) FROM \"$table\"" 2>/dev/null || echo "0")
+    rows_source=$(psql "${VERIFY_TARGET_DATABASE_URL}" -AtX -c "SELECT COUNT(*) FROM $table" 2>/dev/null || echo "0")
+    rows_restored=$(psql -AtX -p 5433 -U verify -d verify -c "SELECT COUNT(*) FROM $table" 2>/dev/null || echo "0")
 
     total_rows_source=$(( total_rows_source + rows_source ))
     total_rows_restored=$(( total_rows_restored + rows_restored ))
