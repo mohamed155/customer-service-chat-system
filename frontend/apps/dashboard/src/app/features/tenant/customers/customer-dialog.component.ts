@@ -33,7 +33,7 @@ import { ApiError } from '../../../core/api/api.models';
 import { ErrorReferenceComponent } from '../../../shared/components/error-reference/error-reference.component';
 import { errorMessageKey, fieldErrorKey } from '../../../core/errors/error-message';
 import { marker } from '../../../core/i18n/marker';
-import { ownValue } from '../../../core/i18n/own-value';
+import { channelLabelKey } from '../../../core/i18n/labels';
 import { TranslocoPipe, provideTranslocoScope } from '@jsverse/transloco';
 
 export type CustomerDialogMode = 'create' | 'edit';
@@ -122,15 +122,6 @@ function contactOrIdentifierValidator(control: AbstractControl): ValidationError
   return { contactOrIdentifier: text(marker('customers.dialog.errors.contactRequired')) };
 }
 
-/** Catalog keys (shared) of the channel names. */
-const CHANNEL_LABEL_KEYS: Readonly<Record<string, string>> = {
-  email: marker('channels.email'),
-  phone: marker('channels.phone'),
-  web_chat: marker('channels.web_chat'),
-  whatsapp: marker('channels.whatsapp'),
-  telegram: marker('channels.telegram'),
-};
-
 @Component({
   selector: 'app-customer-dialog',
   providers: [provideTranslocoScope('customers')],
@@ -189,6 +180,7 @@ const CHANNEL_LABEL_KEYS: Readonly<Record<string, string>> = {
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class CustomerDialogComponent {
+  protected readonly channelLabelKey = channelLabelKey;
   readonly mode = input<CustomerDialogMode>('create');
   readonly customer = input<CustomerDetail | null>(null);
   readonly conflictAnnouncement = input('');
@@ -199,11 +191,6 @@ export class CustomerDialogComponent {
   readonly update = output<UpdateCustomerPayload>();
 
   private readonly fb = inject(FormBuilder);
-
-  protected readonly channels = computed(() => {
-    const existing = this.customer()?.identifiers.map((identifier) => identifier.channel) ?? [];
-    return [...new Set<string>([...CHANNELS, ...existing])];
-  });
 
   protected readonly form = this.fb.group(
     {
@@ -286,8 +273,11 @@ export class CustomerDialogComponent {
     });
   }
 
-  protected channelLabelKey(channel: string): string | null {
-    return ownValue(CHANNEL_LABEL_KEYS, channel) ?? null;
+  protected channelsForRow(index: number): readonly string[] {
+    const current = this.form.controls.identifiers.at(index)?.controls['channel']?.value;
+    return current && !CHANNELS.some((channel) => channel === current)
+      ? [...CHANNELS, current]
+      : CHANNELS;
   }
 
   protected addIdentifier(channel: string = 'email', identifier = ''): void {

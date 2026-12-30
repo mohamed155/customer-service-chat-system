@@ -149,6 +149,57 @@ describe('CustomerDialogComponent', () => {
     });
   });
 
+  it('keeps a widget option only on its own identifier row', async () => {
+    const fixture = create('edit');
+    fixture.componentRef.setInput('customer', {
+      id: 'cust-widget',
+      version: 1,
+      displayName: 'Sara Ali',
+      email: null,
+      phone: null,
+      channels: ['widget', 'email'],
+      identifiers: [
+        { id: 'id-widget', channel: 'widget', identifier: 'site-123' },
+        { id: 'id-email', channel: 'email', identifier: 'sara@example.com' },
+      ],
+      metadata: {},
+      legalHold: false,
+      legalHoldSince: null,
+      createdAt: '2026-07-13T10:00:00Z',
+      updatedAt: '2026-07-13T10:00:00Z',
+    });
+    await TestBed.compileComponents();
+    fixture.detectChanges();
+
+    const selects = fixture.debugElement
+      .queryAll(By.css('.identifier-row select'))
+      .map(({ nativeElement }) => nativeElement)
+      .filter((element): element is HTMLSelectElement => element instanceof HTMLSelectElement);
+    const options = (select: HTMLSelectElement) =>
+      Array.from(select.querySelectorAll<HTMLOptionElement>('option')).map((item) => item.value);
+    expect(selects[0].value).toBe('widget');
+    expect(options(selects[0])).toContain('widget');
+    expect(selects[0].selectedOptions[0].textContent?.trim()).toBe('Website widget');
+    expect(options(selects[1])).not.toContain('widget');
+
+    addIdentifier(fixture.componentInstance, 'email', 'new@example.com');
+    fixture.detectChanges();
+    const withNewRow = fixture.debugElement
+      .queryAll(By.css('.identifier-row select'))
+      .map(({ nativeElement }) => nativeElement)
+      .filter((element): element is HTMLSelectElement => element instanceof HTMLSelectElement);
+    expect(options(withNewRow[2])).not.toContain('widget');
+
+    fixture.componentInstance['removeIdentifier'](0);
+    fixture.detectChanges();
+    const afterRemoval = fixture.debugElement
+      .queryAll(By.css('.identifier-row select'))
+      .map(({ nativeElement }) => nativeElement)
+      .filter((element): element is HTMLSelectElement => element instanceof HTMLSelectElement);
+    expect(options(afterRemoval[0])).not.toContain('widget');
+    expect(options(afterRemoval[1])).not.toContain('widget');
+  });
+
   it('validates required display name on submit', async () => {
     const fixture = create('create');
     await TestBed.compileComponents();

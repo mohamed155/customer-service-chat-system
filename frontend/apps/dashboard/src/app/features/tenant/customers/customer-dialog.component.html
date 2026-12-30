@@ -80,7 +80,7 @@
                 formControlName="channel"
                 [attr.aria-label]="'customers.dialog.channel' | transloco"
               >
-                @for (ch of channels(); track ch) {
+                @for (ch of channelsForRow(row.index); track ch) {
                   <option [value]="ch">
                     @if (channelLabelKey(ch); as key) {
                       {{ key | transloco }}
