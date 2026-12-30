@@ -1074,6 +1074,14 @@ pub async fn set_conversation_ai_handling(
             Json(serde_json::json!({ "data": detail })).into_response()
         }
         "human" => {
+            // Read before the transaction: it takes its own pooled connection, which must not
+            // be requested while this request holds the tenant routing lock.
+            let pending_tools = ports
+                .tools
+                .awaiting_approval(&pool, ctx.tenant_id, conversation_id)
+                .await
+                .unwrap_or_default();
+
             let mut tx = match db::UnitOfWork::begin(&pool, &ctx).await {
                 Ok(tx) => tx,
                 Err(e) => {
@@ -1117,11 +1125,6 @@ pub async fn set_conversation_ai_handling(
             }
 
             // T034: Cancel any pending tool requests for this conversation
-            let pending_tools = ports
-                .tools
-                .awaiting_approval(&pool, ctx.tenant_id, conversation_id)
-                .await
-                .unwrap_or_default();
             let cancelled_ids = ports
                 .tools
                 .cancel_pending(&mut tx, ctx.tenant_id, conversation_id)
