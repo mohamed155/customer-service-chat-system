@@ -8,10 +8,14 @@ import { toApiError } from '../../../core/errors/api-error';
 import {
   AnalyticsSummary,
   AnalyticsTimeseries,
-  SlaBreachAnalyticsWire,
+  SlaBreachAnalytics,
 } from '../../../core/api/tenant-api.models';
 import { AnalyticsApiService } from '../../../core/api/analytics-api.service';
 import { withTenantScope } from '../../../core/state/tenant-scope';
+import type { operations } from '../../../core/api/generated/api';
+
+type AnalyticsQuery = NonNullable<operations['get_analytics_summary']['parameters']['query']>;
+type AnalyticsRangeRequest = Pick<AnalyticsQuery, 'from' | 'to'> & { channel: string | null };
 
 export interface AnalyticsState {
   readonly from: string;
@@ -20,7 +24,7 @@ export interface AnalyticsState {
   readonly channel: string | null;
   readonly summary: AnalyticsSummary | null;
   readonly timeseries: AnalyticsTimeseries | null;
-  readonly slaBreachAnalytics: SlaBreachAnalyticsWire | null;
+  readonly slaBreachAnalytics: SlaBreachAnalytics | null;
   readonly slaBreachLoading: boolean;
   readonly slaBreachError: ApiError | null;
   readonly loading: boolean;
@@ -66,7 +70,7 @@ const initialState = (): AnalyticsState => ({
 export const AnalyticsStore = signalStore(
   withState<AnalyticsState>(initialState()),
   withMethods((store, api = inject(AnalyticsApiService)) => {
-    const loadSummary = rxMethod<{ from: string; to: string; channel: string | null }>(
+    const loadSummary = rxMethod<AnalyticsRangeRequest>(
       pipe(
         tap(() => patchState(store, { loading: true, error: null, summary: null })),
         switchMap(({ from, to, channel }) =>
@@ -95,7 +99,7 @@ export const AnalyticsStore = signalStore(
       ),
     );
 
-    const loadTimeseries = rxMethod<{ from: string; to: string; channel: string | null }>(
+    const loadTimeseries = rxMethod<AnalyticsRangeRequest>(
       pipe(
         tap(() => patchState(store, { loading: true })),
         switchMap(({ from, to, channel }) =>

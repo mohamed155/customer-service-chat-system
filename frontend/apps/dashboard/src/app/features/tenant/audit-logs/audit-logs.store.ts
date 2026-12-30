@@ -8,6 +8,15 @@ import { AuditEntry } from '../../../core/api/tenant-api.models';
 import { toApiError } from '../../../core/errors/api-error';
 import { AuditLogsApiService } from './audit-logs-api.service';
 import { withTenantScope } from '../../../core/state/tenant-scope';
+import type { operations } from '../../../core/api/generated/api';
+
+type AuditQuery = NonNullable<operations['list_tenant_audit_logs']['parameters']['query']>;
+type AuditFilterRequest = Pick<AuditQuery, 'from' | 'to'> & {
+  category: string | null;
+  actorId: string | null;
+};
+type AuditPageRequest = Omit<AuditFilterRequest, 'from' | 'to'> &
+  Pick<AuditQuery, 'from' | 'to' | 'cursor'>;
 
 function formatDate(d: Date): string {
   const y = d.getFullYear();
@@ -62,12 +71,7 @@ const initialState = (): AuditLogsState => ({
 export const AuditLogsStore = signalStore(
   withState<AuditLogsState>(initialState()),
   withMethods((store, api = inject(AuditLogsApiService)) => {
-    const load = rxMethod<{
-      from: string;
-      to: string;
-      category: string | null;
-      actorId: string | null;
-    }>(
+    const load = rxMethod<AuditFilterRequest>(
       pipe(
         tap(() => patchState(store, { loading: true, error: null, entries: [], nextCursor: null })),
         switchMap((params) =>
@@ -95,13 +99,7 @@ export const AuditLogsStore = signalStore(
       ),
     );
 
-    const loadMore = rxMethod<{
-      cursor: string;
-      from: string;
-      to: string;
-      category: string | null;
-      actorId: string | null;
-    }>(
+    const loadMore = rxMethod<AuditPageRequest>(
       pipe(
         tap(() => patchState(store, { loadingMore: true })),
         switchMap((params) =>
