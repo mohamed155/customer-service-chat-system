@@ -286,7 +286,11 @@ async function installTeamApi(page: Page, state: TeamState) {
       if (status === 'active' || status === 'disabled') {
         items = items.filter((item) => item.status === status);
       }
-      return json(route, { items, nextCursor: null, hasMore: false });
+      return json(route, {
+        items: items.map((item) => ({ ...item, skills: [], availability: 'available' })),
+        nextCursor: null,
+        hasMore: false,
+      });
     }
 
     if (method === 'GET' && path === '/tenant/members/invitations') {
@@ -302,6 +306,7 @@ async function installTeamApi(page: Page, state: TeamState) {
         invitedByName: invitation.invitedByName,
         createdAt: invitation.createdAt,
         expiresAt: invitation.expiresAt,
+        emailDeliveryStatus: 'unconfigured',
       }));
       if (status && status !== 'all') {
         items = items.filter((item) => item.status === status);

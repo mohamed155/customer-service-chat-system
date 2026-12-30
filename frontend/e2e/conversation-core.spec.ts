@@ -219,7 +219,7 @@ async function installApi(page: Page, identity: ReturnType<typeof agentIdentity>
             status: 'active',
             joinedAt: '2026-07-01T09:00:00Z',
             skills: [],
-            availability: 'away',
+            availability: 'available',
           },
         ],
         nextCursor: null,

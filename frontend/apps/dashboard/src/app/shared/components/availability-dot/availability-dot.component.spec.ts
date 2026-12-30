@@ -1,5 +1,6 @@
 import { provideZonelessChangeDetection } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
+import { TranslocoService } from '@jsverse/transloco';
 import { AvailabilityDotComponent } from './availability-dot.component';
 
 describe('AvailabilityDotComponent', () => {
@@ -35,5 +36,22 @@ describe('AvailabilityDotComponent', () => {
     expect(el.getAttribute('role')).toBe('img');
     expect(el.getAttribute('aria-label')).toBe('Away');
     expect(el.querySelector('tui-icon')).toBeTruthy();
+  });
+
+  it('reads aria labels from the active translation catalog', async () => {
+    const fixture = await createComponent('available');
+    const transloco = TestBed.inject(TranslocoService);
+    transloco.setTranslation(
+      { availability: { available: 'Ready now', away: 'Back later' } },
+      'en',
+    );
+    fixture.detectChanges();
+
+    const el = fixture.nativeElement.querySelector('.dot') as HTMLElement;
+    expect(el.getAttribute('aria-label')).toBe('Ready now');
+
+    fixture.componentRef.setInput('state', 'away');
+    fixture.detectChanges();
+    expect(el.getAttribute('aria-label')).toBe('Back later');
   });
 });

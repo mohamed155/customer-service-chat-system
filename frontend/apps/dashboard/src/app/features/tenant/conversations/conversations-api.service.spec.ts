@@ -107,20 +107,20 @@ describe('ConversationsApiService', () => {
           id: 'm1',
           userId: 'u1',
           displayName: 'Alice',
-          email: 'alice@example.test',
+          email: 'alice@test.com',
           role: 'agent',
           status: 'active',
-          joinedAt: '2026-07-13T09:00:00Z',
-          skills: [],
+          joinedAt: '2026-01-01T00:00:00Z',
+          skills: [{ id: 's1', name: 'billing', agentCount: 1 }],
           availability: 'available',
         },
       ];
-      api.get.mockReturnValue(of({ data: { items: members, nextCursor: null, hasMore: false } }));
+      api.get.mockReturnValue(of({ data: { items: members, hasMore: false } }));
 
       const result = await firstValueFrom(service.listAssignableMembers());
 
       expect(api.get).toHaveBeenCalledWith('/tenant/members');
-      expect(result.data).toEqual([{ ...members[0], skills: [] }]);
+      expect(result.data).toEqual(members);
     });
   });
 

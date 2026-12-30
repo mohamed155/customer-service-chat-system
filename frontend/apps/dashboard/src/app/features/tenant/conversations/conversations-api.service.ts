@@ -130,7 +130,6 @@ export class ConversationsApiService {
   }
 
   listAssignableMembers(): Observable<ApiResponse<TeamMember[]>> {
-    // The endpoint returns a page ({ items, nextCursor, hasMore }), not a bare array.
     return this.api
       .get<Schemas['Page_TeamMemberWithSkills']>('/tenant/members')
       .pipe(

@@ -178,11 +178,11 @@ async function installEscalationApi(page: Page) {
           {
             id: AGENT_A_MEMBERSHIP,
             userId: 'user-agent-a',
-            displayName: 'Agent A',
+            displayName: 'Alice Agent',
             email: 'agent-a@test.com',
             role: 'agent',
             status: 'active',
-            joinedAt: new Date().toISOString(),
+            joinedAt: '2026-07-01T09:00:00Z',
             skills: skillsStore,
             availability: 'available',
           },
@@ -194,8 +194,7 @@ async function installEscalationApi(page: Page) {
       return json(route, routingCapacity());
 
     // Skills
-    if (path === '/tenant/skills' && method === 'GET')
-      return json(route, { data: skillsStore, pagination: { nextCursor: null, hasMore: false } });
+    if (path === '/tenant/skills' && method === 'GET') return json(route, { data: skillsStore });
     if (path === '/tenant/skills' && method === 'POST') {
       const body = route.request().postDataJSON() as { name: string };
       const existing = skillsStore.find((s) => s.name.toLowerCase() === body.name.toLowerCase());
