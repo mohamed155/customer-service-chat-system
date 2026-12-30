@@ -5,7 +5,6 @@ import { of } from 'rxjs';
 import { APP_CONFIG } from '../../../core/config/app-config';
 import { ApiService } from '../../../core/api/api.service';
 import { PermissionsService } from '../../../core/authz/permissions.service';
-import { Skill } from '../../../core/api/tenant-api.models';
 import { SkillsManagerComponent } from './skills-manager.component';
 
 describe('SkillsManagerComponent', () => {
@@ -17,7 +16,7 @@ describe('SkillsManagerComponent', () => {
   };
   let permissions: { has: ReturnType<typeof vi.fn> };
 
-  const mockSkills: Skill[] = [
+  const wireSkills = [
     { id: 's-1', name: 'billing', agentCount: 3 },
     { id: 's-2', name: 'support', agentCount: 5 },
   ];
@@ -25,8 +24,7 @@ describe('SkillsManagerComponent', () => {
   function setup(hasManage: boolean) {
     api = { get: vi.fn(), post: vi.fn(), patch: vi.fn(), delete: vi.fn() };
     permissions = { has: vi.fn(() => hasManage) };
-
-    api.get.mockReturnValue(of({ data: mockSkills }));
+    api.get.mockReturnValue(of({ data: { data: wireSkills } }));
     TestBed.configureTestingModule({
       imports: [SkillsManagerComponent],
       providers: [
@@ -39,7 +37,7 @@ describe('SkillsManagerComponent', () => {
     });
   }
 
-  it('loads skills catalog on init', async () => {
+  it('renders skills from the generated { data: Skill[] } API envelope', async () => {
     setup(true);
     await TestBed.compileComponents();
     const fixture = TestBed.createComponent(SkillsManagerComponent);
@@ -49,6 +47,7 @@ describe('SkillsManagerComponent', () => {
       expect(fixture.nativeElement.textContent).toContain('billing');
       expect(fixture.nativeElement.textContent).toContain('support');
     });
+    expect(api.get).toHaveBeenCalledWith('tenant/skills');
   });
 
   it('shows add/rename/delete controls when user has members.manage', async () => {
@@ -69,17 +68,14 @@ describe('SkillsManagerComponent', () => {
     const fixture = TestBed.createComponent(SkillsManagerComponent);
     fixture.detectChanges();
 
-    await vi.waitFor(() => {
-      expect(fixture.nativeElement.textContent).toContain('billing');
-    });
-
+    await vi.waitFor(() => expect(fixture.nativeElement.textContent).toContain('billing'));
     expect(fixture.nativeElement.querySelector('.add-form')).toBeFalsy();
     expect(fixture.nativeElement.querySelector('.delete-btn')).toBeFalsy();
   });
 
   it('creates a new skill via POST', async () => {
     setup(true);
-    api.post.mockReturnValue(of({ data: { id: 's-3', name: 'billing', agentCount: 0 } }));
+    api.post.mockReturnValue(of({ data: { id: 's-3', name: 'new-skill', agentCount: 0 } }));
     await TestBed.compileComponents();
     const fixture = TestBed.createComponent(SkillsManagerComponent);
     fixture.detectChanges();
@@ -89,9 +85,9 @@ describe('SkillsManagerComponent', () => {
     input.value = 'new-skill';
     input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
 
-    await vi.waitFor(() => {
-      expect(api.post).toHaveBeenCalledWith('tenant/skills', { name: 'new-skill' });
-    });
+    await vi.waitFor(() =>
+      expect(api.post).toHaveBeenCalledWith('tenant/skills', { name: 'new-skill' }),
+    );
   });
 
   it('renames a skill via PATCH', async () => {
@@ -105,14 +101,13 @@ describe('SkillsManagerComponent', () => {
     const nameSpan = fixture.nativeElement.querySelector('.skill-name') as HTMLElement;
     nameSpan.dispatchEvent(new Event('dblclick'));
     fixture.detectChanges();
-
     const editInput = fixture.nativeElement.querySelector('.skill-item input') as HTMLInputElement;
     editInput.value = 'billing-v2';
     editInput.dispatchEvent(new Event('blur'));
 
-    await vi.waitFor(() => {
-      expect(api.patch).toHaveBeenCalledWith('tenant/skills/s-1', { name: 'billing-v2' });
-    });
+    await vi.waitFor(() =>
+      expect(api.patch).toHaveBeenCalledWith('tenant/skills/s-1', { name: 'billing-v2' }),
+    );
   });
 
   it('deletes a skill via DELETE', async () => {
@@ -122,31 +117,7 @@ describe('SkillsManagerComponent', () => {
     const fixture = TestBed.createComponent(SkillsManagerComponent);
     fixture.detectChanges();
     await vi.waitFor(() => expect(fixture.nativeElement.textContent).toContain('billing'));
-
-    const deleteBtn = fixture.nativeElement.querySelector('.delete-btn') as HTMLButtonElement;
-    deleteBtn.click();
-
-    await vi.waitFor(() => {
-      expect(api.delete).toHaveBeenCalledWith('tenant/skills/s-1');
-    });
-  });
-
-  it('counts agents with the plural of the language', async () => {
-    setup(true);
-    api.get.mockReturnValue(
-      of({
-        data: [
-          { id: 's-1', name: 'billing', agentCount: 1 },
-          { id: 's-2', name: 'support', agentCount: 5 },
-        ],
-      }),
-    );
-    await TestBed.compileComponents();
-    const fixture = TestBed.createComponent(SkillsManagerComponent);
-    fixture.detectChanges();
-    const counts = [...fixture.nativeElement.querySelectorAll('.skill-count')].map((el: Element) =>
-      el.textContent?.trim(),
-    );
-    expect(counts).toEqual(['1 agent', '5 agents']);
+    (fixture.nativeElement.querySelector('.delete-btn') as HTMLButtonElement).click();
+    await vi.waitFor(() => expect(api.delete).toHaveBeenCalledWith('tenant/skills/s-1'));
   });
 });

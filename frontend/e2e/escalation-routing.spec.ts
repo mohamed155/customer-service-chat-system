@@ -172,8 +172,7 @@ async function installEscalationApi(page: Page) {
       return json(route, routingCapacity());
 
     // Skills
-    if (path === '/tenant/skills' && method === 'GET')
-      return json(route, { data: skillsStore, pagination: { nextCursor: null, hasMore: false } });
+    if (path === '/tenant/skills' && method === 'GET') return json(route, { data: skillsStore });
     if (path === '/tenant/skills' && method === 'POST') {
       const body = route.request().postDataJSON() as { name: string };
       const existing = skillsStore.find((s) => s.name.toLowerCase() === body.name.toLowerCase());
