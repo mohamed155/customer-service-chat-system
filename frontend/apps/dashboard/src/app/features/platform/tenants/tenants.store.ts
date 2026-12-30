@@ -5,7 +5,7 @@ import {
   CreateTenantPayload,
   PlatformTenantDetail,
   TenantStatus,
-  TenantSummary,
+  PlatformTenantSummary,
   UpdateTenantPayload,
 } from '../../../core/api/tenant-api.models';
 import { patchState, signalStore, withComputed, withMethods, withState } from '@ngrx/signals';
@@ -30,7 +30,7 @@ export type TenantListStatus = 'pending' | 'loadingMore' | 'success' | 'empty' |
 export type TenantStatusFilter = TenantStatus | null;
 
 interface TenantsState {
-  readonly items: readonly TenantSummary[];
+  readonly items: readonly PlatformTenantSummary[];
   readonly query: string;
   readonly statusFilter: TenantStatusFilter;
   readonly nextCursor: string | null;

@@ -1,5 +1,6 @@
 import { Permission } from '../authz/permissions';
 import type { components } from './generated/api';
+import type { operations } from './generated/api';
 
 type Schemas = components['schemas'];
 
@@ -12,6 +13,9 @@ export type MembershipRole = 'owner' | 'admin' | 'manager' | 'agent' | 'viewer';
 export type PlatformRole = 'super_admin' | 'developer' | 'sales' | 'support' | 'finance';
 
 export type TenantPlan = 'trial' | 'starter' | 'professional' | 'enterprise';
+export type TenantDirectoryQuery = NonNullable<
+  operations['list_platform_tenants']['parameters']['query']
+>;
 
 export type SlaEntry = Schemas['SlaEntry'];
 
@@ -79,46 +83,49 @@ export function tenantSummaryFromWire(wire: Schemas['TenantSummary']): TenantSum
   };
 }
 
-export interface TenantDirectoryParams {
-  readonly cursor?: string;
-  readonly limit?: number;
-  readonly q?: string;
+export interface PlatformTenantSummary {
+  readonly id: string;
+  readonly name: string;
+  readonly slug: string;
+  readonly status: string;
+  readonly plan: string;
 }
 
 export interface PlatformTenantDetail {
   readonly id: string;
   readonly name: string;
   readonly slug: string;
-  readonly status: TenantStatus;
-  readonly plan: TenantPlan;
+  readonly status: string;
+  readonly plan: string;
   readonly contactName: string | null;
   readonly contactEmail: string | null;
   readonly createdAt: string;
   readonly updatedAt: string;
 }
 
-export interface CreateTenantPayload {
-  readonly name: string;
-  readonly slug: string;
-  readonly plan?: TenantPlan;
-  readonly contactName?: string;
-  readonly contactEmail?: string;
+export type CreateTenantPayload = Schemas['CreateTenantRequest'] & { name: string; slug: string };
+export type UpdateTenantPayload = Schemas['UpdateTenantRequest'];
+
+export function platformTenantSummaryFromWire(
+  wire: Schemas['Page_TenantSummary']['items'][number],
+): PlatformTenantSummary {
+  return { id: wire.id, name: wire.name, slug: wire.slug, status: wire.status, plan: wire.plan };
 }
 
-export interface UpdateTenantPayload {
-  readonly name?: string;
-  readonly slug?: string;
-  readonly plan?: TenantPlan;
-  readonly status?: TenantStatus;
-  readonly contactName?: string | null;
-  readonly contactEmail?: string | null;
-}
-
-export interface TenantDirectoryQuery {
-  readonly q?: string;
-  readonly status?: TenantStatus;
-  readonly cursor?: string;
-  readonly limit?: number;
+export function platformTenantDetailFromWire(
+  wire: Schemas['PlatformTenantDetail'],
+): PlatformTenantDetail {
+  return {
+    id: wire.id,
+    name: wire.name,
+    slug: wire.slug,
+    status: wire.status,
+    plan: wire.plan,
+    contactName: wire.contactName ?? null,
+    contactEmail: wire.contactEmail ?? null,
+    createdAt: wire.createdAt,
+    updatedAt: wire.updatedAt,
+  };
 }
 
 export type MemberStatus = 'active' | 'disabled';

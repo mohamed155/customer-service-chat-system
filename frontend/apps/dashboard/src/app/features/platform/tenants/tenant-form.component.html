@@ -73,6 +73,9 @@
           [attr.aria-invalid]="ariaInvalid('plan') ? 'true' : null"
           [attr.aria-describedby]="ariaInvalid('plan') ? errorIdFor('plan') : null"
         >
+          @if (!knownPlans.includes(form.controls.plan.value)) {
+            <option [value]="form.controls.plan.value">{{ form.controls.plan.value }}</option>
+          }
           <option value="trial">{{ 'platform.tenants.plans.trial' | transloco }}</option>
           <option value="starter">{{ 'platform.tenants.plans.starter' | transloco }}</option>
           <option value="professional">
