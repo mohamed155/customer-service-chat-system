@@ -36,66 +36,45 @@ export class KnowledgeApiService {
   }
 
   listItems(filters?: ItemFilters, cursor?: string): Observable<ApiResponse<ItemListResponse>> {
-    const query: KnowledgeItemsQuery = {};
-    if (filters?.type) {
-      query.type = filters.type;
-    }
-    if (filters?.status) {
-      query.status = filters.status;
-    }
-    if (filters?.categoryId) {
-      query.categoryId = filters.categoryId;
-    }
-    if (filters?.tag) {
-      query.tag = filters.tag;
-    }
-    if (filters?.q) {
-      query.q = filters.q;
-    }
-    if (cursor) {
-      query.before = cursor;
-    }
-    let params = new HttpParams();
-    for (const [key, value] of Object.entries(query)) {
-      if (value !== undefined) params = params.set(key, value);
-    }
+    const query: KnowledgeItemsQuery = {
+      type: filters?.type || undefined,
+      status: filters?.status || undefined,
+      categoryId: filters?.categoryId || undefined,
+      tag: filters?.tag || undefined,
+      q: filters?.q || undefined,
+      before: cursor || undefined,
+    };
+    const params = Object.entries(query).reduce(
+      (result, [key, value]) => (value ? result.set(key, value) : result),
+      new HttpParams(),
+    );
     return this.api
       .get<Schemas['ItemListResponse']>('tenant/knowledge/items', params)
-      .pipe(
-        map(({ data, ...response }) => ({ ...response, data: itemListResponseFromWire(data) })),
-      );
+      .pipe(map((response) => this.mapData(response, itemListResponseFromWire)));
   }
 
   getItem(id: string): Observable<ApiResponse<KnowledgeItemDetail>> {
     return this.api
       .get<Schemas['KnowledgeItemDetailDto']>(`tenant/knowledge/items/${id}`)
-      .pipe(
-        map(({ data, ...response }) => ({ ...response, data: knowledgeItemDetailFromWire(data) })),
-      );
+      .pipe(map((response) => this.mapData(response, knowledgeItemDetailFromWire)));
   }
 
   createItem(payload: CreateItemPayload): Observable<ApiResponse<KnowledgeItemDetail>> {
     return this.api
       .post<Schemas['KnowledgeItemDetailDto']>('tenant/knowledge/items', payload)
-      .pipe(
-        map(({ data, ...response }) => ({ ...response, data: knowledgeItemDetailFromWire(data) })),
-      );
+      .pipe(map((response) => this.mapData(response, knowledgeItemDetailFromWire)));
   }
 
   updateItem(id: string, payload: UpdateItemPayload): Observable<ApiResponse<KnowledgeItemDetail>> {
     return this.api
       .patch<Schemas['KnowledgeItemDetailDto']>(`tenant/knowledge/items/${id}`, payload)
-      .pipe(
-        map(({ data, ...response }) => ({ ...response, data: knowledgeItemDetailFromWire(data) })),
-      );
+      .pipe(map((response) => this.mapData(response, knowledgeItemDetailFromWire)));
   }
 
   setStatus(id: string, payload: SetStatusPayload): Observable<ApiResponse<SetStatusResponse>> {
     return this.api
       .post<Schemas['SetStatusResponse']>(`tenant/knowledge/items/${id}/status`, payload)
-      .pipe(
-        map(({ data, ...response }) => ({ ...response, data: setStatusResponseFromWire(data) })),
-      );
+      .pipe(map((response) => this.mapData(response, setStatusResponseFromWire)));
   }
 
   listCategories(): Observable<ApiResponse<KnowledgeCategory[]>> {
@@ -110,9 +89,7 @@ export class KnowledgeApiService {
   createCategory(payload: CreateCategoryPayload): Observable<ApiResponse<KnowledgeCategory>> {
     return this.api
       .post<Schemas['KnowledgeCategoryDto']>('tenant/knowledge/categories', payload)
-      .pipe(
-        map(({ data, ...response }) => ({ ...response, data: knowledgeCategoryFromWire(data) })),
-      );
+      .pipe(map((response) => this.mapData(response, knowledgeCategoryFromWire)));
   }
 
   renameCategory(
@@ -121,9 +98,7 @@ export class KnowledgeApiService {
   ): Observable<ApiResponse<KnowledgeCategory>> {
     return this.api
       .patch<Schemas['KnowledgeCategoryDto']>(`tenant/knowledge/categories/${id}`, payload)
-      .pipe(
-        map(({ data, ...response }) => ({ ...response, data: knowledgeCategoryFromWire(data) })),
-      );
+      .pipe(map((response) => this.mapData(response, knowledgeCategoryFromWire)));
   }
 
   deleteCategory(id: string): Observable<ApiResponse<void>> {
@@ -135,14 +110,19 @@ export class KnowledgeApiService {
     // An upload may take as long as the file needs, so it has no request timeout.
     return this.api
       .post<Schemas['KnowledgeItemDetailDto']>('tenant/knowledge/documents', formData, noTimeout())
-      .pipe(
-        map(({ data, ...response }) => ({ ...response, data: knowledgeItemDetailFromWire(data) })),
-      );
+      .pipe(map((response) => this.mapData(response, knowledgeItemDetailFromWire)));
   }
 
   reindex(id: string): Observable<ApiResponse<ReindexResponse>> {
     return this.api
       .post<Schemas['ReindexResponse']>(`tenant/knowledge/items/${id}/reindex`, {})
-      .pipe(map(({ data, ...response }) => ({ ...response, data: reindexResponseFromWire(data) })));
+      .pipe(map((response) => this.mapData(response, reindexResponseFromWire)));
+  }
+
+  private mapData<TWire, TDomain>(
+    response: ApiResponse<TWire>,
+    convert: (data: TWire) => TDomain,
+  ): ApiResponse<TDomain> {
+    return { ...response, data: convert(response.data) };
   }
 }
