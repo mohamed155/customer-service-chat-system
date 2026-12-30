@@ -111,6 +111,16 @@ fn resolve_schema(name: &str) -> Value {
     json["components"]["schemas"][name].clone()
 }
 
+fn referenced_schema(schema: &Value, field: &str) -> Value {
+    let reference = schema["properties"][field]["$ref"]
+        .as_str()
+        .unwrap_or_else(|| panic!("schema field '{field}' has no component reference: {schema}"));
+    let name = reference
+        .strip_prefix("#/components/schemas/")
+        .unwrap_or_else(|| panic!("unexpected schema reference: {reference}"));
+    resolve_schema(name)
+}
+
 fn assert_field(value: &Value, schema: &Value, name: &str) {
     let props = schema["properties"]
         .as_object()
@@ -255,6 +265,30 @@ fn every_documented_response_body_resolves_to_a_registered_schema() {
     assert!(
         unresolved.is_empty(),
         "documented responses referencing unregistered schemas: {unresolved:?}"
+    );
+}
+
+#[test]
+fn conversation_and_escalation_customers_have_distinct_openapi_fields() {
+    let conversation_customer = referenced_schema(&resolve_schema("Conversation"), "customer");
+    assert!(
+        conversation_customer["properties"]
+            .get("display_name")
+            .is_some(),
+        "Conversation.customer must document display_name: {conversation_customer}"
+    );
+
+    let detail_customer = referenced_schema(&resolve_schema("ConversationDetail"), "customer");
+    assert!(
+        detail_customer["properties"].get("display_name").is_some(),
+        "ConversationDetail.customer must document display_name: {detail_customer}"
+    );
+
+    let queue_conversation = resolve_schema("QueueEntryConversationRef");
+    let escalation_customer = referenced_schema(&queue_conversation, "customer");
+    assert!(
+        escalation_customer["properties"].get("name").is_some(),
+        "escalation conversation customer must document name: {escalation_customer}"
     );
 }
 

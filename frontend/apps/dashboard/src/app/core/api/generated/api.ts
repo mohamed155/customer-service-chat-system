@@ -3539,10 +3539,11 @@ export interface components {
       data: components['schemas']['CustomerListItem'][];
       pagination: components['schemas']['PaginationEnvelope'];
     };
+    /** @description Light-weight customer reference used in inbox and detail responses. */
     CustomerRef: {
+      display_name: string;
       /** Format: uuid */
       id: string;
-      name: string;
     };
     DateRangeDto: {
       /** Format: date */
@@ -3698,6 +3699,11 @@ export interface components {
     EscalationStatus: 'queued' | 'assigned' | 'closed';
     /** @enum {string} */
     EscalationTrigger: 'human_request' | 'topic_keywords';
+    EscalationsCustomerRef: {
+      /** Format: uuid */
+      id: string;
+      name: string;
+    };
     /** @description Pagination metadata returned alongside a keyset-paginated list. */
     EscalationsPagination: {
       hasMore: boolean;
@@ -4597,7 +4603,7 @@ export interface components {
     };
     QueueEntryConversationRef: {
       channel: string;
-      customer: components['schemas']['CustomerRef'];
+      customer: components['schemas']['EscalationsCustomerRef'];
       /** Format: uuid */
       id: string;
     };

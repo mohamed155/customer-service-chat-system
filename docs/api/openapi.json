@@ -2400,18 +2400,19 @@
         "type": "object"
       },
       "CustomerRef": {
+        "description": "Light-weight customer reference used in inbox and detail responses.",
         "properties": {
-          "id": {
-            "format": "uuid",
+          "display_name": {
             "type": "string"
           },
-          "name": {
+          "id": {
+            "format": "uuid",
             "type": "string"
           }
         },
         "required": [
           "id",
-          "name"
+          "display_name"
         ],
         "type": "object"
       },
@@ -2938,6 +2939,22 @@
           "topic_keywords"
         ],
         "type": "string"
+      },
+      "EscalationsCustomerRef": {
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "type": "object"
       },
       "EscalationsPagination": {
         "description": "Pagination metadata returned alongside a keyset-paginated list.",
@@ -6014,7 +6031,7 @@
             "type": "string"
           },
           "customer": {
-            "$ref": "#/components/schemas/CustomerRef"
+            "$ref": "#/components/schemas/EscalationsCustomerRef"
           },
           "id": {
             "format": "uuid",
