@@ -681,9 +681,9 @@ gives each a trigger that says when that changes. Prometheus exports
 | `AuditLogsRowCountTrigger` | `db_table_estimated_rows{table="audit_logs"}` | ≥ 50 million rows |
 | `OutboxBacklogAboveNormal` | `db_table_estimated_rows{table="outbox_events"}` | > 100,000 rows |
 
-The size gauges include the heap, indexes and TOAST. Row counts are estimates from PostgreSQL
-statistics. These gauges measure each named table directly; converting one to partitions requires
-updating the catalog query because `pg_total_relation_size` of a partitioned parent is 0. When an alert fires, follow
+The size gauges include the heap, indexes and TOAST across a table and its partitions. Row counts
+are estimates from PostgreSQL statistics. After converting a table to partitions, its alert keeps
+firing until its rule is changed or removed. When an alert fires, follow
 [When a threshold is crossed](#when-a-threshold-is-crossed), which leads to the ADR-018
 conversion steps (decision 4). Still run the check below monthly and before any capacity review.
 

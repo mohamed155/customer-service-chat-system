@@ -1,19 +1,100 @@
 //! Catalog size monitoring must work as app_runtime without exposing tenant rows.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use db::table_size::{monitored_table_sizes, MONITORED_TABLES};
+use db::table_size::{monitored_table_sizes, table_sizes, MONITORED_TABLES};
 use sqlx::PgPool;
 use std::time::Duration;
 
 fn can_run() -> bool {
-    if std::env::var("REQUIRE_DB_TESTS").as_deref() == Ok("1")
-        || std::env::var("MIGRATION_DATABASE_URL").is_ok_and(|v| !v.is_empty())
-    {
+    if std::env::var("REQUIRE_DB_TESTS").as_deref() == Ok("1") {
+        return true;
+    }
+
+    let has_database_url = std::env::var("DATABASE_URL").is_ok_and(|value| !value.is_empty());
+    let has_migration_url =
+        std::env::var("MIGRATION_DATABASE_URL").is_ok_and(|value| !value.is_empty());
+    if has_database_url && has_migration_url {
         true
     } else {
-        eprintln!("skipping table size test: MIGRATION_DATABASE_URL not set");
+        eprintln!(
+            "skipping table size test: both DATABASE_URL and MIGRATION_DATABASE_URL must be set"
+        );
         false
     }
+}
+
+#[tokio::test]
+async fn partitioned_table_size_sums_partitions_without_double_counting_parent_rows() {
+    if !can_run() {
+        return;
+    }
+
+    let owner = db::lazy_pool(&db::testing::owner_url(), 1, Duration::from_secs(10));
+    sqlx::query(
+        "CREATE TEMP TABLE partitioned_size_test (id bigint NOT NULL, payload text NOT NULL, \
+         PRIMARY KEY (id)) PARTITION BY RANGE (id)",
+    )
+    .execute(&owner)
+    .await
+    .unwrap();
+    sqlx::query(
+        "CREATE TEMP TABLE partitioned_size_test_low PARTITION OF partitioned_size_test \
+         FOR VALUES FROM (0) TO (300)",
+    )
+    .execute(&owner)
+    .await
+    .unwrap();
+    sqlx::query(
+        "CREATE TEMP TABLE partitioned_size_test_high PARTITION OF partitioned_size_test \
+         FOR VALUES FROM (300) TO (500)",
+    )
+    .execute(&owner)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO partitioned_size_test \
+         SELECT id, repeat('x', 128) FROM generate_series(0, 499) AS id",
+    )
+    .execute(&owner)
+    .await
+    .unwrap();
+    sqlx::query("ANALYZE partitioned_size_test_low")
+        .execute(&owner)
+        .await
+        .unwrap();
+    sqlx::query("ANALYZE partitioned_size_test_high")
+        .execute(&owner)
+        .await
+        .unwrap();
+    sqlx::query("ANALYZE partitioned_size_test")
+        .execute(&owner)
+        .await
+        .unwrap();
+
+    let schema_name: String =
+        sqlx::query_scalar("SELECT nspname FROM pg_namespace WHERE oid = pg_my_temp_schema()")
+            .fetch_one(&owner)
+            .await
+            .unwrap();
+    let expected_bytes: i64 = sqlx::query_scalar(
+        "SELECT SUM(pg_total_relation_size(c.oid))::bigint \
+         FROM pg_class AS c \
+         WHERE c.relnamespace = pg_my_temp_schema() \
+           AND c.relname IN ('partitioned_size_test_low', 'partitioned_size_test_high')",
+    )
+    .fetch_one(&owner)
+    .await
+    .unwrap();
+
+    let sizes = table_sizes(&owner, &schema_name, &["partitioned_size_test"])
+        .await
+        .unwrap();
+    let size = sizes.first().expect("one monitored table size");
+    assert_eq!(sizes.len(), 1);
+    assert!(size.total_bytes > 0);
+    assert_eq!(size.total_bytes, expected_bytes);
+    assert_eq!(size.estimated_rows, 500);
+    owner.close().await;
 }
 
 fn runtime_pool() -> PgPool {
