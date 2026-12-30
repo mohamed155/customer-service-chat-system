@@ -31,6 +31,13 @@ describe('ConversationsApiService', () => {
     service = TestBed.inject(ConversationsApiService);
   });
 
+  it('maps the root feedback summary DTO and normalizes an omitted rating', async () => {
+    api.get.mockReturnValue(of({ data: { feedback_count: 4 } }));
+    const result = await firstValueFrom(service.getFeedbackSummary());
+    expect(api.get).toHaveBeenCalledWith('/tenant/feedback/summary');
+    expect(result.data).toEqual({ averageRating: null, feedbackCount: 4 });
+  });
+
   describe('list', () => {
     it('passes query params and maps wire response', async () => {
       const wire: ConversationWire = {

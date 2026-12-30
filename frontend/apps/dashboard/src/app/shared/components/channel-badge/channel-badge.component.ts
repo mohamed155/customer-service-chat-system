@@ -59,7 +59,7 @@ const CHANNEL_ICONS: Partial<Record<ChannelBadgeChannel, string>> = {
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class ChannelBadgeComponent {
-  readonly channel = input.required<ChannelBadgeChannel>();
-  protected readonly label = computed(() => ownValue(CHANNEL_LABELS, this.channel()));
-  protected readonly icon = computed(() => CHANNEL_ICONS[this.channel()]);
+  readonly channel = input.required<string>();
+  protected readonly labelKey = computed(() => ownValue(CHANNEL_LABELS, this.channel()));
+  protected readonly icon = computed(() => ownValue(CHANNEL_ICONS, this.channel()));
 }

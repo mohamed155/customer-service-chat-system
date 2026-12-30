@@ -1,11 +1,12 @@
 import { TestBed } from '@angular/core/testing';
 import { firstValueFrom, of, throwError } from 'rxjs';
 import { ApiError } from './api.models';
+import type { components } from './generated/api';
 import { ApiService } from './api.service';
+
+type Schemas = components['schemas'];
 import {
-  ConversationSummaryWire,
   CreateCustomerPayload,
-  CustomerDetailWire,
   UpdateCustomerRequest,
   conversationSummaryFromWire,
   customerDetailFromWire,
@@ -63,7 +64,7 @@ describe('CustomersApiService', () => {
   });
 
   it('fetches a customer detail via the targeted path and forwards the response', async () => {
-    const wireDetail: CustomerDetailWire = {
+    const wireDetail: Schemas['CustomerDetail'] = {
       id: 'customer-1',
       version: 1,
       display_name: 'Sara Ali',
@@ -87,7 +88,7 @@ describe('CustomersApiService', () => {
   });
 
   it('maps the conversation history wire response with has_more but no next_cursor', async () => {
-    const wireSummary: ConversationSummaryWire = {
+    const wireSummary: Schemas['ConversationSummary'] = {
       id: 'conv-1',
       version: 1,
       channel: 'web_chat',
@@ -115,6 +116,42 @@ describe('CustomersApiService', () => {
     });
   });
 
+  it('normalizes omitted nullable customer fields and preserves unknown contract strings', async () => {
+    const wireDetail: Schemas['CustomerDetail'] = {
+      id: 'customer-unknown',
+      version: 2,
+      display_name: 'Unknown',
+      channels: ['matrix'],
+      identifiers: [{ id: 'id-matrix', channel: 'matrix', identifier: '@sara:matrix.test' }],
+      metadata: {},
+      legal_hold: false,
+      created_at: '2026-07-13T10:00:00Z',
+      updated_at: '2026-07-13T11:00:00Z',
+    };
+    api.get.mockReturnValue(of({ data: { data: wireDetail } }));
+    const detail = await firstValueFrom(service.getCustomer('customer-unknown'));
+    expect(detail.data).toMatchObject({ email: null, phone: null, legalHoldSince: null });
+    expect(detail.data.identifiers[0]).toMatchObject({ channel: 'matrix' });
+
+    const history: Schemas['HistoryResponse'] = {
+      data: [
+        {
+          id: 'c-unknown',
+          version: 1,
+          channel: 'matrix',
+          status: 'archived',
+          last_activity_at: '2026-07-13T10:00:00Z',
+          created_at: '2026-07-13T09:00:00Z',
+        },
+      ],
+      pagination: { has_more: false },
+    };
+    api.get.mockReturnValue(of({ data: history }));
+    const conversations = await firstValueFrom(service.getConversationHistory('customer-unknown'));
+    expect(conversations.data.items[0]).toMatchObject({ channel: 'matrix', status: 'archived' });
+    expect(conversations.data.nextCursor).toBeNull();
+  });
+
   it('returns an empty history when the customer has no conversations', async () => {
     api.get.mockReturnValue(
       of({
@@ -137,7 +174,9 @@ describe('CustomersApiService', () => {
       identifiers: [{ channel: 'email', identifier: 'sara@example.com' }],
     };
 
-    const buildWireDetail = (overrides: Partial<CustomerDetailWire> = {}): CustomerDetailWire => ({
+    const buildWireDetail = (
+      overrides: Partial<Schemas['CustomerDetail']> = {},
+    ): Schemas['CustomerDetail'] => ({
       id: 'customer-1',
       version: 1,
       display_name: 'Sara Ali',
@@ -215,7 +254,9 @@ describe('CustomersApiService', () => {
       metadata: {},
     };
 
-    const buildWireDetail = (overrides: Partial<CustomerDetailWire> = {}): CustomerDetailWire => ({
+    const buildWireDetail = (
+      overrides: Partial<Schemas['CustomerDetail']> = {},
+    ): Schemas['CustomerDetail'] => ({
       id: 'customer-1',
       version: 1,
       display_name: 'Sara Updated',

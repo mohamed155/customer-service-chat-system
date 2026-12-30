@@ -212,7 +212,7 @@ async function mockApi(
       });
     }
     if (path === '/tenant/feedback/summary')
-      return json(route, { data: { count: 0, average: null } });
+      return json(route, { average_rating: null, feedback_count: 0 });
     if (path === '/tenant/routing/capacity' && route.request().method() === 'GET')
       return json(route, routingCapacity([member]));
     if (path === '/tenant/members') return json(route, page1([member]));
