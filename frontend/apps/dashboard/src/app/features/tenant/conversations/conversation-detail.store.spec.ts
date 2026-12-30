@@ -107,6 +107,49 @@ describe('ConversationDetailStore', () => {
     expect(store.timelineError()).toBeNull();
   });
 
+  it('keeps the escalation returned by the human AI-handling response', async () => {
+    const current = {
+      ...mockConversation,
+      escalation: {
+        id: 'e-old',
+        conversationId: 'c1',
+        reason: 'previous',
+        requiredSkills: [],
+        status: 'queued' as const,
+        routing: null,
+        escalatedAt: '2026-07-13T09:00:00Z',
+        closedAt: null,
+      },
+    };
+    api.get.mockReturnValue(of({ data: current }));
+    api.getTimeline.mockReturnValue(of({ data: { items: [], nextCursor: null, hasMore: false } }));
+    api.getToolActivity.mockReturnValue(of({ data: { items: [] } }));
+    api.setConversationAiHandling.mockReturnValue(
+      of({
+        data: {
+          ...current,
+          escalation: {
+            id: 'e-human',
+            conversationId: 'c1',
+            reason: 'human requested',
+            requiredSkills: [],
+            status: 'queued' as const,
+            routing: null,
+            escalatedAt: '2026-07-13T10:00:00Z',
+            closedAt: null,
+          },
+        },
+      }),
+    );
+
+    const store = TestBed.inject(ConversationDetailStore);
+    store.load('c1');
+    await vi.waitFor(() => expect(store.conversation()).toBeTruthy());
+    store.setAiHandling('c1', 'human');
+
+    expect(store.conversation()?.escalation?.id).toBe('e-human');
+  });
+
   it('loads conversation and first timeline page', async () => {
     api.get.mockReturnValue(of({ data: mockConversation }));
     api.getTimeline.mockReturnValue(

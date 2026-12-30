@@ -85,7 +85,7 @@ export class ComposerComponent {
 
   private readonly fb = inject(FormBuilder);
 
-  protected readonly mode = signal<'reply' | 'note' | 'customer'>('reply');
+  protected readonly mode = signal<Extract<MessageKind, 'reply' | 'note' | 'customer'>>('reply');
 
   protected readonly form = this.fb.nonNullable.group({
     body: ['', [Validators.required, Validators.minLength(1), Validators.maxLength(4096)]],
@@ -100,7 +100,7 @@ export class ComposerComponent {
     const body = this.form.controls.body.value.trim();
     if (!body) return;
 
-    this.send.emit({ kind: this.mode() as MessageKind, body });
+    this.send.emit({ kind: this.mode(), body });
     this.form.reset();
     this.mode.set('reply');
   }

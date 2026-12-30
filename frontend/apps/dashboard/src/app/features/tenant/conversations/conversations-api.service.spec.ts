@@ -50,6 +50,7 @@ describe('ConversationsApiService', () => {
         last_message: null,
         last_activity_at: '2026-07-13T10:00:00Z',
         created_at: '2026-07-13T09:00:00Z',
+        awaiting_ai_decision: false,
       };
       const response = {
         data: { data: [wire], pagination: { next_cursor: 'cursor-abc', has_more: true } },
@@ -84,6 +85,7 @@ describe('ConversationsApiService', () => {
         last_message: null,
         last_activity_at: '2026-07-13T09:00:00Z',
         created_at: '2026-07-13T08:00:00Z',
+        awaiting_ai_decision: false,
       };
       api.get.mockReturnValue(
         of({
@@ -168,6 +170,7 @@ describe('ConversationsApiService', () => {
         last_message: null,
         last_activity_at: '2026-07-13T10:00:00Z',
         created_at: '2026-07-13T09:00:00Z',
+        awaiting_ai_decision: false,
         participants: [{ type: 'customer', id: 'cu1', display_name: 'Maya Chen' }],
         legal_hold: false,
         legal_hold_since: null,
@@ -177,7 +180,7 @@ describe('ConversationsApiService', () => {
       const result = await firstValueFrom(service.get('c1'));
 
       expect(api.get).toHaveBeenCalledWith('/tenant/conversations/c1');
-      expect(result.data).toEqual(conversationDetailFromWire(wire));
+      expect(result.data).toEqual({ ...conversationDetailFromWire(wire), escalation: null });
       expect(result.requestId).toBe('req-detail');
     });
   });
@@ -187,7 +190,7 @@ describe('ConversationsApiService', () => {
       const msgWire: MessageWire = {
         id: 'msg1',
         kind: 'reply',
-        sender: { type: 'member', display_name: 'Alice', membership_id: 'm1' },
+        sender: { type: 'agent', display_name: 'Alice', membership_id: 'm1' },
         logged_by: null,
         body: 'Hello',
         created_at: '2026-07-13T10:00:00Z',
@@ -236,7 +239,7 @@ describe('ConversationsApiService', () => {
       const msgWire: MessageWire = {
         id: 'msg-new',
         kind: 'reply',
-        sender: { type: 'member', display_name: 'Alice', membership_id: 'm1' },
+        sender: { type: 'agent', display_name: 'Alice', membership_id: 'm1' },
         logged_by: null,
         body: 'Looking into this',
         created_at: '2026-07-13T11:00:00Z',
@@ -286,6 +289,7 @@ describe('ConversationsApiService', () => {
         last_message: null,
         last_activity_at: '2026-07-13T10:00:00Z',
         created_at: '2026-07-13T09:00:00Z',
+        awaiting_ai_decision: false,
         participants: [],
         legal_hold: false,
         legal_hold_since: null,
@@ -316,6 +320,7 @@ describe('ConversationsApiService', () => {
         last_message: null,
         last_activity_at: '2026-07-13T10:00:00Z',
         created_at: '2026-07-13T09:00:00Z',
+        awaiting_ai_decision: false,
         participants: [],
         legal_hold: false,
         legal_hold_since: null,
@@ -343,9 +348,9 @@ describe('ConversationsApiService', () => {
         last_message: null,
         last_activity_at: '2026-07-13T10:00:00Z',
         created_at: '2026-07-13T09:00:00Z',
+        awaiting_ai_decision: false,
         participants: [],
         ai_handling: 'platform_ai',
-        awaiting_ai_decision: false,
         legal_hold: false,
         legal_hold_since: null,
       };
@@ -366,11 +371,9 @@ describe('ConversationsApiService', () => {
       api.post.mockReturnValue(
         of({
           data: {
-            data: {
-              summary: 'The customer wants a refund for order #1234.',
-              generated_at: '2026-07-18T10:00:00Z',
-              message_count: 23,
-            },
+            summary: 'The customer wants a refund for order #1234.',
+            generatedAt: '2026-07-18T10:00:00Z',
+            messageCount: 23,
           },
           requestId: 'req-summary',
         }),
@@ -385,6 +388,154 @@ describe('ConversationsApiService', () => {
         messageCount: 23,
       });
       expect(result.requestId).toBe('req-summary');
+    });
+  });
+
+  describe('getFeedbackSummary', () => {
+    it('maps the flat feedback summary response', async () => {
+      api.get.mockReturnValue(of({ data: { average_rating: 4.5, feedback_count: 8 } }));
+
+      const result = await firstValueFrom(service.getFeedbackSummary());
+
+      expect(result.data).toEqual({ averageRating: 4.5, feedbackCount: 8 });
+    });
+  });
+
+  it('maps the real tool activity decider object and nullable fields', async () => {
+    api.get.mockReturnValue(
+      of({
+        data: {
+          items: [
+            {
+              id: 'tr1',
+              toolName: 'lookup_order',
+              toolSource: 'builtin',
+              arguments: {},
+              status: 'approved',
+              approvalRequired: true,
+              chainIndex: 0,
+              createdAt: '2026-07-18T10:00:00Z',
+              expiresAt: null,
+              durationMs: null,
+              result: null,
+              error: null,
+              decidedAt: null,
+              decidedBy: { membershipId: 'm1', displayName: 'Alice Agent' },
+            },
+          ],
+        },
+      }),
+    );
+
+    const result = await firstValueFrom(service.getToolActivity('c1'));
+
+    expect(result.data.items[0]).toMatchObject({ decidedByDisplayName: 'Alice Agent' });
+    expect(result.data.items[0]?.expiresAt).toBeUndefined();
+    expect(result.data.items[0]?.durationMs).toBeUndefined();
+  });
+
+  it('maps a tool decision ToolRequestRow without an enriched decider object', async () => {
+    api.post.mockReturnValue(
+      of({
+        data: {
+          id: 'tr1',
+          tenantId: 't1',
+          conversationId: 'c1',
+          generationId: 'g1',
+          toolName: 'lookup_order',
+          toolSource: 'builtin',
+          tenantToolId: null,
+          arguments: {},
+          status: 'approved',
+          approvalRequired: true,
+          expiresAt: null,
+          chainIndex: 0,
+          startedAt: null,
+          finishedAt: null,
+          result: null,
+          error: null,
+          createdAt: '2026-07-18T10:00:00Z',
+          decidedByMembershipId: 'm1',
+          decidedAt: '2026-07-18T10:01:00Z',
+        },
+      }),
+    );
+
+    const result = await firstValueFrom(service.decideToolRequest('tr1', 'approve'));
+
+    expect(result.data.id).toBe('tr1');
+    expect(result.data.decidedByDisplayName).toBeUndefined();
+  });
+
+  describe('setConversationAiHandling', () => {
+    it('maps the human response envelope and preserves the returned escalation', async () => {
+      api.post.mockReturnValue(
+        of({
+          data: {
+            data: {
+              conversation: {
+                id: 'c1',
+                version: 2,
+                customer: { id: 'cu1', display_name: 'Maya Chen' },
+                channel: 'web_chat',
+                status: 'open',
+                participants: [],
+                legal_hold: false,
+                awaiting_ai_decision: false,
+              },
+              escalation: {
+                id: 'e1',
+                conversationId: 'c1',
+                reason: 'human requested',
+                requiredSkills: [{ id: null, name: 'Billing' }],
+                status: 'queued',
+                routing: null,
+                escalatedAt: '2026-07-18T10:00:00Z',
+                closedAt: null,
+              },
+            },
+          },
+        }),
+      );
+
+      const result = await firstValueFrom(service.setConversationAiHandling('c1', 'human'));
+
+      expect(result.data.id).toBe('c1');
+      expect('escalation' in result.data).toBe(true);
+      if (!('escalation' in result.data)) throw new Error('human response omitted escalation');
+      expect(result.data.escalation).toEqual({
+        id: 'e1',
+        conversationId: 'c1',
+        reason: 'human requested',
+        requiredSkills: [{ id: null, name: 'Billing' }],
+        status: 'queued',
+        routing: null,
+        escalatedAt: '2026-07-18T10:00:00Z',
+        closedAt: null,
+      });
+    });
+
+    it('omits escalation from the platform AI response', async () => {
+      api.post.mockReturnValue(
+        of({
+          data: {
+            data: {
+              id: 'c1',
+              version: 1,
+              customer: { id: 'cu1', display_name: 'Maya Chen' },
+              channel: 'web_chat',
+              status: 'open',
+              participants: [],
+              awaiting_ai_decision: false,
+              legal_hold: false,
+            },
+          },
+        }),
+      );
+
+      const result = await firstValueFrom(service.setConversationAiHandling('c1', 'platform_ai'));
+
+      expect('escalation' in result.data).toBe(false);
     });
   });
 
@@ -405,6 +556,7 @@ describe('ConversationsApiService', () => {
         last_message: null,
         last_activity_at: '2026-07-13T12:00:00Z',
         created_at: '2026-07-13T12:00:00Z',
+        awaiting_ai_decision: false,
         participants: [],
         legal_hold: false,
         legal_hold_since: null,

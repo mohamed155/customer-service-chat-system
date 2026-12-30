@@ -67,6 +67,7 @@ const NOW = '2026-11-16T09:00:00Z';
 
 const conversation = {
   id: 'conv-1',
+  version: 1,
   customer: { id: 'cust-1', display_name: 'Maya Chen' },
   channel: 'web_chat',
   status: 'open',
@@ -74,6 +75,7 @@ const conversation = {
   last_message: { kind: 'customer', preview: 'Where is my order?' },
   last_activity_at: NOW,
   created_at: '2026-11-16T08:00:00Z',
+  awaiting_ai_decision: false,
 };
 
 const message = {
@@ -202,6 +204,8 @@ async function mockApi(
         data: {
           ...conversation,
           participants: [{ type: 'customer', id: 'cust-1', display_name: 'Maya Chen' }],
+          legal_hold: false,
+          legal_hold_since: null,
         },
       });
     }

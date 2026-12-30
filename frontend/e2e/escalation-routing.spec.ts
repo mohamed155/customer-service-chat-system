@@ -66,6 +66,7 @@ function makeConversation(
   const now = new Date().toISOString();
   return {
     id,
+    version: 1,
     customer,
     channel,
     status: 'open',
@@ -73,6 +74,9 @@ function makeConversation(
     last_message: null,
     last_activity_at: now,
     created_at: now,
+    awaiting_ai_decision: false,
+    legal_hold: false,
+    legal_hold_since: null,
     participants: [{ type: 'customer', id: customer.id, display_name: customer.display_name }],
     escalation: null,
   };
@@ -179,7 +183,7 @@ async function installEscalationApi(page: Page) {
             role: 'agent',
             status: 'active',
             joinedAt: '2026-07-01T09:00:00Z',
-            skills: [{ id: 'skill-1', name: 'billing', agentCount: 1 }],
+            skills: skillsStore,
             availability: 'available',
           },
         ],
@@ -365,6 +369,10 @@ async function installEscalationApi(page: Page) {
     }
 
     const convDetail = path.match(/^\/tenant\/conversations\/([^/]+)$/);
+    if (/^\/tenant\/conversations\/[^/]+\/messages$/.test(path) && method === 'GET')
+      return json(route, { data: [], pagination: { next_cursor: null, has_more: false } });
+    if (/^\/tenant\/conversations\/[^/]+\/tool-activity$/.test(path) && method === 'GET')
+      return json(route, { items: [] });
     if (convDetail && method === 'GET') {
       const conv = conversations.find((c) => c.id === convDetail[1]);
       if (!conv) return json(route, { error: { message: 'not found' } }, 404);

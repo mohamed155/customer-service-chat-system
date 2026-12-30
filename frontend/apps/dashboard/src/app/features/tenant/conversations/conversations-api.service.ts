@@ -4,6 +4,7 @@ import { map, Observable } from 'rxjs';
 import { ApiResponse, PaginatedResponse } from '../../../core/api/api.models';
 import { ApiService } from '../../../core/api/api.service';
 import type { components } from '../../../core/api/generated/api';
+type Schemas = components['schemas'];
 import {
   AddMessagePayload,
   addMessagePayloadToWire,
@@ -12,11 +13,9 @@ import {
   ConversationDetailEscalation,
   conversationDetailEscalationFromWire,
   conversationDetailFromWire,
-  ConversationDetailEscalationWire,
-  ConversationDetailWire,
+  escalationFromWire,
   ConversationListQuery,
   conversationFromWire,
-  ConversationWire,
   CreateConversationPayload,
   createConversationPayloadToWire,
   DecideToolRequestRequest,
@@ -24,22 +23,64 @@ import {
   feedbackSummaryFromWire,
   Message,
   messageFromWire,
-  MessageWire,
   SlaEntry,
   PatchConversationPayload,
   patchPayloadToWire,
   TeamMember,
-  ToolRequest,
   teamMemberFromWire,
+  ToolRequest,
+  toolRequestFromWire,
 } from '../../../core/api/tenant-api.models';
 
-interface ConversationListWireResponse {
-  readonly data: ConversationWire[];
-  readonly pagination: {
-    readonly next_cursor: string | null;
-    readonly has_more: boolean;
-  };
+interface ToolActivityItemWire {
+  readonly id: string;
+  readonly toolName: string;
+  readonly toolSource: 'builtin' | 'tenant';
+  readonly arguments: unknown;
+  readonly status: string;
+  readonly approvalRequired: boolean;
+  readonly chainIndex: number;
+  readonly createdAt: string;
+  readonly expiresAt: string | null;
+  readonly durationMs: number | null;
+  readonly result: unknown | null;
+  readonly error: string | null;
+  readonly decidedAt: string | null;
+  readonly decidedBy: { readonly membershipId: string; readonly displayName: string } | null;
 }
+
+interface ToolActivityResponseWire {
+  readonly items: ToolActivityItemWire[];
+}
+interface ToolRequestRowWire {
+  readonly id: string;
+  readonly toolName: string;
+  readonly toolSource: string;
+  readonly arguments: unknown;
+  readonly status: string;
+  readonly approvalRequired: boolean;
+  readonly chainIndex: number;
+  readonly createdAt: string;
+  readonly expiresAt: string | null;
+  readonly durationMs?: number | null;
+  readonly result: unknown | null;
+  readonly error: string | null;
+  readonly decidedAt: string | null;
+  readonly decidedByMembershipId: string | null;
+}
+interface ConversationSummaryResponseWire {
+  readonly summary: string;
+  readonly generatedAt: string;
+  readonly messageCount: number;
+}
+type AiHandlingResponseWire =
+  | { readonly data: Schemas['ConversationDetail'] }
+  | {
+      readonly data: {
+        readonly conversation: Schemas['ConversationDetail'];
+        readonly escalation: Schemas['Escalation'];
+      };
+    };
 
 @Injectable({ providedIn: 'root' })
 export class ConversationsApiService {
@@ -49,13 +90,13 @@ export class ConversationsApiService {
     query: ConversationListQuery = {},
   ): Observable<ApiResponse<PaginatedResponse<Conversation>>> {
     return this.api
-      .get<ConversationListWireResponse>('/tenant/conversations', this.buildParams(query))
+      .get<Schemas['ConversationsListResponse']>('/tenant/conversations', this.buildParams(query))
       .pipe(
         map(({ data, ...response }) => ({
           ...response,
           data: {
             items: data.data.map(conversationFromWire),
-            nextCursor: data.pagination.next_cursor,
+            nextCursor: data.pagination.next_cursor ?? null,
             hasMore: data.pagination.has_more,
           },
         })),
@@ -90,7 +131,7 @@ export class ConversationsApiService {
 
   listAssignableMembers(): Observable<ApiResponse<TeamMember[]>> {
     return this.api
-      .get<components['schemas']['Page_TeamMemberWithSkills']>('/tenant/members')
+      .get<Schemas['Page_TeamMemberWithSkills']>('/tenant/members')
       .pipe(
         map(({ data, ...response }) => ({ ...response, data: data.items.map(teamMemberFromWire) })),
       );
@@ -108,9 +149,14 @@ export class ConversationsApiService {
   }
 
   getToolActivity(conversationId: string): Observable<ApiResponse<{ items: ToolRequest[] }>> {
-    return this.api.get<{ items: ToolRequest[] }>(
-      `/tenant/conversations/${conversationId}/tool-activity`,
-    );
+    return this.api
+      .get<ToolActivityResponseWire>(`/tenant/conversations/${conversationId}/tool-activity`)
+      .pipe(
+        map(({ data, ...response }) => ({
+          ...response,
+          data: { items: data.items.map(toolRequestFromWire) },
+        })),
+      );
   }
 
   decideToolRequest(
@@ -118,33 +164,30 @@ export class ConversationsApiService {
     decision: 'approve' | 'deny',
   ): Observable<ApiResponse<ToolRequest>> {
     const payload: DecideToolRequestRequest = { decision };
-    return this.api.post<ToolRequest>(`/tenant/tool-requests/${id}/decide`, payload);
+    return this.api
+      .post<ToolRequestRowWire>(`/tenant/tool-requests/${id}/decide`, payload)
+      .pipe(map(({ data, ...response }) => ({ ...response, data: toolRequestFromWire(data) })));
   }
 
   get(id: string): Observable<ApiResponse<ConversationDetailEscalation>> {
-    return this.api
-      .get<{ data: ConversationDetailEscalationWire }>(`/tenant/conversations/${id}`)
-      .pipe(
-        map(({ data, ...response }) => ({
-          ...response,
-          data: conversationDetailEscalationFromWire(data.data),
-        })),
-      );
+    return this.api.get<Schemas['ConversationDetailEnvelope']>(`/tenant/conversations/${id}`).pipe(
+      map(({ data, ...response }) => ({
+        ...response,
+        data: conversationDetailEscalationFromWire(data.data),
+      })),
+    );
   }
 
   getTimeline(id: string, cursor?: string): Observable<ApiResponse<PaginatedResponse<Message>>> {
     const params = cursor ? new HttpParams().set('cursor', cursor) : undefined;
     return this.api
-      .get<{
-        data: MessageWire[];
-        pagination: { next_cursor: string | null; has_more: boolean };
-      }>(`/tenant/conversations/${id}/messages`, params)
+      .get<Schemas['MessagesListResponse']>(`/tenant/conversations/${id}/messages`, params)
       .pipe(
         map(({ data, ...response }) => ({
           ...response,
           data: {
             items: data.data.map(messageFromWire),
-            nextCursor: data.pagination.next_cursor,
+            nextCursor: data.pagination.next_cursor ?? null,
             hasMore: data.pagination.has_more,
           },
         })),
@@ -162,16 +205,10 @@ export class ConversationsApiService {
   > {
     const wirePayload = addMessagePayloadToWire(payload);
     return this.api
-      .post<{
-        data: {
-          message: MessageWire;
-          conversation: {
-            status: Conversation['status'];
-            last_activity_at: string;
-            version: number;
-          };
-        };
-      }>(`/tenant/conversations/${conversationId}/messages`, wirePayload)
+      .post<Schemas['AddMessageResponseEnvelope']>(
+        `/tenant/conversations/${conversationId}/messages`,
+        wirePayload,
+      )
       .pipe(
         map(({ data, ...response }) => ({
           ...response,
@@ -193,7 +230,7 @@ export class ConversationsApiService {
   ): Observable<ApiResponse<ConversationDetail>> {
     const wirePayload = patchPayloadToWire(payload);
     return this.api
-      .patch<{ data: ConversationDetailWire }>(`/tenant/conversations/${id}`, wirePayload)
+      .patch<Schemas['ConversationDetailResponse']>(`/tenant/conversations/${id}`, wirePayload)
       .pipe(
         map(({ data, ...response }) => ({
           ...response,
@@ -205,16 +242,19 @@ export class ConversationsApiService {
   setConversationAiHandling(
     conversationId: string,
     mode: 'platform_ai' | 'human',
-  ): Observable<ApiResponse<ConversationDetail>> {
+  ): Observable<ApiResponse<ConversationDetail | ConversationDetailEscalation>> {
     return this.api
-      .post<{ data: ConversationDetailWire }>(
-        `tenant/conversations/${conversationId}/ai-handling`,
-        { mode },
-      )
+      .post<AiHandlingResponseWire>(`tenant/conversations/${conversationId}/ai-handling`, { mode })
       .pipe(
         map(({ data, ...response }) => ({
           ...response,
-          data: conversationDetailFromWire(data.data),
+          data:
+            'conversation' in data.data
+              ? {
+                  ...conversationDetailFromWire(data.data.conversation),
+                  escalation: escalationFromWire(data.data.escalation),
+                }
+              : conversationDetailFromWire(data.data),
         })),
       );
   }
@@ -227,20 +267,17 @@ export class ConversationsApiService {
     }>
   > {
     return this.api
-      .post<{
-        data: {
-          summary: string;
-          generated_at: string;
-          message_count: number;
-        };
-      }>(`/tenant/conversations/${conversationId}/summary`, undefined)
+      .post<ConversationSummaryResponseWire>(
+        `/tenant/conversations/${conversationId}/summary`,
+        undefined,
+      )
       .pipe(
         map(({ data, ...response }) => ({
           ...response,
           data: {
-            summary: data.data.summary,
-            generatedAt: data.data.generated_at,
-            messageCount: data.data.message_count,
+            summary: data.summary,
+            generatedAt: data.generatedAt,
+            messageCount: data.messageCount,
           },
         })),
       );
@@ -249,7 +286,7 @@ export class ConversationsApiService {
   create(payload: CreateConversationPayload): Observable<ApiResponse<ConversationDetail>> {
     const wirePayload = createConversationPayloadToWire(payload);
     return this.api
-      .post<{ data: ConversationDetailWire }>('/tenant/conversations', wirePayload)
+      .post<Schemas['ConversationDetailResponse']>('/tenant/conversations', wirePayload)
       .pipe(
         map(({ data, ...response }) => ({
           ...response,

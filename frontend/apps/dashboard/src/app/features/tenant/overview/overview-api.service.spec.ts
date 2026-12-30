@@ -14,6 +14,7 @@ const WIRE: ConversationWire = {
   last_message: { kind: 'customer', preview: 'Hello' },
   last_activity_at: '2026-11-16T09:00:00Z',
   created_at: '2026-11-16T08:00:00Z',
+  awaiting_ai_decision: false,
 };
 
 describe('OverviewApiService', () => {

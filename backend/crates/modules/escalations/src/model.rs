@@ -60,6 +60,7 @@ pub struct Escalation {
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
+#[schema(as = EscalationsCustomerRef)]
 pub struct CustomerRef {
     pub id: Uuid,
     pub name: String,

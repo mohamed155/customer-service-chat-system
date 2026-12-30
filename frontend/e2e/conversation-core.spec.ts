@@ -7,6 +7,7 @@ type MemberRole = 'agent' | 'viewer';
 
 interface ConversationWire {
   readonly id: string;
+  readonly version: number;
   readonly customer: { readonly id: string; readonly display_name: string };
   readonly channel: string;
   readonly status: ConversationStatus;
@@ -18,6 +19,7 @@ interface ConversationWire {
   readonly last_message: { readonly kind: string; readonly preview: string } | null;
   readonly last_activity_at: string;
   readonly created_at: string;
+  readonly awaiting_ai_decision: boolean;
 }
 
 interface MessageWire {
@@ -106,6 +108,7 @@ function makeConversation(overrides: Partial<ConversationWire> = {}): Conversati
   const id = overrides.id ?? `conv-e2e-${n}`;
   return {
     id,
+    version: 1,
     customer: { id: `cust-${id}`, display_name: `Customer ${n}` },
     channel: 'web_chat',
     status: 'open',
@@ -113,6 +116,7 @@ function makeConversation(overrides: Partial<ConversationWire> = {}): Conversati
     last_message: null,
     last_activity_at: new Date().toISOString(),
     created_at: new Date(Date.now() - 3600000).toISOString(),
+    awaiting_ai_decision: false,
     ...overrides,
   };
 }
@@ -275,11 +279,13 @@ async function installApi(page: Page, identity: ReturnType<typeof agentIdentity>
                 display_name: newConv.customer.display_name,
               },
               {
-                type: 'member',
+                type: 'agent',
                 membership_id: currentMembershipId,
                 display_name: identity.displayName,
               },
             ],
+            legal_hold: false,
+            legal_hold_since: null,
             messages: messages[newConv.id],
           },
         },
@@ -303,6 +309,8 @@ async function installApi(page: Page, identity: ReturnType<typeof agentIdentity>
               display_name: conv.customer.display_name,
             },
           ],
+          legal_hold: false,
+          legal_hold_since: null,
         },
       });
     }
@@ -342,6 +350,8 @@ async function installApi(page: Page, identity: ReturnType<typeof agentIdentity>
               display_name: conv.customer.display_name,
             },
           ],
+          legal_hold: false,
+          legal_hold_since: null,
         },
       });
     }
@@ -386,7 +396,7 @@ async function installApi(page: Page, identity: ReturnType<typeof agentIdentity>
           body.kind === 'customer'
             ? { type: 'customer', display_name: 'Test Customer' }
             : {
-                type: 'member',
+                type: 'agent',
                 display_name: identity.displayName,
               },
         logged_by:
