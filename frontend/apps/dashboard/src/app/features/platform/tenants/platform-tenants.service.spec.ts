@@ -80,6 +80,8 @@ describe('PlatformTenantsService', () => {
       slug: 'acme',
       status: 'active',
       plan: 'professional',
+      contactName: 'Avery Operations',
+      contactEmail: 'avery@acme.test',
       createdAt: '2026-01-01T00:00:00Z',
       updatedAt: '2026-01-01T00:00:00Z',
     };
@@ -88,7 +90,7 @@ describe('PlatformTenantsService', () => {
     const result = await firstValueFrom(service.get('t-1'));
 
     expect(api.get).toHaveBeenCalledWith('/platform/tenants/t-1');
-    expect(result.data).toEqual({ ...response, contactName: null, contactEmail: null });
+    expect(result.data).toEqual(response);
   });
 
   it('creates a tenant via POST /platform/tenants', async () => {
@@ -96,6 +98,7 @@ describe('PlatformTenantsService', () => {
       name: 'Acme Corp',
       slug: 'acme',
       plan: 'professional',
+      contactName: 'Avery Operations',
       contactEmail: 'ops@acme.test',
     };
     const response: components['schemas']['PlatformTenantDetail'] = {
@@ -104,6 +107,8 @@ describe('PlatformTenantsService', () => {
       slug: 'acme',
       status: 'active',
       plan: 'professional',
+      contactName: 'Avery Operations',
+      contactEmail: 'ops@acme.test',
       createdAt: '2026-01-01T00:00:00Z',
       updatedAt: '2026-01-01T00:00:00Z',
     };
@@ -112,7 +117,7 @@ describe('PlatformTenantsService', () => {
     const result = await firstValueFrom(service.create(payload));
 
     expect(api.post).toHaveBeenCalledWith('/platform/tenants', payload);
-    expect(result.data).toEqual({ ...response, contactName: null, contactEmail: null });
+    expect(result.data).toEqual(response);
   });
 
   it('updates a tenant via PATCH /platform/tenants/:id', async () => {

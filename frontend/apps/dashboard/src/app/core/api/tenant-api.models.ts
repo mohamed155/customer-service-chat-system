@@ -1,6 +1,5 @@
 import { Permission } from '../authz/permissions';
-import type { components } from './generated/api';
-import type { operations } from './generated/api';
+import type { components, operations } from './generated/api';
 
 type Schemas = components['schemas'];
 
