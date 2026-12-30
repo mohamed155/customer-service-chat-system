@@ -192,6 +192,7 @@ async fn run_migrations_succeeds() {
         (148, "ai guardrail abuse"),
         (149, "knowledge chunk search"),
         (150, "knowledge chunk search idx"),
+        (151, "ai responder outbox"),
     ];
     assert_eq!(
         rows.len(),

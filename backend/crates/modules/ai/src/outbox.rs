@@ -77,7 +77,13 @@ pub async fn emit_response_failed(
     }
     .await;
     if let Err(error) = result {
-        tracing::error!(%error, event_type = RESPONSE_FAILED, "failed to publish an AI event");
+        tracing::error!(
+            %error,
+            tenant_id = %tenant_id,
+            conversation_id = %conversation_id,
+            event_type = RESPONSE_FAILED,
+            "failed to publish an AI event"
+        );
     }
 }
 

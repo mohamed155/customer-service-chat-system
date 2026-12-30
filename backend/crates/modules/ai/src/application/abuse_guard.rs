@@ -167,6 +167,7 @@ pub async fn handle(
         created_at: Some(chrono::Utc::now()),
     };
     crate::generation_record::insert_with_decisions_in_tx(&mut tx, &rec, &decisions).await?;
+    ack_in_tx(&mut tx, event_id).await?;
     tx.commit().await?;
 
     // Published after the commit, so nobody is told about a change that did not happen.
@@ -208,7 +209,6 @@ pub async fn handle(
             }),
         );
     }
-    ack(pool, event_id).await?;
     Ok(true)
 }
 
@@ -256,5 +256,18 @@ async fn ack(pool: &PgPool, event_id: Uuid) -> sqlx::Result<()> {
         .bind(event_id)
         .execute(pool)
         .await?;
+    Ok(())
+}
+
+async fn ack_in_tx(tx: &mut db::UnitOfWork, event_id: Uuid) -> sqlx::Result<()> {
+    let acked: bool = sqlx::query_scalar("SELECT xtenant.outbox_ack($1)")
+        .bind(event_id)
+        .fetch_one(tx.conn())
+        .await?;
+    if !acked {
+        return Err(sqlx::Error::Protocol(
+            "abuse guard event was already handled".into(),
+        ));
+    }
     Ok(())
 }

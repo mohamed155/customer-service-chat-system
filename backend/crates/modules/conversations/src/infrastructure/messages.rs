@@ -61,6 +61,22 @@ pub async fn conversation_ai_state(
     result
 }
 
+/// Reads and locks the conversation state inside a caller-owned tenant transaction.
+pub async fn conversation_ai_state_in_tx(
+    conn: &mut sqlx::PgConnection,
+    tenant_id: Uuid,
+    conversation_id: Uuid,
+) -> sqlx::Result<Option<(String, Option<String>)>> {
+    sqlx::query_as::<_, (String, Option<String>)>(
+        "SELECT status, ai_handling FROM conversations \
+         WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL FOR UPDATE",
+    )
+    .bind(tenant_id)
+    .bind(conversation_id)
+    .fetch_optional(conn)
+    .await
+}
+
 pub async fn has_system_message(
     pool: &PgPool,
     tenant_id: Uuid,

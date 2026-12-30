@@ -335,6 +335,87 @@ async fn claim_retryable_honours_backoff_counts_attempts_and_reschedule_needs_th
 }
 
 #[tokio::test]
+async fn ai_responder_claim_respects_backoff_dead_letters_and_only_reclaims_attempted_stale_rows() {
+    if !can_run() {
+        return;
+    }
+    let mut tx = db::testing::owner_tx().await;
+    db::testing::become_platform(&mut tx).await;
+    let ty = format!("ai.responder.test.{}", Uuid::new_v4().simple());
+    let stale_attempted = seed_event(&mut tx, &ty, None, "now() - interval '4 minutes'").await;
+    let stale_never_attempted =
+        seed_event(&mut tx, &ty, None, "now() - interval '3 minutes'").await;
+    let fresh_attempted = seed_event(&mut tx, &ty, None, "now() - interval '2 minutes'").await;
+    let backed_off = seed_event(&mut tx, &ty, None, "now() - interval '2 minutes'").await;
+    let dead = seed_event(&mut tx, &ty, None, "now() - interval '1 minute'").await;
+    let old_token = Uuid::new_v4();
+    sqlx::query("UPDATE outbox_events SET claimed_at = now() - interval '11 minutes', claim_token = $2, attempts = 1 WHERE id = $1")
+        .bind(stale_attempted).bind(old_token).execute(&mut *tx).await.unwrap();
+    sqlx::query("UPDATE outbox_events SET claimed_at = now() - interval '11 minutes', claim_token = $2, attempts = 0 WHERE id = $1")
+        .bind(stale_never_attempted).bind(Uuid::new_v4()).execute(&mut *tx).await.unwrap();
+    sqlx::query("UPDATE outbox_events SET claimed_at = now() - interval '2 minutes', claim_token = $2, attempts = 1 WHERE id = $1")
+        .bind(fresh_attempted).bind(Uuid::new_v4()).execute(&mut *tx).await.unwrap();
+    sqlx::query("UPDATE outbox_events SET available_at = now() + interval '1 hour' WHERE id = $1")
+        .bind(backed_off)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE outbox_events SET dead_lettered_at = now() WHERE id = $1")
+        .bind(dead)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    db::testing::become_runtime(&mut tx).await;
+    let token = Uuid::new_v4();
+    let claimed: Option<(Uuid, i32)> =
+        sqlx::query_as("SELECT id, attempts FROM xtenant.ai_responder_outbox_claim($1, $2)")
+            .bind(&[ty.as_str()][..])
+            .bind(token)
+            .fetch_optional(&mut *tx)
+            .await
+            .unwrap();
+    assert_eq!(claimed, Some((stale_attempted, 2)));
+    let none: Option<(Uuid,)> =
+        sqlx::query_as("SELECT id FROM xtenant.ai_responder_outbox_claim($1, $2)")
+            .bind(&[ty.as_str()][..])
+            .bind(Uuid::new_v4())
+            .fetch_optional(&mut *tx)
+            .await
+            .unwrap();
+    assert!(
+        none.is_none(),
+        "attempts=0 stale claims, fresh claims, delayed events and dead letters stay unavailable"
+    );
+    let denied: bool =
+        sqlx::query_scalar("SELECT xtenant.ai_responder_outbox_dead_letter($1, $2, 'x')")
+            .bind(stale_attempted)
+            .bind(Uuid::new_v4())
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+    assert!(!denied, "dead-lettering requires the current claim token");
+    let dead_lettered: bool = sqlx::query_scalar(
+        "SELECT xtenant.ai_responder_outbox_dead_letter($1, $2, 'permanent test error')",
+    )
+    .bind(stale_attempted)
+    .bind(token)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    assert!(dead_lettered);
+    let row = outbox_row(&mut tx, stale_attempted).await.unwrap();
+    assert_eq!(row.3.as_deref(), Some("permanent test error"));
+    assert_eq!(
+        audit_rows(&mut tx, "ai_responder_outbox_claim", &ty).await,
+        1
+    );
+    assert_eq!(
+        audit_rows(&mut tx, "ai_responder_outbox_dead_letter", &ty).await,
+        1
+    );
+}
+
+#[tokio::test]
 async fn coalesce_removes_only_older_unclaimed_customer_messages_of_that_conversation() {
     if !can_run() {
         return;
