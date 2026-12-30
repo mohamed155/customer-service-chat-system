@@ -762,6 +762,42 @@ describe('TeamListComponent', () => {
     });
   });
 
+  it('closes the skills dialog when the active tenant changes', async () => {
+    mockApi.getMembers.mockReturnValue(
+      of({ data: { items: [], nextCursor: null, hasMore: false } }),
+    );
+    mockApi.getInvitations.mockReturnValue(
+      of({ data: { items: [], nextCursor: null, hasMore: false } }),
+    );
+    configureModule([
+      provideTenantStore(),
+      {
+        provide: TeamApiService,
+        useValue: { ...mockApi, getSkills: vi.fn(() => of({ data: [] })) },
+      },
+    ]);
+    tenantStore().activate(testTenant('tenant-1', 'Acme'));
+    await TestBed.compileComponents();
+    const fixture = TestBed.createComponent(TeamListComponent);
+    fixture.detectChanges();
+
+    const skillsButton = Array.from(
+      fixture.nativeElement.querySelectorAll('app-button button') as NodeListOf<HTMLButtonElement>,
+    ).find((button) => button.textContent?.trim() === 'Skills');
+    expect(skillsButton).toBeTruthy();
+    skillsButton?.click();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    await vi.waitFor(() =>
+      expect(fixture.nativeElement.querySelector('[role="dialog"]')).toBeTruthy(),
+    );
+    expect(fixture.componentInstance['showSkillsManager']()).toBe(true);
+
+    tenantStore().switchTo(testTenant('tenant-2', 'Two'));
+    fixture.detectChanges();
+    expect(fixture.componentInstance['showSkillsManager']()).toBe(false);
+  });
+
   it('shows role select and disable buttons when the actor outranks the members', async () => {
     mockApi.getMembers.mockReturnValue(
       of({ data: { items: members, nextCursor: null, hasMore: false } }),

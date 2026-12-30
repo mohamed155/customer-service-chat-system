@@ -481,6 +481,10 @@ test.describe('Escalation Routing', () => {
     const dialog = page.getByRole('dialog');
     await expect(dialog).toBeVisible();
     await expect(dialog.getByText('billing', { exact: true })).toBeVisible();
+    await dialog.getByRole('button', { name: 'Rename skill billing' }).click();
+    await dialog.locator('.skill-item input').focus();
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(dialog).toBeHidden();
   });

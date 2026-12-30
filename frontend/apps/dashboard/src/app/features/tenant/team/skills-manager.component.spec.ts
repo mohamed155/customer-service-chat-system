@@ -1,7 +1,8 @@
 import { provideZonelessChangeDetection } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { provideTaiga } from '@taiga-ui/core';
-import { of } from 'rxjs';
+import { of, Subject, throwError } from 'rxjs';
+import { ApiError } from '../../../core/api/api.models';
 import { APP_CONFIG } from '../../../core/config/app-config';
 import { ApiService } from '../../../core/api/api.service';
 import { PermissionsService } from '../../../core/authz/permissions.service';
@@ -50,6 +51,40 @@ describe('SkillsManagerComponent', () => {
     expect(api.get).toHaveBeenCalledWith('tenant/skills');
   });
 
+  it('shows skill loading errors with a request reference and retries the request', async () => {
+    setup(true);
+    const error: ApiError = {
+      code: 'service_unavailable',
+      message: 'private backend text',
+      status: 503,
+      requestId: 'req_skill_load',
+    };
+    api.get
+      .mockReturnValueOnce(throwError(() => error))
+      .mockReturnValueOnce(of({ data: { data: wireSkills } }));
+    await TestBed.compileComponents();
+    const fixture = TestBed.createComponent(SkillsManagerComponent);
+    fixture.detectChanges();
+
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(fixture.nativeElement.querySelector('app-inline-alert')).toBeTruthy();
+    });
+    expect(fixture.nativeElement.textContent).toContain(
+      'The service is temporarily unavailable. Please try again.',
+    );
+    expect(fixture.nativeElement.textContent).not.toContain('private backend text');
+    expect(fixture.nativeElement.querySelector('app-error-reference')).toBeTruthy();
+    expect(fixture.nativeElement.querySelector('.skill-list')).toBeNull();
+
+    (fixture.nativeElement.querySelector('app-button button') as HTMLButtonElement).click();
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(fixture.nativeElement.textContent).toContain('billing');
+    });
+    expect(api.get).toHaveBeenCalledTimes(2);
+  });
+
   it('shows add/rename/delete controls when user has members.manage', async () => {
     setup(true);
     await TestBed.compileComponents();
@@ -58,6 +93,7 @@ describe('SkillsManagerComponent', () => {
 
     await vi.waitFor(() => {
       expect(fixture.nativeElement.querySelector('.add-form')).toBeTruthy();
+      expect(fixture.nativeElement.querySelector('.rename-btn')).toBeTruthy();
       expect(fixture.nativeElement.querySelector('.delete-btn')).toBeTruthy();
     });
   });
@@ -70,6 +106,7 @@ describe('SkillsManagerComponent', () => {
 
     await vi.waitFor(() => expect(fixture.nativeElement.textContent).toContain('billing'));
     expect(fixture.nativeElement.querySelector('.add-form')).toBeFalsy();
+    expect(fixture.nativeElement.querySelector('.rename-btn')).toBeFalsy();
     expect(fixture.nativeElement.querySelector('.delete-btn')).toBeFalsy();
   });
 
@@ -88,6 +125,62 @@ describe('SkillsManagerComponent', () => {
     await vi.waitFor(() =>
       expect(api.post).toHaveBeenCalledWith('tenant/skills', { name: 'new-skill' }),
     );
+    expect(input.value).toBe('');
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(fixture.nativeElement.textContent).toContain('new-skill');
+    });
+  });
+
+  it('keeps the skill name on a failed create and shows a useful conflict error', async () => {
+    setup(true);
+    const error: ApiError = {
+      code: 'conflict',
+      message: 'private duplicate message',
+      status: 409,
+      requestId: 'req_skill_create',
+    };
+    api.post.mockReturnValue(throwError(() => error));
+    await TestBed.compileComponents();
+    const fixture = TestBed.createComponent(SkillsManagerComponent);
+    fixture.detectChanges();
+    await vi.waitFor(() => expect(fixture.nativeElement.textContent).toContain('billing'));
+
+    const input = fixture.nativeElement.querySelector('.add-form input') as HTMLInputElement;
+    input.value = 'billing';
+    (fixture.nativeElement.querySelector('.add-btn') as HTMLButtonElement).click();
+
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(fixture.nativeElement.querySelector('app-inline-alert')).toBeTruthy();
+    });
+    expect(input.value).toBe('billing');
+    expect(fixture.nativeElement.textContent).toContain('A skill with this name already exists.');
+    expect(fixture.nativeElement.textContent).not.toContain('private duplicate message');
+    expect(fixture.nativeElement.querySelector('app-error-reference')).toBeTruthy();
+  });
+
+  it('keeps a newer name typed while the create request is pending', async () => {
+    setup(true);
+    const response = new Subject<{ data: { id: string; name: string; agentCount: number } }>();
+    api.post.mockReturnValue(response);
+    await TestBed.compileComponents();
+    const fixture = TestBed.createComponent(SkillsManagerComponent);
+    fixture.detectChanges();
+    await vi.waitFor(() => expect(fixture.nativeElement.textContent).toContain('billing'));
+
+    const input = fixture.nativeElement.querySelector('.add-form input') as HTMLInputElement;
+    input.value = 'first skill';
+    (fixture.nativeElement.querySelector('.add-btn') as HTMLButtonElement).click();
+    await vi.waitFor(() =>
+      expect(api.post).toHaveBeenCalledWith('tenant/skills', { name: 'first skill' }),
+    );
+
+    input.value = 'next skill';
+    response.next({ data: { id: 's-3', name: 'first skill', agentCount: 0 } });
+    response.complete();
+
+    expect(input.value).toBe('next skill');
   });
 
   it('renames a skill via PATCH', async () => {
@@ -98,16 +191,69 @@ describe('SkillsManagerComponent', () => {
     fixture.detectChanges();
     await vi.waitFor(() => expect(fixture.nativeElement.textContent).toContain('billing'));
 
-    const nameSpan = fixture.nativeElement.querySelector('.skill-name') as HTMLElement;
-    nameSpan.dispatchEvent(new Event('dblclick'));
+    const renameButton = fixture.nativeElement.querySelector('.rename-btn') as HTMLButtonElement;
+    expect(renameButton.getAttribute('aria-label')).toBe('Rename skill billing');
+    renameButton.click();
     fixture.detectChanges();
     const editInput = fixture.nativeElement.querySelector('.skill-item input') as HTMLInputElement;
+    const currentRenameButton = fixture.nativeElement.querySelector(
+      '.rename-btn',
+    ) as HTMLButtonElement;
+    editInput.focus();
     editInput.value = 'billing-v2';
     editInput.dispatchEvent(new Event('blur'));
 
     await vi.waitFor(() =>
       expect(api.patch).toHaveBeenCalledWith('tenant/skills/s-1', { name: 'billing-v2' }),
     );
+    expect(document.activeElement).not.toBe(currentRenameButton);
+  });
+
+  it('returns focus to the rename control after Enter saves', async () => {
+    setup(true);
+    api.patch.mockReturnValue(of({ data: { id: 's-1', name: 'billing-v2', agentCount: 3 } }));
+    await TestBed.compileComponents();
+    const fixture = TestBed.createComponent(SkillsManagerComponent);
+    fixture.detectChanges();
+    await vi.waitFor(() => expect(fixture.nativeElement.textContent).toContain('billing'));
+
+    const renameButton = fixture.nativeElement.querySelector('.rename-btn') as HTMLButtonElement;
+    renameButton.click();
+    fixture.detectChanges();
+    const input = fixture.nativeElement.querySelector('.skill-item input') as HTMLInputElement;
+    input.focus();
+    input.value = 'billing-v2';
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    fixture.detectChanges();
+
+    expect(api.patch).toHaveBeenCalledWith('tenant/skills/s-1', { name: 'billing-v2' });
+    expect(document.activeElement).toBe(renameButton);
+  });
+
+  it('cancels rename on Escape and ignores the following blur', async () => {
+    setup(true);
+    await TestBed.compileComponents();
+    const fixture = TestBed.createComponent(SkillsManagerComponent);
+    fixture.detectChanges();
+    await vi.waitFor(() => expect(fixture.nativeElement.textContent).toContain('billing'));
+
+    const renameButton = fixture.nativeElement.querySelector('.rename-btn') as HTMLButtonElement;
+    renameButton.click();
+    fixture.detectChanges();
+    const input = fixture.nativeElement.querySelector('.skill-item input') as HTMLInputElement;
+    input.focus();
+    let escapeBubbled = false;
+    fixture.nativeElement.addEventListener('keydown', (event: KeyboardEvent) => {
+      if (event.key === 'Escape') escapeBubbled = true;
+    });
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    input.dispatchEvent(new Event('blur'));
+    fixture.detectChanges();
+
+    expect(escapeBubbled).toBe(false);
+    expect(fixture.componentInstance.editingId()).toBeNull();
+    expect(api.patch).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(renameButton);
   });
 
   it('deletes a skill via DELETE', async () => {
