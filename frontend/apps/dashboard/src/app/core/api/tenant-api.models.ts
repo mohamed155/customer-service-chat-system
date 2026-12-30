@@ -1,5 +1,5 @@
 import { Permission } from '../authz/permissions';
-import type { components } from './generated/api';
+import type { components, operations } from './generated/api';
 
 type Schemas = components['schemas'];
 
@@ -12,6 +12,9 @@ export type MembershipRole = 'owner' | 'admin' | 'manager' | 'agent' | 'viewer';
 export type PlatformRole = 'super_admin' | 'developer' | 'sales' | 'support' | 'finance';
 
 export type TenantPlan = 'trial' | 'starter' | 'professional' | 'enterprise';
+export type TenantDirectoryQuery = NonNullable<
+  operations['list_platform_tenants']['parameters']['query']
+>;
 
 export type SlaEntry = Schemas['SlaEntry'];
 
@@ -79,46 +82,49 @@ export function tenantSummaryFromWire(wire: Schemas['TenantSummary']): TenantSum
   };
 }
 
-export interface TenantDirectoryParams {
-  readonly cursor?: string;
-  readonly limit?: number;
-  readonly q?: string;
+export interface PlatformTenantSummary {
+  readonly id: string;
+  readonly name: string;
+  readonly slug: string;
+  readonly status: string;
+  readonly plan: string;
 }
 
 export interface PlatformTenantDetail {
   readonly id: string;
   readonly name: string;
   readonly slug: string;
-  readonly status: TenantStatus;
-  readonly plan: TenantPlan;
+  readonly status: string;
+  readonly plan: string;
   readonly contactName: string | null;
   readonly contactEmail: string | null;
   readonly createdAt: string;
   readonly updatedAt: string;
 }
 
-export interface CreateTenantPayload {
-  readonly name: string;
-  readonly slug: string;
-  readonly plan?: TenantPlan;
-  readonly contactName?: string;
-  readonly contactEmail?: string;
+export type CreateTenantPayload = Schemas['CreateTenantRequest'] & { name: string; slug: string };
+export type UpdateTenantPayload = Schemas['UpdateTenantRequest'];
+
+export function platformTenantSummaryFromWire(
+  wire: Schemas['Page_TenantSummary']['items'][number],
+): PlatformTenantSummary {
+  return { id: wire.id, name: wire.name, slug: wire.slug, status: wire.status, plan: wire.plan };
 }
 
-export interface UpdateTenantPayload {
-  readonly name?: string;
-  readonly slug?: string;
-  readonly plan?: TenantPlan;
-  readonly status?: TenantStatus;
-  readonly contactName?: string | null;
-  readonly contactEmail?: string | null;
-}
-
-export interface TenantDirectoryQuery {
-  readonly q?: string;
-  readonly status?: TenantStatus;
-  readonly cursor?: string;
-  readonly limit?: number;
+export function platformTenantDetailFromWire(
+  wire: Schemas['PlatformTenantDetail'],
+): PlatformTenantDetail {
+  return {
+    id: wire.id,
+    name: wire.name,
+    slug: wire.slug,
+    status: wire.status,
+    plan: wire.plan,
+    contactName: wire.contactName ?? null,
+    contactEmail: wire.contactEmail ?? null,
+    createdAt: wire.createdAt,
+    updatedAt: wire.updatedAt,
+  };
 }
 
 export type MemberStatus = 'active' | 'disabled';
@@ -1100,11 +1106,7 @@ export function analyticsTimeseriesFromWire(
 
 // ── Notifications (spec 027) ──────────────────────────────────────────
 
-// The notification wire types are the generated ones: the backend's `NotificationDto` is camelCase,
-// unlike the snake_case conversation DTOs, and its pagination block is snake_case (`contract.spec.ts`
-// still pins the other hand-written wire types to the contract).
-export type NotificationWire = Schemas['NotificationDto'];
-export type NotificationListWire = Schemas['NotificationListResponse'];
+// NotificationDto is camelCase, while its pagination block is snake_case.
 
 export interface NotificationActor {
   readonly membershipId: string;
@@ -1124,7 +1126,7 @@ export interface NotificationEntry {
   readonly readAt: string | null;
 }
 
-export function notificationFromWire(wire: NotificationWire): NotificationEntry {
+export function notificationFromWire(wire: Schemas['NotificationDto']): NotificationEntry {
   return {
     id: wire.id,
     kind: wire.kind,
@@ -1144,7 +1146,7 @@ export function notificationFromWire(wire: NotificationWire): NotificationEntry 
   };
 }
 
-export function notificationListFromWire(wire: NotificationListWire): {
+export function notificationListFromWire(wire: Schemas['NotificationListResponse']): {
   items: NotificationEntry[];
   hasMore: boolean;
   nextCursor: string | null;

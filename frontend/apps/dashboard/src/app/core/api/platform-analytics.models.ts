@@ -1,21 +1,6 @@
-export interface PlatformSummaryWire {
-  range: { from: string; to: string };
-  tenants: {
-    total: number;
-    active: number;
-    suspended: number;
-    created_in_range: number;
-  };
-  active_conversations: number;
-  ai_usage: {
-    total_calls: number;
-    successful_calls: number;
-    failed_calls: number;
-    input_tokens: number;
-    output_tokens: number;
-  };
-  generated_at: string;
-}
+import type { components } from './generated/api';
+
+type Schemas = components['schemas'];
 
 export interface PlatformSummary {
   range: { from: string; to: string };
@@ -36,7 +21,7 @@ export interface PlatformSummary {
   generatedAt: string;
 }
 
-export function platformSummaryFromWire(wire: PlatformSummaryWire): PlatformSummary {
+export function platformSummaryFromWire(wire: Schemas['PlatformUsageSummaryDto']): PlatformSummary {
   return {
     range: wire.range,
     tenants: {
@@ -57,34 +42,15 @@ export function platformSummaryFromWire(wire: PlatformSummaryWire): PlatformSumm
   };
 }
 
-export interface SystemHealthWire {
-  overall: 'healthy' | 'degraded' | 'unhealthy';
-  dependencies: {
-    name: string;
-    verdict: 'healthy' | 'degraded' | 'unhealthy';
-    reason: string | null;
-    probe_ms: number;
-    detail: {
-      kind: string;
-      pending_count?: number;
-      oldest_pending_age_seconds?: number | null;
-      stuck_retry_count?: number;
-      backend?: string;
-      s3_configured?: boolean;
-    } | null;
-  }[];
-  read_at: string;
-}
-
 export interface SystemHealth {
-  overall: 'healthy' | 'degraded' | 'unhealthy';
+  overall: Schemas['HealthVerdict'];
   dependencies: {
     name: string;
-    verdict: 'healthy' | 'degraded' | 'unhealthy';
+    verdict: Schemas['HealthVerdict'];
     reason: string | null;
     probeMs: number;
     detail: {
-      kind: string;
+      kind: 'queue' | 'storage';
       pendingCount?: number;
       oldestPendingAgeSeconds?: number | null;
       stuckRetryCount?: number;
@@ -95,65 +61,38 @@ export interface SystemHealth {
   readAt: string;
 }
 
-export function systemHealthFromWire(wire: SystemHealthWire): SystemHealth {
+export function systemHealthFromWire(wire: Schemas['SystemHealthDto']): SystemHealth {
   return {
     overall: wire.overall,
-    dependencies: wire.dependencies.map((d) => ({
-      name: d.name,
-      verdict: d.verdict,
-      reason: d.reason,
-      probeMs: d.probe_ms,
-      detail: d.detail
-        ? {
-            kind: d.detail.kind,
-            pendingCount: d.detail.pending_count,
-            oldestPendingAgeSeconds: d.detail.oldest_pending_age_seconds,
-            stuckRetryCount: d.detail.stuck_retry_count,
-            backend: d.detail.backend,
-            s3Configured: d.detail.s3_configured,
-          }
+    dependencies: wire.dependencies.map((dependency) => ({
+      name: dependency.name,
+      verdict: dependency.verdict,
+      reason: dependency.reason ?? null,
+      probeMs: dependency.probe_ms,
+      detail: dependency.detail
+        ? dependency.detail.kind === 'queue'
+          ? {
+              kind: dependency.detail.kind,
+              pendingCount: dependency.detail.pending_count,
+              oldestPendingAgeSeconds: dependency.detail.oldest_pending_age_seconds ?? null,
+              stuckRetryCount: dependency.detail.stuck_retry_count,
+            }
+          : {
+              kind: dependency.detail.kind,
+              backend: dependency.detail.backend,
+              s3Configured: dependency.detail.s3_configured,
+            }
         : null,
     })),
     readAt: wire.read_at,
   };
 }
 
-export interface ProviderStatusWire {
-  window: { from: string; to: string; preset: string };
-  providers: {
-    provider: string;
-    verdict: string;
-    total_calls: number;
-    successes: number;
-    failures: number;
-    failure_rate: number | null;
-    p50_latency_ms: number | null;
-    p95_latency_ms: number | null;
-    input_tokens: number;
-    output_tokens: number;
-    failures_by_category: {
-      authentication: number;
-      rate_limited: number;
-      unavailable: number;
-      timeout: number;
-      invalid_request: number;
-    };
-  }[];
-  recent_failures: {
-    provider: string;
-    model: string;
-    error_category: string | null;
-    latency_ms: number;
-    occurred_at: string;
-  }[];
-  generated_at: string;
-}
-
 export interface ProviderStatus {
   window: { from: string; to: string; preset: string };
   providers: {
     provider: string;
-    verdict: 'healthy' | 'degraded' | 'unhealthy' | 'insufficient_data' | 'no_activity';
+    verdict: Schemas['ProviderVerdict'];
     totalCalls: number;
     successes: number;
     failures: number;
@@ -180,34 +119,34 @@ export interface ProviderStatus {
   generatedAt: string;
 }
 
-export function providerStatusFromWire(wire: ProviderStatusWire): ProviderStatus {
+export function providerStatusFromWire(wire: Schemas['ProviderStatusDto']): ProviderStatus {
   return {
     window: wire.window,
-    providers: wire.providers.map((p) => ({
-      provider: p.provider,
-      verdict: p.verdict as ProviderStatus['providers'][number]['verdict'],
-      totalCalls: p.total_calls,
-      successes: p.successes,
-      failures: p.failures,
-      failureRate: p.failure_rate,
-      p50LatencyMs: p.p50_latency_ms,
-      p95LatencyMs: p.p95_latency_ms,
-      inputTokens: p.input_tokens,
-      outputTokens: p.output_tokens,
+    providers: wire.providers.map((provider) => ({
+      provider: provider.provider,
+      verdict: provider.verdict,
+      totalCalls: provider.total_calls,
+      successes: provider.successes,
+      failures: provider.failures,
+      failureRate: provider.failure_rate ?? null,
+      p50LatencyMs: provider.p50_latency_ms ?? null,
+      p95LatencyMs: provider.p95_latency_ms ?? null,
+      inputTokens: provider.input_tokens,
+      outputTokens: provider.output_tokens,
       failuresByCategory: {
-        authentication: p.failures_by_category.authentication,
-        rateLimited: p.failures_by_category.rate_limited,
-        unavailable: p.failures_by_category.unavailable,
-        timeout: p.failures_by_category.timeout,
-        invalidRequest: p.failures_by_category.invalid_request,
+        authentication: provider.failures_by_category.authentication,
+        rateLimited: provider.failures_by_category.rate_limited,
+        unavailable: provider.failures_by_category.unavailable,
+        timeout: provider.failures_by_category.timeout,
+        invalidRequest: provider.failures_by_category.invalid_request,
       },
     })),
-    recentFailures: wire.recent_failures.map((f) => ({
-      provider: f.provider,
-      model: f.model,
-      errorCategory: f.error_category,
-      latencyMs: f.latency_ms,
-      occurredAt: f.occurred_at,
+    recentFailures: wire.recent_failures.map((failure) => ({
+      provider: failure.provider,
+      model: failure.model,
+      errorCategory: failure.error_category ?? null,
+      latencyMs: failure.latency_ms,
+      occurredAt: failure.occurred_at,
     })),
     generatedAt: wire.generated_at,
   };

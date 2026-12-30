@@ -29,14 +29,11 @@ export class NotificationPreferencesApiService {
   ): Observable<ApiResponse<NotificationPreferencesResponse>> {
     return this.api.put<NotificationPreferencesResponse>('notification-preferences', {
       preferences,
-    });
+    } satisfies Schemas['PutMemberPreferences']);
   }
 
-  reenableEmail(): Observable<ApiResponse<Schemas['ProblemDetails']>> {
-    return this.api.post<Schemas['ProblemDetails']>(
-      'notification-preferences/email/reenable',
-      null,
-    );
+  reenableEmail(): Observable<ApiResponse<void>> {
+    return this.api.post<void>('notification-preferences/email/reenable', null);
   }
 
   getDefaults(): Observable<ApiResponse<NotificationDefaultsResponse>> {
@@ -46,6 +43,8 @@ export class NotificationPreferencesApiService {
   updateDefaults(
     defaults: NotificationPreferenceChange[],
   ): Observable<ApiResponse<NotificationDefaultsResponse>> {
-    return this.api.put<NotificationDefaultsResponse>('tenant/notification-defaults', { defaults });
+    return this.api.put<NotificationDefaultsResponse>('tenant/notification-defaults', {
+      defaults,
+    } satisfies Schemas['PutTenantDefaults']);
   }
 }

@@ -1,8 +1,8 @@
 // The hand-written wire types must match the API contract (MOH-43, ADR-012 gap A5).
 //
 // `generated/api.ts` is generated from `docs/api/openapi.json`, which the backend test
-// `openapi_snapshot` keeps in step with the code. The dashboard still has its own wire types in
-// `tenant-api.models.ts` and `platform-analytics.models.ts` (see ADR-012 for the migration status).
+// `openapi_snapshot` keeps in step with the code. Remaining hand-written feature wire types live
+// in `tenant-api.models.ts`; platform analytics uses generated types with mappers.
 // Until a call site uses the generated types directly, this file pins each hand-written type to the
 // schema it is meant to describe: if the backend changes a field, or someone edits the wire type
 // to something the backend does not send, this file stops compiling, which fails `ng test`.
@@ -16,16 +16,8 @@ import type {
   MessageAttachmentWire,
   MessageDeliveryWire,
   MessageWire,
-  NotificationListWire,
-  NotificationWire,
   ParticipantWire,
 } from './tenant-api.models';
-import type {
-  PlatformSummaryWire,
-  ProviderStatusWire,
-  SystemHealthWire,
-} from './platform-analytics.models';
-
 type Schema = components['schemas'];
 
 /**
@@ -92,12 +84,7 @@ type Responses = {
   MessageAttachment: Accepts<MessageAttachmentWire, Schema['AttachmentInfo']>;
   MessageDelivery: Accepts<MessageDeliveryWire, Schema['DeliveryInfo']>;
   Message: Accepts<MessageWire, Schema['Message']>;
-  Notification: Accepts<NotificationWire, Schema['NotificationDto']>;
-  NotificationList: Accepts<NotificationListWire, Schema['NotificationListResponse']>;
   Participant: Accepts<ParticipantWire, Schema['Participant']>;
-  PlatformSummary: Accepts<PlatformSummaryWire, Schema['PlatformUsageSummaryDto']>;
-  ProviderStatus: Accepts<ProviderStatusWire, Schema['ProviderStatusDto']>;
-  SystemHealth: Accepts<SystemHealthWire, Schema['SystemHealthDto']>;
 };
 
 // If this line fails to compile, the error says which key (which pair) is `false`.

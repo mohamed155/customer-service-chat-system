@@ -4,13 +4,13 @@ import { ApiError, ApiResponse, PaginatedResponse } from '../../../core/api/api.
 import {
   CreateTenantPayload,
   PlatformTenantDetail,
-  TenantSummary,
+  PlatformTenantSummary,
   UpdateTenantPayload,
 } from '../../../core/api/tenant-api.models';
 import { PlatformTenantsService } from './platform-tenants.service';
 import { TenantsStore } from './tenants.store';
 
-const tenantSummary = (id: string, name: string): TenantSummary => ({
+const tenantSummary = (id: string, name: string): PlatformTenantSummary => ({
   id,
   name,
   slug: id,
@@ -19,10 +19,10 @@ const tenantSummary = (id: string, name: string): TenantSummary => ({
 });
 
 const paginated = (
-  items: readonly TenantSummary[],
+  items: readonly PlatformTenantSummary[],
   nextCursor: string | null = null,
   hasMore = false,
-): ApiResponse<PaginatedResponse<TenantSummary>> => ({
+): ApiResponse<PaginatedResponse<PlatformTenantSummary>> => ({
   data: { items: [...items], nextCursor, hasMore },
 });
 
@@ -139,7 +139,7 @@ describe('TenantsStore', () => {
   });
 
   it('replays the load through rxMethod so subjects also drive the state', async () => {
-    const subject = new Subject<ApiResponse<PaginatedResponse<TenantSummary>>>();
+    const subject = new Subject<ApiResponse<PaginatedResponse<PlatformTenantSummary>>>();
     service.list.mockReturnValue(subject.asObservable());
 
     const store = TestBed.inject(TenantsStore);
@@ -513,7 +513,7 @@ describe('TenantsStore', () => {
 
     it('transitions to loadingMore while the next page is in flight and back to success on completion', async () => {
       const page1 = of(paginated([tenantSummary('t-1', 'Acme')], 'cursor-1', true));
-      const subject = new Subject<ApiResponse<PaginatedResponse<TenantSummary>>>();
+      const subject = new Subject<ApiResponse<PaginatedResponse<PlatformTenantSummary>>>();
       service.list.mockImplementationOnce(() => page1).mockImplementationOnce(() => subject);
 
       const store = TestBed.inject(TenantsStore);
