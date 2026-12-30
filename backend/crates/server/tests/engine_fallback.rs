@@ -315,26 +315,62 @@ async fn engine_retry_exhaustion_triggers_fallback() {
     .await
     .unwrap();
 
-    // Run process_agent_responder_once in a loop (up to 30 iterations)
-    // to allow retry budget to be exhausted and fallback to trigger
-    let mut processed_any = false;
-    for i in 0..30 {
-        match process_agent_responder_once(&pool, &state.ai, &state.ai_ports()).await {
-            Ok(true) => {
-                processed_any = true;
+    let mut holder = db::UnitOfWork::begin_for_tenant(&pool, tenant_id)
+        .await
+        .unwrap();
+    escalations::queries::take_tenant_routing_lock_in_tx(&mut holder, tenant_id)
+        .await
+        .unwrap();
+    let holder_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(holder.conn())
+        .await
+        .unwrap();
+    let worker_pool = pool.clone();
+    let worker_ai = state.ai.clone();
+    let worker_ports = state.ai_ports();
+    let worker = tokio::spawn(async move {
+        process_agent_responder_once(&worker_pool, &worker_ai, &worker_ports).await
+    });
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            let blocked: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)))",
+            )
+            .bind(holder_pid)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            if blocked {
+                break;
             }
-            Ok(false) => {
-                // Idle — wait and retry (fallback may still be in-flight)
-                tokio::time::sleep(Duration::from_millis(100)).await;
-                continue;
-            }
-            Err(e) => panic!("agent responder error at iteration {i}: {e}"),
+            tokio::task::yield_now().await;
         }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    })
+    .await
+    .expect("provider-error fallback should reach the routing lock");
+    let mut probe = db::UnitOfWork::begin_for_tenant(&pool, tenant_id)
+        .await
+        .unwrap();
+    let conversation_unlocked =
+        sqlx::query("SELECT id FROM conversations WHERE tenant_id=$1 AND id=$2 FOR UPDATE NOWAIT")
+            .bind(tenant_id)
+            .bind(conversation_id)
+            .fetch_one(probe.conn())
+            .await
+            .is_ok();
+    probe.rollback().await.unwrap();
     assert!(
-        processed_any,
-        "agent responder should have processed at least one event"
+        conversation_unlocked,
+        "fallback locked the conversation before acquiring the routing lock"
+    );
+    holder.commit().await.unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_secs(60), worker)
+            .await
+            .expect("provider-error fallback should finish after lock release")
+            .unwrap()
+            .unwrap(),
+        "agent responder should process the event"
     );
 
     // ==================== Assertions ====================
