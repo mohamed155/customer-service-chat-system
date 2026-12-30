@@ -465,6 +465,8 @@ test.describe('Escalation Routing', () => {
     const dialog = page.getByRole('dialog');
     await expect(dialog).toBeVisible();
     await expect(dialog.getByText('billing', { exact: true })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
   });
 
   test('Agent: escalated inbox filter narrows conversations', async ({ page }) => {

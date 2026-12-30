@@ -301,7 +301,11 @@
 }
 
 @if (showSkillsManager()) {
-  <app-dialog-shell [open]="true" (close)="showSkillsManager.set(false)">
+  <app-dialog-shell
+    [open]="true"
+    ariaLabelledby="skills-dialog-title"
+    (dismiss)="showSkillsManager.set(false)"
+  >
     <app-skills-manager />
   </app-dialog-shell>
 }
