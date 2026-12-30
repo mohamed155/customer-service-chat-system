@@ -418,6 +418,126 @@ async fn responder_attempt_limit_dead_letters_after_one_fallback_and_escalation(
 }
 
 #[tokio::test]
+async fn response_failed_outbox_error_is_logged_without_blocking_terminal_fallback() {
+    let Some(pool) = get_pool().await else { return };
+    db::testing::migrate().await;
+    clear_ready_responder_events().await;
+    let provider = MockServer::start().await;
+    let cfg = test_config(provider.uri());
+    configure_platform_ai(&provider, &cfg).await;
+    let service = ai::AiService::from_config(pool.clone(), &cfg).expect("AI service");
+    let tenant = seed_tenant("Responder response-failed outbox failure").await;
+    seed_agent(tenant).await;
+    let (conversation, _, event_id) = queue_responder_message(tenant, "Please help me").await;
+    let mut ports = server::ai_ports::ai_ports(
+        pool.clone(),
+        escalations::presence::Runtime::new(pool.clone(), Duration::from_secs(1)),
+    );
+    ports.escalation = Arc::new(FailingEscalationCheck {
+        inner: ports.escalation.clone(),
+        fail_next: AtomicBool::new(false),
+        always_fail: true,
+    });
+
+    let owner =
+        PgPool::connect(&std::env::var("MIGRATION_DATABASE_URL").expect("MIGRATION_DATABASE_URL"))
+            .await
+            .expect("connect as schema owner");
+    for statement in [
+        "CREATE OR REPLACE FUNCTION test_reject_response_failed_event() RETURNS trigger LANGUAGE plpgsql \
+         AS 'BEGIN RAISE EXCEPTION ''response-failed event rejected by test''; END'"
+            .to_string(),
+        format!(
+            "CREATE TRIGGER test_reject_response_failed_event BEFORE INSERT ON outbox_events \
+             FOR EACH ROW WHEN (NEW.tenant_id = '{tenant}' AND NEW.event_type = 'ai.response_failed') \
+             EXECUTE FUNCTION test_reject_response_failed_event()"
+        ),
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(statement))
+            .execute(&owner)
+            .await
+            .expect("install tenant-scoped failing trigger");
+    }
+
+    let captured = LogCapture::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(captured.clone())
+        .with_ansi(false)
+        .finish();
+    let _dispatch_guard = tracing::subscriber::set_default(subscriber);
+    let mut attempt_failed = Vec::with_capacity(5);
+    for attempt in 1..=5 {
+        let result =
+            ai::agent_responder::process_agent_responder_once(&pool, &service, &ports).await;
+        attempt_failed.push(result.is_err());
+        if attempt < 5 {
+            sqlx::query("UPDATE outbox_events SET available_at = now() WHERE id = $1")
+                .bind(event_id)
+                .execute(&db::testing::seed_pool())
+                .await
+                .expect("make next attempt available");
+        }
+    }
+
+    for statement in [
+        "DROP TRIGGER test_reject_response_failed_event ON outbox_events",
+        "DROP FUNCTION test_reject_response_failed_event()",
+    ] {
+        sqlx::query(statement)
+            .execute(&owner)
+            .await
+            .expect("remove failing trigger");
+    }
+    drop(_dispatch_guard);
+    owner.close().await;
+
+    assert_eq!(
+        attempt_failed, [true; 5],
+        "every attempt reports escalation failure"
+    );
+
+    let (attempts, dead_lettered): (i32, bool) = sqlx::query_as(
+        "SELECT attempts, dead_lettered_at IS NOT NULL FROM outbox_events WHERE id = $1",
+    )
+    .bind(event_id)
+    .fetch_one(&db::testing::seed_pool())
+    .await
+    .expect("read terminal event state");
+    assert_eq!((attempts, dead_lettered), (5, true));
+    let fallback_count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM messages WHERE tenant_id = $1 AND conversation_id = $2 AND kind = 'system'",
+    )
+    .bind(tenant)
+    .bind(conversation)
+    .fetch_one(&db::testing::seed_pool())
+    .await
+    .expect("count committed fallback");
+    assert_eq!(fallback_count, 1);
+    let failed_events: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM outbox_events WHERE tenant_id = $1::text AND event_type = 'ai.response_failed'",
+    )
+    .bind(tenant)
+    .fetch_one(&db::testing::seed_pool())
+    .await
+    .expect("count response-failed events");
+    assert_eq!(failed_events, 0, "the test trigger rejects only this event");
+
+    let logs = captured.contents();
+    assert!(
+        logs.contains("failed to publish an AI event"),
+        "missing log: {logs}"
+    );
+    assert!(
+        logs.contains(&tenant.to_string()),
+        "tenant id missing from log: {logs}"
+    );
+    assert!(
+        logs.contains(&conversation.to_string()),
+        "conversation id missing from log: {logs}"
+    );
+}
+
+#[tokio::test]
 async fn a_malformed_responder_payload_is_dead_lettered_on_the_first_attempt() {
     let Some(pool) = get_pool().await else { return };
     db::testing::migrate().await;
