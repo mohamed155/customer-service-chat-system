@@ -10,6 +10,7 @@ import { CurrentUserService } from '../tenant/current-user.service';
 import { apiErrorInterceptor } from './api-error.interceptor';
 import { httpResilienceInterceptor } from './http-resilience.interceptor';
 import { sessionRefreshInterceptor } from './session-refresh.interceptor';
+import { blobErrorInterceptor } from './blob-error.interceptor';
 
 /** The HTTP status a call failed with, or `0` when it succeeded. */
 const failedWith = (call: Observable<unknown>): Promise<number> =>
@@ -38,6 +39,7 @@ describe('sessionRefreshInterceptor', () => {
             apiErrorInterceptor,
             sessionRefreshInterceptor,
             httpResilienceInterceptor,
+            blobErrorInterceptor,
           ]),
         ),
         provideHttpClientTesting(),
@@ -64,6 +66,24 @@ describe('sessionRefreshInterceptor', () => {
     http().expectOne('/api/v1/tenant/customers').flush({ items: [] });
 
     expect(await result).toEqual({ items: [] });
+  });
+
+  it('refreshes an expired session when the 401 problem response was requested as a Blob', async () => {
+    const result = firstValueFrom(
+      client().get('/api/v1/tenant/document', { responseType: 'blob' }),
+    );
+    http()
+      .expectOne('/api/v1/tenant/document')
+      .flush(
+        new Blob([JSON.stringify(UNAUTHENTICATED)], { type: 'application/problem+json' }),
+        REFUSED,
+      );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    http().expectOne('/api/v1/auth/refresh').flush(null, NO_CONTENT);
+    http()
+      .expectOne('/api/v1/tenant/document')
+      .flush(new Blob(['file']));
+    expect(await result).toBeInstanceOf(Blob);
   });
 
   it('makes concurrent calls wait for the same refresh', async () => {

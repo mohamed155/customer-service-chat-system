@@ -1250,6 +1250,12 @@
           "item_title": {
             "type": "string"
           },
+          "item_type": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "knowledge_item_id": {
             "format": "uuid",
             "type": "string"

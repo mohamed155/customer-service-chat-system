@@ -14,6 +14,26 @@
           <tui-icon icon="@tui.book-open" />
           <span class="citation-title">{{ citation.itemTitle }}</span>
         </a>
+        @if (canDownload() && citation.itemType === 'document') {
+          <button
+            type="button"
+            class="citation-download"
+            [disabled]="busyIds().has(citation.knowledgeItemId)"
+            [attr.aria-label]="'citations.downloadTitle' | transloco: { title: citation.itemTitle }"
+            (click)="download.emit(citation.knowledgeItemId)"
+          >
+            {{ 'citations.download' | transloco }}
+          </button>
+          @if (unavailableIds().has(citation.knowledgeItemId)) {
+            <span role="status">{{ 'citations.fileUnavailable' | transloco }}</span>
+          }
+          @if (downloadErrors().get(citation.knowledgeItemId); as error) {
+            <span role="alert">{{ errorKey(error) | transloco }}</span>
+            @if (error.requestId; as id) {
+              <app-error-reference [requestId]="id" />
+            }
+          }
+        }
       } @else {
         <span class="citation-chip unavailable">
           <tui-icon icon="@tui.ban" />

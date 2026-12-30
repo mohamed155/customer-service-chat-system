@@ -248,7 +248,8 @@ fn cors_layer(config: &AppConfig) -> CorsLayer {
             axum::http::Method::OPTIONS,
         ])
         .allow_headers(headers)
-        .expose_headers([REQUEST_ID_HEADER.clone()])
+        // One call: a second `expose_headers` would replace the first list.
+        .expose_headers([REQUEST_ID_HEADER.clone(), header::CONTENT_DISPOSITION])
 }
 
 async fn authentication_middleware(request: Request, next: middleware::Next) -> Response {

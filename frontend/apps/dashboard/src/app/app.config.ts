@@ -25,6 +25,7 @@ import { problemAcceptInterceptor } from './core/http/problem-accept.interceptor
 import { apiErrorInterceptor } from './core/http/api-error.interceptor';
 import { requestIdInterceptor } from './core/http/request-id.interceptor';
 import { httpResilienceInterceptor } from './core/http/http-resilience.interceptor';
+import { blobErrorInterceptor } from './core/http/blob-error.interceptor';
 import { ClientErrorReporter } from './core/errors/client-error-reporter';
 import { provideI18n } from './core/i18n/i18n.providers';
 import { GlobalErrorHandler } from './core/errors/global-error-handler';
@@ -70,6 +71,8 @@ export const appConfig: ApplicationConfig = {
         // Closest to the network, inside apiErrorInterceptor: it sees raw HTTP errors for the retry
         // rules, and a timeout it raises is mapped to an ApiError on the way out.
         httpResilienceInterceptor,
+        // Decode binary request errors before auth refresh and API error mapping see them.
+        blobErrorInterceptor,
       ]),
     ),
     // Taiga's text-scale watcher writes HTML into a hidden iframe, which Trusted Types blocks and a
