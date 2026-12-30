@@ -347,11 +347,9 @@ describe('ConversationsApiService', () => {
       api.post.mockReturnValue(
         of({
           data: {
-            data: {
-              summary: 'The customer wants a refund for order #1234.',
-              generated_at: '2026-07-18T10:00:00Z',
-              message_count: 23,
-            },
+            summary: 'The customer wants a refund for order #1234.',
+            generatedAt: '2026-07-18T10:00:00Z',
+            messageCount: 23,
           },
           requestId: 'req-summary',
         }),
@@ -366,6 +364,44 @@ describe('ConversationsApiService', () => {
         messageCount: 23,
       });
       expect(result.requestId).toBe('req-summary');
+    });
+  });
+
+  describe('getFeedbackSummary', () => {
+    it('maps the flat feedback summary response', async () => {
+      api.get.mockReturnValue(of({ data: { average_rating: 4.5, feedback_count: 8 } }));
+
+      const result = await firstValueFrom(service.getFeedbackSummary());
+
+      expect(result.data).toEqual({ averageRating: 4.5, feedbackCount: 8 });
+    });
+  });
+
+  describe('setConversationAiHandling', () => {
+    it('maps the human response envelope and preserves the returned escalation', async () => {
+      api.post.mockReturnValue(of({
+        data: {
+          data: {
+            conversation: {
+              id: 'c1', version: 2, customer: { id: 'cu1', display_name: 'Maya Chen' },
+              channel: 'web_chat', status: 'open', participants: [], legal_hold: false,
+              awaiting_ai_decision: false,
+            },
+            escalation: {
+              id: 'e1', conversationId: 'c1', reason: 'human requested', requiredSkills: [{ id: null, name: 'Billing' }],
+              status: 'queued', routing: null, escalatedAt: '2026-07-18T10:00:00Z', closedAt: null,
+            },
+          },
+        },
+      }));
+
+      const result = await firstValueFrom(service.setConversationAiHandling('c1', 'human'));
+
+      expect(result.data.id).toBe('c1');
+      expect(result.data.escalation).toEqual({
+        id: 'e1', conversationId: 'c1', reason: 'human requested', requiredSkills: [{ id: null, name: 'Billing' }],
+        status: 'queued', routing: null, escalatedAt: '2026-07-18T10:00:00Z', closedAt: null,
+      });
     });
   });
 

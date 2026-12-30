@@ -419,12 +419,12 @@ export interface Skill {
 export type AvailabilityState = Schemas['AvailabilityState'];
 
 export type Availability = Schemas['Availability'];
+export type ConversationWire = Schemas['Conversation'];
+export type ConversationDetailWire = Schemas['ConversationDetail'];
+export type ParticipantWire = Schemas['Participant'];
+export type MessageWire = Schemas['Message'];
 
 export interface ConversationDetailEscalation extends ConversationDetail {
-  readonly escalation: Escalation | null;
-}
-
-export interface ConversationDetailEscalationWire extends ConversationDetailWire {
   readonly escalation: Escalation | null;
 }
 
@@ -555,116 +555,6 @@ export interface CreateConversationPayload {
 }
 export type AssigneeFilter = 'me' | 'unassigned' | string;
 
-export interface WidgetInstanceRefWire {
-  readonly id: string;
-  readonly name: string;
-}
-
-export interface ConversationWire {
-  readonly id: string;
-  readonly version: number;
-  readonly customer: { readonly id: string; readonly display_name: string };
-  readonly channel: string;
-  readonly status: ConversationStatus;
-  readonly assignee: {
-    readonly membership_id: string;
-    readonly display_name: string;
-    readonly active: boolean;
-  } | null;
-  readonly last_message: { readonly kind: MessageKind; readonly preview: string } | null;
-  readonly last_activity_at: string;
-  readonly created_at: string;
-  readonly widget_instance?: WidgetInstanceRefWire | null;
-  readonly rating?: number | null;
-}
-
-export interface ParticipantWire {
-  readonly type: string;
-  readonly id?: string;
-  readonly membership_id?: string;
-  readonly display_name: string;
-  readonly active?: boolean;
-}
-
-export interface ConversationDetailWire extends ConversationWire {
-  readonly participants: readonly ParticipantWire[];
-  readonly ai_handling?: string | null;
-  readonly awaiting_ai_decision?: boolean;
-  readonly feedback?: {
-    readonly rating: number;
-    readonly comment: string | null;
-    readonly submitted_at: string;
-  } | null;
-  readonly legal_hold: boolean;
-  readonly legal_hold_since: string | null;
-}
-
-export interface CitationWire {
-  readonly knowledge_item_id: string;
-  readonly item_title: string;
-  readonly passage_text: string;
-  readonly relevance_score: number;
-  readonly item_available: boolean;
-  readonly item_type?: string | null;
-}
-
-export interface MessageAttachmentWire {
-  readonly id: string;
-  readonly kind: string;
-  readonly status: string;
-  readonly mime_type: string | null;
-  readonly size_bytes: number | null;
-  readonly file_name: string | null;
-  readonly url: string | null;
-}
-
-export interface MessageDeliveryWire {
-  readonly status: string;
-  readonly failure_reason: string | null;
-}
-
-export interface MessageWire {
-  readonly id: string;
-  readonly kind: string;
-  readonly sender: {
-    readonly type: string;
-    readonly display_name: string;
-    readonly membership_id?: string;
-  };
-  readonly logged_by: { readonly membership_id: string; readonly display_name: string } | null;
-  readonly body: string;
-  readonly created_at: string;
-  readonly citations?: readonly CitationWire[];
-  readonly confidence?: { readonly score: number; readonly band: string };
-  readonly attachments?: readonly MessageAttachmentWire[];
-  readonly delivery?: MessageDeliveryWire;
-}
-
-export interface AddMessageResponseWire {
-  readonly message: MessageWire;
-  readonly conversation: {
-    readonly status: ConversationStatus;
-    readonly last_activity_at: string;
-    readonly version: number;
-  };
-}
-
-export interface AddMessagePayloadWire {
-  readonly kind: string;
-  readonly body: string;
-}
-
-export interface PatchConversationPayloadWire {
-  readonly version: number;
-  readonly status?: string;
-  readonly assigned_membership_id?: string | null;
-}
-
-export interface CreateConversationPayloadWire {
-  readonly customer_id: string;
-  readonly channel: string;
-  readonly message: { readonly body: string };
-}
 
 export interface WidgetInstanceRef {
   readonly id: string;
