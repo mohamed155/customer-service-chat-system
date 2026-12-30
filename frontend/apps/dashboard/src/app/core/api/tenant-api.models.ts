@@ -202,9 +202,11 @@ export interface InvitationQuery {
 
 export interface ChannelIdentifier {
   readonly id: string;
-  readonly channel: 'email' | 'phone' | 'web_chat' | 'whatsapp' | 'telegram';
+  readonly channel: string;
   readonly identifier: string;
 }
+
+export type CustomerChannel = 'email' | 'phone' | 'web_chat' | 'whatsapp' | 'telegram';
 
 export interface Customer {
   readonly id: string;
@@ -212,7 +214,7 @@ export interface Customer {
   readonly displayName: string;
   readonly email: string | null;
   readonly phone: string | null;
-  readonly channels: ChannelIdentifier['channel'][];
+  readonly channels: string[];
   readonly createdAt: string;
   readonly updatedAt: string;
   readonly identifiers?: ChannelIdentifier[];
@@ -229,8 +231,8 @@ export interface CustomerDetail extends Omit<Customer, 'identifiers' | 'metadata
 export interface ConversationSummary {
   readonly id: string;
   readonly version: number;
-  readonly channel: ChannelIdentifier['channel'];
-  readonly status: 'open' | 'pending' | 'resolved' | 'closed';
+  readonly channel: string;
+  readonly status: string;
   readonly lastActivityAt: string;
   readonly createdAt: string;
 }
@@ -255,94 +257,35 @@ export interface UpdateCustomerRequest extends UpdateCustomerPayload {
   readonly version: number;
 }
 
-// Wire DTOs matching the backend's snake_case serialization
-export interface CustomerWire {
-  readonly id: string;
-  readonly version: number;
-  readonly display_name: string;
-  readonly email: string | null;
-  readonly phone: string | null;
-  readonly channels: readonly string[];
-  readonly created_at: string;
-  readonly updated_at: string;
-}
-
-export interface CustomerDetailWire {
-  readonly id: string;
-  readonly version: number;
-  readonly display_name: string;
-  readonly email: string | null;
-  readonly phone: string | null;
-  readonly channels: readonly string[];
-  readonly identifiers: readonly ChannelIdentifierWire[];
-  readonly metadata: Record<string, string>;
-  readonly legal_hold: boolean;
-  readonly legal_hold_since: string | null;
-  readonly created_at: string;
-  readonly updated_at: string;
-}
-
-export interface ChannelIdentifierWire {
-  readonly id: string;
-  readonly channel: string;
-  readonly identifier: string;
-}
-
-export interface ConversationSummaryWire {
-  readonly id: string;
-  readonly version: number;
-  readonly channel: string;
-  readonly status: string;
-  readonly last_activity_at: string;
-  readonly created_at: string;
-}
-
-export interface CreateCustomerPayloadWire {
-  readonly display_name: string;
-  readonly email?: string;
-  readonly phone?: string;
-  readonly identifiers?: readonly { channel: string; identifier: string }[];
-  readonly metadata?: Record<string, string>;
-}
-
-export interface UpdateCustomerPayloadWire {
-  readonly version: number;
-  readonly display_name?: string;
-  readonly email?: string | null;
-  readonly phone?: string | null;
-  readonly identifiers?: readonly { channel: string; identifier: string }[];
-  readonly metadata?: Record<string, string>;
-}
-
-export function customerFromWire(wire: CustomerWire): Customer {
+export function customerFromWire(wire: Schemas['CustomerListItem']): Customer {
   return {
     id: wire.id,
     version: wire.version,
     displayName: wire.display_name,
-    email: wire.email,
-    phone: wire.phone,
-    channels: [...wire.channels] as Customer['channels'],
+    email: wire.email ?? null,
+    phone: wire.phone ?? null,
+    channels: [...wire.channels],
     createdAt: wire.created_at,
     updatedAt: wire.updated_at,
   };
 }
 
-export function customerDetailFromWire(wire: CustomerDetailWire): CustomerDetail {
+export function customerDetailFromWire(wire: Schemas['CustomerDetail']): CustomerDetail {
   return {
     id: wire.id,
     version: wire.version,
     displayName: wire.display_name,
-    email: wire.email,
-    phone: wire.phone,
-    channels: [...wire.channels] as CustomerDetail['channels'],
+    email: wire.email ?? null,
+    phone: wire.phone ?? null,
+    channels: [...wire.channels],
     identifiers: wire.identifiers.map((i) => ({
       id: i.id,
-      channel: i.channel as ChannelIdentifier['channel'],
+      channel: i.channel,
       identifier: i.identifier,
     })),
     metadata: { ...wire.metadata },
     legalHold: wire.legal_hold,
-    legalHoldSince: wire.legal_hold_since,
+    legalHoldSince: wire.legal_hold_since ?? null,
     createdAt: wire.created_at,
     updatedAt: wire.updated_at,
   };
@@ -620,18 +563,22 @@ export function conversationFromWire(wire: ConversationWire): Conversation {
   };
 }
 
-export function conversationSummaryFromWire(wire: ConversationSummaryWire): ConversationSummary {
+export function conversationSummaryFromWire(
+  wire: Schemas['ConversationSummary'],
+): ConversationSummary {
   return {
     id: wire.id,
     version: wire.version,
-    channel: wire.channel as ConversationSummary['channel'],
-    status: wire.status as ConversationSummary['status'],
+    channel: wire.channel,
+    status: wire.status,
     lastActivityAt: wire.last_activity_at,
     createdAt: wire.created_at,
   };
 }
 
-export function createPayloadToWire(payload: CreateCustomerPayload): CreateCustomerPayloadWire {
+export function createPayloadToWire(
+  payload: CreateCustomerPayload,
+): Schemas['CreateCustomerPayload'] {
   return {
     display_name: payload.displayName,
     ...(payload.email ? { email: payload.email } : {}),
@@ -650,7 +597,9 @@ export function createPayloadToWire(payload: CreateCustomerPayload): CreateCusto
   };
 }
 
-export function updatePayloadToWire(payload: UpdateCustomerRequest): UpdateCustomerPayloadWire {
+export function updatePayloadToWire(
+  payload: UpdateCustomerRequest,
+): Schemas['UpdateCustomerPayload'] {
   return {
     version: payload.version,
     ...('displayName' in payload ? { display_name: payload.displayName } : {}),
@@ -869,19 +818,14 @@ export interface ToolsSettingsResponse {
   readonly tenantDefined: readonly TenantDefinedTool[];
 }
 
-export interface FeedbackSummaryWire {
-  readonly average_rating: number | null;
-  readonly feedback_count: number;
-}
-
 export interface FeedbackSummary {
   readonly averageRating: number | null;
   readonly feedbackCount: number;
 }
 
-export function feedbackSummaryFromWire(wire: FeedbackSummaryWire): FeedbackSummary {
+export function feedbackSummaryFromWire(wire: Schemas['FeedbackSummaryDto']): FeedbackSummary {
   return {
-    averageRating: wire.average_rating,
+    averageRating: wire.average_rating ?? null,
     feedbackCount: wire.feedback_count,
   };
 }

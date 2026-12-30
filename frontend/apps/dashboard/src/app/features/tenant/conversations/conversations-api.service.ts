@@ -22,7 +22,6 @@ import {
   DecideToolRequestRequest,
   FeedbackSummary,
   feedbackSummaryFromWire,
-  FeedbackSummaryWire,
   Message,
   messageFromWire,
   MessageWire,
@@ -96,12 +95,14 @@ export class ConversationsApiService {
   }
 
   getFeedbackSummary(): Observable<ApiResponse<FeedbackSummary>> {
-    return this.api.get<{ data: FeedbackSummaryWire }>('/tenant/feedback/summary').pipe(
-      map(({ data, ...response }) => ({
-        ...response,
-        data: feedbackSummaryFromWire(data.data),
-      })),
-    );
+    return this.api
+      .get<components['schemas']['FeedbackSummaryDto']>('/tenant/feedback/summary')
+      .pipe(
+        map(({ data, ...response }) => ({
+          ...response,
+          data: feedbackSummaryFromWire(data),
+        })),
+      );
   }
 
   getToolActivity(conversationId: string): Observable<ApiResponse<{ items: ToolRequest[] }>> {
