@@ -16,7 +16,7 @@ description: "Task list for 031-billing-foundation"
 
 - **T001–T008a and T010–T028 are ticked.** Each was verified by inspecting the artifact it names: migration `0059` with both tables and the Free seed; the three `Cargo.toml` wirings; `PlatformBillingManage` in `permission.rs` plus all four `matrix.rs` edits including the corrected owner-exclusives set; the `/test/platform/billing/manage` probe and its `rbac.rs` entries; `auth.rs`'s `platformPermissions`; `metric_usage` and all four query functions; the handler, its utoipa annotation, the router registration, the openapi schemas, and **both** `openapi_coverage` inventories (test + the 016 contract md); and the seven frontend files plus all four route-wiring edits.
 - **Two ticks rest on commit evidence, not a run I performed**: T013/T014/T020 name test files, which exist with real content (122, 271, and 439 lines). The suites were last reported green in commit `acd2c58`; this environment has no PostgreSQL (no docker daemon, no `DATABASE_URL`), so they were not re-run during reconciliation.
-- **T009 and T021 are deliberately left open** — they are "run the suite green" gates, and an unrunnable gate is not a passed gate. Tick them when `cargo test -p authz`, `--test rbac`, `--test auth`, `--test billing_overview`, and `--test openapi_coverage` actually pass with a database up.
+- **T009, T021 and T058 were ticked on 2026-12-30** from the CI run linked on each task (MOH-133).
 
 > **Resume at T037** (frontend warning/exceeded styling + AI-paused banner). `enforcement.rs` is implemented, the billing gate is active in `agent_responder.rs`, and US2 backend enforcement (T032-T036) is complete. `audit.rs` is still a 0-byte placeholder from T010, and `features/platform/billing/` does not exist — US3 is untouched.
 
@@ -168,7 +168,7 @@ These are facts verified in this repo. Follow them exactly; do not invent altern
 
 - [X] T008a **Required — `backend/crates/server/tests/auth.rs` asserts the `/auth/login` and `/me` bodies with exact JSON equality**, including the super-admin `platformPermissions` array. The T006 `PLATFORM_ALL` edit changes that array, so this test fails until it is updated. In the `json!({...})` expectation (the `"platformPermissions"` array, ~line 238), add `"platform.billing.manage"` immediately after `"platform.billing.view"`. Order matters — it must match the order of `PLATFORM_ALL` in `matrix.rs`. `staffTenantPermissions` in the same assertion needs **no** change (it is the Owner set, which already has `billing.view`).
 
-- [ ] T009 Run `cargo test -p authz`, `cargo test -p server --test rbac`, and `cargo test -p server --test auth` from `backend/`. (Requires PostgreSQL — suites were run individually during implementation and reported green by the Stream C agent.)
+- [X] T009 Run `cargo test -p authz`, `cargo test -p server --test rbac`, and `cargo test -p server --test auth` from `backend/`. Verified in [CI run 52709173906](https://github.com/mohamed155/customer-service-chat-system/actions/runs/52709173906) (`2f993adb`, real PostgreSQL, `REQUIRE_DB_TESTS=1`, `cargo nextest run --workspace`: 2657 passed, 6 skipped): `authz` 13, `server::rbac` 29, `server::auth` 28 passing.
 
 ### Billing crate skeleton + shared reads
 
@@ -293,7 +293,7 @@ These are facts verified in this repo. Follow them exactly; do not invent altern
 
 - [X] T020 [US1] Write `backend/crates/server/tests/billing_overview.rs` (copy the harness setup from `backend/crates/server/tests/analytics_api.rs`). Cover: 200 for Owner and for Admin; 403 for Manager, Agent, and Viewer; a tenant with no subscription row returns the `Free` plan and `subscription_status: "active"`; a tenant with zero usage returns `used: 0` on both metrics (not an error); a plan with `token_allowance: null` returns `allowance: null`, `percent: null`, `state: "normal"`; tenant A's response never contains tenant B's usage numbers.
 
-- [ ] T021 [US1] Run `cargo test -p billing`, `cargo test -p server --test billing_overview`, `cargo test -p server --test rbac`, and `cargo test -p server --test openapi_coverage`. (Requires PostgreSQL — suites were run during implementation: billing_overview 6/6, openapi_coverage 3/3, rbac 27/28 with 1 pre-existing unrelated 404 failure.)
+- [X] T021 [US1] Run `cargo test -p billing`, `cargo test -p server --test billing_overview`, `cargo test -p server --test rbac`, and `cargo test -p server --test openapi_coverage`. Verified in [CI run 52709173906](https://github.com/mohamed155/customer-service-chat-system/actions/runs/52709173906) (`2f993adb`, real PostgreSQL, `REQUIRE_DB_TESTS=1`, `cargo nextest run --workspace`: 2657 passed, 6 skipped): `billing` 75 (40 unit, 35 integration), `server::billing_overview` 9, `server::rbac` 29, `server::openapi_coverage` 5 passing.
 
 ### Frontend
 
@@ -516,11 +516,11 @@ These are facts verified in this repo. Follow them exactly; do not invent altern
 
 - [X] T057 [P] Update `CLAUDE.md`: move the `031-billing-foundation` line under "Recent Changes" to the top of that list and confirm it matches what was actually built.
 
-- [ ] T058 Run the full backend gate (requires PostgreSQL — skipped as documented; DB-backed billing, ai, authz, server suites were run individually during implementation and reported green) from `backend/` with PostgreSQL up: `cargo test -p billing`, `cargo test -p ai`, `cargo test -p authz`, `cargo test -p server`. Report any failure with its output — do not mark this task done on a red run.
+- [X] T058 Run the full backend gate from `backend/` with PostgreSQL up: `cargo test -p billing`, `cargo test -p ai`, `cargo test -p authz`, `cargo test -p server`. Report any failure with its output — do not mark this task done on a red run. Verified in [CI run 52709173906](https://github.com/mohamed155/customer-service-chat-system/actions/runs/52709173906) (`2f993adb`, real PostgreSQL, `REQUIRE_DB_TESTS=1`, `cargo nextest run --workspace`: 2657 passed, 6 skipped): every `billing`, `ai`, `authz` and `server` test that ran passed (CI runs them through nextest, which does not run doctests).
 
 - [X] T059 Run the full frontend gate from `frontend/`: `pnpm ng build dashboard`, `pnpm ng test dashboard`, `pnpm lint`, `pnpm format:check`.
 
-- [ ] T060 Walk through [quickstart.md](quickstart.md) (requires running server — skipped as documented) end to end against a running server: verify the seed row, the API smoke calls, the enforcement pause and resume, the audit entries, and the UI gates for each role.
+- [ ] T060 Walk through [quickstart.md](quickstart.md) end to end against a running server: verify the seed row, the API smoke calls, the enforcement pause and resume, the audit entries, and the UI gates for each role. Walked 2026-12-30 (MOH-133) and **not passed**: the §3 platform `POST` as written gets 403 (no `Origin` header); §4.3 the conversation escalates, but the human queue lists nothing (`GET /tenant/escalations/queue` without a cursor returns an empty page); §4.6 `past_due` does not pause at once (7-day grace since spec 036); §5 the `jq` path is `.data[]`, not `.entries[]`; §6 `pnpm test:e2e` needs the widget built first; §7 the probe routes exist only inside the integration tests.
 
 ---
 
