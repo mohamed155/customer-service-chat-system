@@ -474,11 +474,14 @@ pub async fn process_escalation_outbox_once(
         }
         match event_type.as_str() {
             "conversation.status_changed" => {
-                crate::sla_sweeper::breach_before_event(tx.conn(), tenant_id, conversation_id, occurred_at).await?;
                 let new_status = payload
                     .get("newStatus")
                     .and_then(|v| v.as_str())
                     .unwrap_or("");
+                if new_status == "resolved" || new_status == "closed" {
+                    crate::queries::take_tenant_routing_lock_in_tx(&mut tx, tenant_id).await?;
+                }
+                crate::sla_sweeper::breach_before_event(tx.conn(), tenant_id, conversation_id, occurred_at).await?;
                 let prev_status = payload
                     .get("oldStatus")
                     .and_then(|v| v.as_str())
@@ -526,6 +529,9 @@ pub async fn process_escalation_outbox_once(
                     .get("oldMembershipId")
                     .and_then(|v| v.as_str())
                     .and_then(|s| Uuid::parse_str(s).ok());
+                if old_membership.is_some() && old_membership != new_membership {
+                    crate::queries::take_tenant_routing_lock_in_tx(&mut tx, tenant_id).await?;
+                }
                 relabel_reassignment_in_tx(
                     &mut tx,
                     tenant_id,

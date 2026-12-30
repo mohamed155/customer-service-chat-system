@@ -1,42 +1,59 @@
 import { inject, Injectable } from '@angular/core';
-import { Observable } from 'rxjs';
+import { map, Observable } from 'rxjs';
 import { ApiResponse } from '../../../core/api/api.models';
 import { ApiService } from '../../../core/api/api.service';
-import {
-  WidgetInstance,
-  CreateWidgetInstancePayload,
-  UpdateWidgetInstancePayload,
-  WidgetSnippet,
-} from '../../../core/api/widget.models';
+import type { components } from '../../../core/api/generated/api';
+import { WidgetInstance, widgetInstanceFromWire } from '../../../core/api/widget.models';
+
+type Schemas = components['schemas'];
 
 @Injectable({ providedIn: 'root' })
 export class WidgetApiService {
   private readonly api = inject(ApiService);
 
   list(): Observable<ApiResponse<WidgetInstance[]>> {
-    return this.api.get<WidgetInstance[]>('tenant/widgets');
+    return this.api.get<{ data: Schemas['WidgetInstanceDto'][] }>('tenant/widgets').pipe(
+      map(({ data, ...response }) => ({
+        ...response,
+        data: data.data.map(widgetInstanceFromWire),
+      })),
+    );
   }
 
   get(id: string): Observable<ApiResponse<WidgetInstance>> {
-    return this.api.get<WidgetInstance>(`tenant/widgets/${id}`);
+    return this.api
+      .get<{ data: Schemas['WidgetInstanceDto'] }>(`tenant/widgets/${id}`)
+      .pipe(
+        map(({ data, ...response }) => ({ ...response, data: widgetInstanceFromWire(data.data) })),
+      );
   }
 
-  create(payload: CreateWidgetInstancePayload): Observable<ApiResponse<WidgetInstance>> {
-    return this.api.post<WidgetInstance>('tenant/widgets', payload);
+  create(payload: Schemas['CreateWidgetInstancePayload']): Observable<ApiResponse<WidgetInstance>> {
+    return this.api
+      .post<{ data: Schemas['WidgetInstanceDto'] }>('tenant/widgets', payload)
+      .pipe(
+        map(({ data, ...response }) => ({ ...response, data: widgetInstanceFromWire(data.data) })),
+      );
   }
 
   update(
     id: string,
-    payload: UpdateWidgetInstancePayload,
+    payload: Schemas['UpdateWidgetInstancePayload'],
   ): Observable<ApiResponse<WidgetInstance>> {
-    return this.api.put<WidgetInstance>(`tenant/widgets/${id}`, payload);
+    return this.api
+      .put<{ data: Schemas['WidgetInstanceDto'] }>(`tenant/widgets/${id}`, payload)
+      .pipe(
+        map(({ data, ...response }) => ({ ...response, data: widgetInstanceFromWire(data.data) })),
+      );
   }
 
   delete(id: string): Observable<ApiResponse<void>> {
     return this.api.delete<void>(`tenant/widgets/${id}`);
   }
 
-  getSnippet(id: string): Observable<ApiResponse<WidgetSnippet>> {
-    return this.api.get<WidgetSnippet>(`tenant/widgets/${id}/snippet`);
+  getSnippet(id: string): Observable<ApiResponse<Schemas['WidgetSnippetResponse']>> {
+    return this.api
+      .get<{ data: Schemas['WidgetSnippetResponse'] }>(`tenant/widgets/${id}/snippet`)
+      .pipe(map(({ data, ...response }) => ({ ...response, data: data.data })));
   }
 }

@@ -154,7 +154,7 @@ export class ArticleDetailComponent {
   protected readonly item = computed(() => this.store.selectedItem());
   protected readonly editPath = computed(() => {
     const id = this.item()?.id;
-    return id ? APP_PATHS.tenant.knowledgeBaseEdit(id) : '';
+    return id ? `/${APP_PATHS.tenant.base}/${APP_PATHS.tenant.knowledgeBaseEdit(id)}` : '';
   });
   protected readonly canManage = computed(() => this.permissions.has('knowledge_base.manage'));
 

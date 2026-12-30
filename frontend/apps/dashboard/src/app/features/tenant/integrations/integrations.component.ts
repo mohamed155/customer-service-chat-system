@@ -6,7 +6,7 @@ import { errorMessageKey } from '../../../core/errors/error-message';
 import { LocaleService } from '../../../core/i18n/locale.service';
 import { ErrorReferenceComponent } from '../../../shared/components/error-reference/error-reference.component';
 import { statusKey } from './integration-labels';
-import { IntegrationListItem } from '../../../core/api/tenant-api.models';
+import { IntegrationListItem } from '../../../core/api/integration.models';
 import { APP_PATHS } from '../../../core/router/app-paths';
 import { DashboardCardComponent } from '../../../shared/components/dashboard-card/dashboard-card.component';
 import { EmptyStateComponent } from '../../../shared/components/empty-state/empty-state.component';

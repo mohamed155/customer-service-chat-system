@@ -44,6 +44,10 @@ The full request, response, and error contract is in [`docs/api/openapi.json`](.
 | `presence::Runtime` | Register current presence and broadcast tenant-scoped SSE events. |
 | `sla::breach_rate_periods` | Tenant-scoped SLA handoff and breach aggregates for analytics. |
 
+**Lock order:** a unit of work that needs both takes the tenant routing lock
+(`queries::take_tenant_routing_lock_in_tx`, or `lock_routing` on the `ai` port) before it locks or
+writes a conversation or escalation row. The other order deadlocks against a claim.
+
 ## Owned tables
 
 | Table | Tenant-scoped | Purpose |

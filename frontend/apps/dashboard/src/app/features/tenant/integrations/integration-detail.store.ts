@@ -5,8 +5,11 @@ import { patchState, signalStore, withMethods, withState } from '@ngrx/signals';
 import { rxMethod } from '@ngrx/signals/rxjs-interop';
 import { pipe, switchMap, tap } from 'rxjs';
 import { catchError, map, of } from 'rxjs';
-import { IntegrationDetail, IntegrationEvent } from '../../../core/api/tenant-api.models';
-import { IntegrationConfigPayload, IntegrationsApiService } from './integrations-api.service';
+import { IntegrationDetail, IntegrationEvent } from '../../../core/api/integration.models';
+import type { components } from '../../../core/api/generated/api';
+import { IntegrationsApiService } from './integrations-api.service';
+
+type Schemas = components['schemas'];
 import { withTenantScope } from '../../../core/state/tenant-scope';
 
 export interface IntegrationDetailState {
@@ -69,7 +72,7 @@ export const IntegrationDetailStore = signalStore(
       ),
     );
 
-    const connect = rxMethod<{ slug: string; payload: IntegrationConfigPayload }>(
+    const connect = rxMethod<{ slug: string; payload: Schemas['ConnectPayload'] }>(
       pipe(
         tap(() => patchState(store, { saving: true, error: null })),
         switchMap(({ slug, payload }) =>
@@ -92,7 +95,7 @@ export const IntegrationDetailStore = signalStore(
       ),
     );
 
-    const updateConfig = rxMethod<{ slug: string; payload: IntegrationConfigPayload }>(
+    const updateConfig = rxMethod<{ slug: string; payload: Schemas['UpdateConfigPayload'] }>(
       pipe(
         tap(() => patchState(store, { saving: true, error: null })),
         switchMap(({ slug, payload }) =>
@@ -211,10 +214,10 @@ export const IntegrationDetailStore = signalStore(
       load(slug: string): void {
         load(slug);
       },
-      connect(slug: string, payload: IntegrationConfigPayload): void {
+      connect(slug: string, payload: Schemas['ConnectPayload']): void {
         connect({ slug, payload });
       },
-      updateConfig(slug: string, payload: IntegrationConfigPayload): void {
+      updateConfig(slug: string, payload: Schemas['UpdateConfigPayload']): void {
         updateConfig({ slug, payload });
       },
       disconnect(slug: string): void {

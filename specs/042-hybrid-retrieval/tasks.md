@@ -12,5 +12,5 @@
 ## Slice 3: hybrid search
 
 - [x] T003 Migration: generated `tsv` column and GIN index
-- [ ] T004 Lexical query, fusion, near-duplicate filter and identifier cutoff; port takes the query text
-- [ ] T005 Isolation, cutoff and degradation tests; baselines raised to the measured values
+- [x] T004 Lexical query, fusion, near-duplicate filter and identifier cutoff; port takes the query text
+- [x] T005 Isolation, cutoff and degradation tests; baselines raised to the measured values

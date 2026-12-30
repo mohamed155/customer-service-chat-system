@@ -2376,6 +2376,94 @@ async fn manual_claim_acquires_routing_lock_before_updating() {
 
 #[tokio::test]
 #[serial_test::serial(escalations_db)]
+async fn resolved_outbox_consumer_waits_for_routing_lock_before_closing_claimed_escalation() {
+    let Some(pool) = get_pool().await else { return };
+    setup(&pool).await;
+    let seed = db::testing::seed_pool();
+    let tenant = seed_tenant(&seed, "moh204-close-order").await;
+    let customer = seed_customer(&seed, tenant, "customer", None, None).await;
+    let conversation =
+        seed_conversation(&seed, tenant, customer, "web_chat", "resolved", None).await;
+    let escalation: Uuid = sqlx::query_scalar(
+        "INSERT INTO escalations (tenant_id, conversation_id, status, reason) \
+         VALUES ($1, $2, 'queued', 'MOH-204') RETURNING id",
+    )
+    .bind(tenant)
+    .bind(conversation)
+    .fetch_one(&seed)
+    .await
+    .unwrap();
+    insert_escalation_event(
+        tenant,
+        conversation,
+        "conversation.status_changed",
+        serde_json::json!({"conversationId": conversation, "oldStatus": "open", "newStatus": "resolved"}),
+    )
+    .await;
+
+    let claimant = seed_user(&seed, "moh204-close-claimant@test").await;
+    let membership_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO tenant_memberships (tenant_id, user_id, role, status) \
+         VALUES ($1, $2, 'agent', 'active') RETURNING id",
+    )
+    .bind(tenant)
+    .bind(claimant)
+    .fetch_one(&seed)
+    .await
+    .unwrap();
+
+    let mut holder = db::UnitOfWork::begin_for_tenant(&pool, tenant)
+        .await
+        .unwrap();
+    escalations::queries::take_tenant_routing_lock_in_tx(&mut holder, tenant)
+        .await
+        .unwrap();
+    let holder_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(holder.conn())
+        .await
+        .unwrap();
+    let state = app_state(pool.clone());
+    let consumer = tokio::spawn(async move {
+        escalations::events::process_escalation_outbox_once(&state.db, &state.escalations).await
+    });
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let blocked: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)))",
+            )
+            .bind(holder_pid)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            if blocked { break; }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("closure consumer should block on the routing lock");
+
+    let result =
+        escalations::routing::claim_in_tx(&mut holder, tenant, escalation, membership_id, claimant)
+            .await;
+    assert!(result.is_ok(), "claim failed: {result:?}");
+    holder.commit().await.unwrap();
+    assert!(tokio::time::timeout(Duration::from_secs(5), consumer)
+        .await
+        .expect("closure consumer should finish after routing lock release")
+        .unwrap()
+        .unwrap());
+    let status: String =
+        sqlx::query_scalar("SELECT status FROM escalations WHERE tenant_id=$1 AND id=$2")
+            .bind(tenant)
+            .bind(escalation)
+            .fetch_one(&seed)
+            .await
+            .unwrap();
+    assert_eq!(status, "closed");
+}
+
+#[tokio::test]
+#[serial_test::serial(escalations_db)]
 async fn routing_engine_origin_does_not_relabel() {
     let Some(pool) = get_pool().await else { return };
     setup(&pool).await;

@@ -5,7 +5,7 @@ import { patchState, signalStore, withHooks, withMethods, withState } from '@ngr
 import { rxMethod } from '@ngrx/signals/rxjs-interop';
 import { pipe, switchMap, tap } from 'rxjs';
 import { catchError, map, of } from 'rxjs';
-import { IntegrationListItem } from '../../../core/api/tenant-api.models';
+import { IntegrationListItem } from '../../../core/api/integration.models';
 import { IntegrationsApiService } from './integrations-api.service';
 import { withTenantScope } from '../../../core/state/tenant-scope';
 

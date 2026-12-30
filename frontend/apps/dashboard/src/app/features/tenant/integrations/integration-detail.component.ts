@@ -25,7 +25,7 @@ import {
   IntegrationConfigField,
   IntegrationDetail,
   IntegrationListItem,
-} from '../../../core/api/tenant-api.models';
+} from '../../../core/api/integration.models';
 import { APP_PATHS } from '../../../core/router/app-paths';
 import { ButtonComponent } from '../../../shared/components/button/button.component';
 import { DashboardCardComponent } from '../../../shared/components/dashboard-card/dashboard-card.component';
@@ -58,12 +58,9 @@ function textValueFor(field: IntegrationConfigField, detail: IntegrationDetail |
   return typeof v === 'string' ? v : v == null ? '' : String(v);
 }
 
-function secretHintFor(
-  field: IntegrationConfigField,
-  detail: IntegrationDetail | null,
-): string | null {
+function secretHintForKey(key: string, detail: IntegrationDetail | null): string | null {
   if (!detail?.connection) return null;
-  const ref = detail.connection.secrets.find((s) => s.fieldKey === field.key);
+  const ref = detail.connection.secrets.find((s) => s.fieldKey === key);
   return ref?.hint ?? null;
 }
 
@@ -363,10 +360,7 @@ export class IntegrationDetailComponent {
   }
 
   protected secretHint(key: string): string | null {
-    return secretHintFor(
-      { key, label: '', kind: 'secret', required: false } as IntegrationConfigField,
-      this.detail(),
-    );
+    return secretHintForKey(key, this.detail());
   }
 
   protected onSubmit(): void {

@@ -37,13 +37,37 @@ describe('AiAgentApiService', () => {
 
   describe('getAgent', () => {
     it('calls api.get with tenant/ai/agent', async () => {
-      const response = { data: { configured: false, agent: {} } };
+      const agent = {
+        isDefault: true,
+        name: '',
+        avatar: { kind: 'preset' },
+        tone: '',
+        businessRules: [],
+        escalationRules: [],
+        enabledChannels: [],
+        providerSelection: { stale: false },
+      };
+      const response = { data: { configured: false, agent }, requestId: 'req-agent' };
       api.get.mockReturnValue(of(response));
 
       const result = await firstValueFrom(service.getAgent());
 
       expect(api.get).toHaveBeenCalledWith('tenant/ai/agent');
-      expect(result).toEqual(response);
+      expect(result).toEqual({
+        ...response,
+        data: {
+          configured: false,
+          agent: {
+            ...agent,
+            id: null,
+            version: null,
+            updatedAt: null,
+            activePrompt: null,
+            avatar: { kind: 'preset', preset: null, uploadUrl: null },
+            providerSelection: { provider: null, model: null, stale: false },
+          },
+        },
+      });
     });
   });
 
@@ -57,13 +81,30 @@ describe('AiAgentApiService', () => {
         escalationRules: [],
         enabledChannels: ['web_chat'],
       };
-      const response = { data: { configured: true, agent: {} } };
+      const agent = {
+        isDefault: false,
+        name: payload.name,
+        avatar: { kind: 'upload', uploadUrl: '/avatar.png' },
+        tone: payload.tone,
+        businessRules: payload.businessRules,
+        escalationRules: [],
+        enabledChannels: payload.enabledChannels,
+        providerSelection: { stale: false },
+      };
+      const response = { data: { configured: true, agent } };
       api.put.mockReturnValue(of(response));
 
       const result = await firstValueFrom(service.saveAgent(payload));
 
       expect(api.put).toHaveBeenCalledWith('tenant/ai/agent', payload);
-      expect(result).toEqual(response);
+      expect(result.data.agent).toMatchObject({
+        id: null,
+        version: null,
+        updatedAt: null,
+        activePrompt: null,
+        avatar: { kind: 'upload', preset: null, uploadUrl: '/avatar.png' },
+        providerSelection: { provider: null, model: null, stale: false },
+      });
     });
   });
 
@@ -71,11 +112,11 @@ describe('AiAgentApiService', () => {
     it('calls api.get with tenant/ai/agent/options', async () => {
       const response = {
         data: {
-          tones: [],
-          channels: [],
-          avatarPresets: [],
-          providers: [],
-          aiLayerDefault: { provider: null, model: null },
+          tones: ['warm'],
+          channels: ['web_chat'],
+          avatarPresets: ['spark'],
+          providers: [{ provider: 'openai', models: ['gpt-test'], credentialAvailable: true }],
+          aiLayerDefault: { provider: 'openai', model: 'gpt-test' },
           promptMaxLength: 2000,
           limits: { businessRulesMax: 10, escalationRulesMax: 5 },
         },
@@ -94,7 +135,7 @@ describe('AiAgentApiService', () => {
       const blob = new Blob(['fake-data'], { type: 'image/png' });
       const avatarResponse = {
         data: {
-          avatar: { kind: 'upload' as const, preset: null, uploadUrl: '/avatars/1.png' },
+          avatar: { kind: 'upload' as const, uploadUrl: '/avatars/1.png' },
           version: 1,
         },
       };
@@ -115,7 +156,12 @@ describe('AiAgentApiService', () => {
       // An upload has no request timeout (MOH-166).
       const { context } = http.put.mock.calls[0][2] as { context: HttpContext };
       expect(context.get(HTTP_TIMEOUT_MS)).toBe(0);
-      expect(result).toEqual(avatarResponse);
+      expect(result).toEqual({
+        data: {
+          avatar: { kind: 'upload', preset: null, uploadUrl: '/avatars/1.png' },
+          version: 1,
+        },
+      });
     });
   });
 
