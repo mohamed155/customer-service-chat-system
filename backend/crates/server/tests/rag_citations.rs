@@ -341,6 +341,29 @@ async fn non_ai_and_ungrounded_messages_have_empty_citations_in_timeline() {
     )
     .await;
 
+    let article_citations =
+        conversations::queries::load_citations_for_messages(&pool, tenant_id, &[grounded_ai])
+            .await
+            .unwrap();
+    assert_eq!(
+        article_citations[&grounded_ai][0].item_type.as_deref(),
+        Some("article")
+    );
+
+    sqlx::query("UPDATE knowledge_items SET item_type = 'document', body = NULL WHERE id = $1")
+        .bind(item_id)
+        .execute(&db::testing::seed_pool())
+        .await
+        .unwrap();
+    let document_citations =
+        conversations::queries::load_citations_for_messages(&pool, tenant_id, &[grounded_ai])
+            .await
+            .unwrap();
+    assert_eq!(
+        document_citations[&grounded_ai][0].item_type.as_deref(),
+        Some("document")
+    );
+
     // Verify each message's citation count via DB (simulating timeline behavior)
     let reply_count: i64 =
         sqlx::query_scalar("SELECT COUNT(*) FROM message_citations WHERE message_id = $1")
@@ -461,18 +484,16 @@ async fn citation_snapshot_survives_knowledge_item_deletion() {
             .unwrap();
     assert!(!item_exists, "knowledge item must no longer exist");
 
-    // Simulate the timeline's live lookup: item_available = knowledge_item exists
-    let item_available: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM knowledge_items WHERE id = $1 AND status = 'published')",
-    )
-    .bind(item_id)
-    .fetch_one(&db::testing::seed_pool())
-    .await
-    .unwrap();
+    let unavailable_citations =
+        conversations::queries::load_citations_for_messages(&pool, tenant_id, &[msg_id])
+            .await
+            .unwrap();
+    let unavailable = &unavailable_citations[&msg_id][0];
     assert!(
-        !item_available,
-        "item_available must be false after deletion"
+        !unavailable.item_available,
+        "deleted item must be unavailable"
     );
+    assert_eq!(unavailable.item_type, None);
 }
 
 #[tokio::test]

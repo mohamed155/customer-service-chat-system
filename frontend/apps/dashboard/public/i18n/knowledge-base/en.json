@@ -51,6 +51,11 @@
     "notIndexableHint": "The AI cannot read text from this content."
   },
   "detail": {
+    "download": "Download file",
+    "downloadTitle": "Download source file: {title}",
+    "downloading": "Downloading…",
+    "fileName": "File",
+    "fileUnavailable": "File unavailable",
     "loading": "Loading article…",
     "description": "Knowledge article",
     "publish": "Publish",

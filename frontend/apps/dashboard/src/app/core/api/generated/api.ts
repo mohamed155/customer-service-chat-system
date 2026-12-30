@@ -3158,6 +3158,7 @@ export interface components {
     CitationView: {
       item_available: boolean;
       item_title: string;
+      item_type?: string | null;
       /** Format: uuid */
       knowledge_item_id: string;
       passage_text: string;

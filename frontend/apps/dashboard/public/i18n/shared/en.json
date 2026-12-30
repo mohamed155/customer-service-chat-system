@@ -479,7 +479,10 @@
   },
   "citations": {
     "sources": "Sources",
-    "unavailable": "No longer available"
+    "unavailable": "No longer available",
+    "download": "Download",
+    "downloadTitle": "Download source file: {title}",
+    "fileUnavailable": "File unavailable"
   },
   "dialog": {
     "close": "Close dialog"

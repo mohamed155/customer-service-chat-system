@@ -13,7 +13,6 @@ describe('UploadDocumentComponent', () => {
   function createMockApi() {
     return {
       uploadDocument: vi.fn(),
-      fileDownloadUrl: vi.fn(),
       listItems: vi.fn(),
       getItem: vi.fn(),
       createItem: vi.fn(),

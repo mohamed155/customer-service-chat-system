@@ -231,28 +231,30 @@ pub async fn load_citations_for_messages(
         item_ids.sort();
         item_ids.dedup();
 
-        let available: std::collections::HashSet<Uuid> = if item_ids.is_empty() {
-            std::collections::HashSet::new()
+        let available: HashMap<Uuid, String> = if item_ids.is_empty() {
+            HashMap::new()
         } else {
-            let existing: Vec<(Uuid,)> = sqlx::query_as(
-                "SELECT id FROM knowledge_items \
+            let existing: Vec<(Uuid, String)> = sqlx::query_as(
+                "SELECT id, item_type FROM knowledge_items \
              WHERE id = ANY($1) AND status = 'published'",
             )
             .bind(&item_ids)
             .fetch_all(uow.conn())
             .await?;
-            existing.into_iter().map(|r| r.0).collect()
+            existing.into_iter().collect()
         };
 
         let mut map: HashMap<Uuid, Vec<CitationView>> = HashMap::new();
         for (message_id, knowledge_item_id, item_title, passage_text, relevance_score) in rows {
-            let item_available = available.contains(&knowledge_item_id);
+            let item_type = available.get(&knowledge_item_id).cloned();
+            let item_available = item_type.is_some();
             map.entry(message_id).or_default().push(CitationView {
                 knowledge_item_id,
                 item_title,
                 passage_text,
                 relevance_score,
                 item_available,
+                item_type,
             });
         }
         Ok(map)

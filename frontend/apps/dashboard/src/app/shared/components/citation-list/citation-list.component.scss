@@ -54,6 +54,19 @@
   font-weight: 600;
 }
 
+.citation-download {
+  border: 1px solid var(--app-border);
+  border-radius: var(--app-radius-sm);
+  padding: var(--app-space-1) var(--app-space-2);
+  background: var(--app-panel);
+  color: var(--app-accent-strong);
+  cursor: pointer;
+}
+.citation-download:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
 .unavailable-badge {
   display: inline-flex;
   padding: 1px 6px;

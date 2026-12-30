@@ -1,4 +1,13 @@
-import { ChangeDetectionStrategy, Component, computed, input, output } from '@angular/core';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  computed,
+  effect,
+  inject,
+  input,
+  output,
+  signal,
+} from '@angular/core';
 import { MessageAttachmentComponent } from './message-attachment.component';
 import { AvatarComponent } from '../../../shared/components/avatar/avatar.component';
 import { CitationListComponent } from '../../../shared/components/citation-list/citation-list.component';
@@ -11,6 +20,13 @@ import { AiThinkingIndicatorComponent } from '../../../shared/components/ai/ai-t
 import { AiConfidenceBadgeComponent } from '../../../shared/components/ai-confidence-badge/ai-confidence-badge.component';
 import { LocaleDatePipe } from '../../../core/i18n/format';
 import { TranslocoPipe, provideTranslocoScope } from '@jsverse/transloco';
+import { ApiService } from '../../../core/api/api.service';
+import { PermissionsService } from '../../../core/authz/permissions.service';
+import { saveDownloadedFile } from '../../../core/api/file-download';
+import { isApiError } from '../../../core/errors/api-error';
+import { ApiError } from '../../../core/api/api.models';
+import { finalize } from 'rxjs';
+import { onTenantChange } from '../../../core/state/tenant-scope';
 
 type TimelineItem = { kind: 'message'; message: Message } | { kind: 'tool'; tool: ToolRequest };
 
@@ -164,11 +180,62 @@ type TimelineItem = { kind: 'message'; message: Message } | { kind: 'tool'; tool
 })
 export class ConversationThreadComponent {
   readonly messages = input.required<readonly Message[]>();
+  readonly conversationId = input.required<string>();
   readonly loading = input(false);
   readonly hasMore = input(false);
   readonly activeGeneration = input<ActiveGeneration | null>(null);
   readonly toolActivity = input<Record<string, ToolRequest>>({});
   readonly loadOlder = output<void>();
+  private readonly api = inject(ApiService);
+  private readonly permissions = inject(PermissionsService);
+  protected readonly canDownload = computed(() => this.permissions.has('knowledge_base.view'));
+  protected readonly busyIds = signal<ReadonlySet<string>>(new Set());
+  protected readonly unavailableIds = signal<ReadonlySet<string>>(new Set());
+  protected readonly downloadErrors = signal<ReadonlyMap<string, ApiError>>(new Map());
+
+  constructor() {
+    onTenantChange(() => this.clearDownloads());
+    let previousConversation: string | undefined;
+    effect(() => {
+      const current = this.conversationId();
+      if (previousConversation !== undefined && current !== previousConversation)
+        this.clearDownloads();
+      previousConversation = current;
+    });
+  }
+
+  protected downloadFile(id: string): void {
+    if (!this.canDownload() || this.busyIds().has(id)) return;
+    const citation = this.messages()
+      .flatMap((message) => message.citations ?? [])
+      .find((item) => item.knowledgeItemId === id);
+    if (!citation || !citation.itemAvailable || citation.itemType !== 'document') return;
+    this.busyIds.set(new Set(this.busyIds()).add(id));
+    this.unavailableIds.set(new Set([...this.unavailableIds()].filter((item) => item !== id)));
+    this.downloadErrors.set(new Map([...this.downloadErrors()].filter(([item]) => item !== id)));
+    this.api
+      .getFile(`tenant/knowledge/items/${id}/file`)
+      .pipe(
+        finalize(() => {
+          this.busyIds.set(new Set([...this.busyIds()].filter((item) => item !== id)));
+        }),
+      )
+      .subscribe({
+        next: (response) => saveDownloadedFile(response),
+        error: (error: unknown) => {
+          if (isApiError(error) && error.status === 404)
+            this.unavailableIds.set(new Set(this.unavailableIds()).add(id));
+          else if (isApiError(error))
+            this.downloadErrors.set(new Map(this.downloadErrors()).set(id, error));
+        },
+      });
+  }
+
+  private clearDownloads(): void {
+    this.busyIds.set(new Set());
+    this.unavailableIds.set(new Set());
+    this.downloadErrors.set(new Map());
+  }
 
   protected readonly timelineEntries = computed<TimelineItem[]>(() => {
     const msgs = this.messages();
