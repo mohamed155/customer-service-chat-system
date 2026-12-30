@@ -692,22 +692,6 @@ async fn provider_unavailable_fallback(
         );
     }
     if let Some(message_id) = message_id {
-        if let Some(trigger_message_id) = payload
-            .get("message_id")
-            .or_else(|| payload.get("messageId"))
-            .and_then(|value| value.as_str())
-            .and_then(|value| Uuid::parse_str(value).ok())
-        {
-            ports.realtime.publish(
-                tenant_id,
-                crate::ports::AiRealtimeEvent::Started(crate::ports::GenerationStarted {
-                    conversation_id,
-                    generation_id,
-                    trigger_message_id,
-                    started_at: chrono::Utc::now(),
-                }),
-            );
-        }
         ports.realtime.publish(
             tenant_id,
             crate::ports::AiRealtimeEvent::Completed(crate::ports::GenerationCompleted {

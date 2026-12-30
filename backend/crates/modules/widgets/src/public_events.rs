@@ -99,7 +99,7 @@ impl WidgetEventStream {
                             "sender": sender,
                             "senderDisplayName": null,
                             "body": payload.message["body"],
-                            "createdAt": chrono::Utc::now(),
+                            "createdAt": payload.message["createdAt"],
                         });
                         let data = serde_json::json!({
                             "message": msg_view,
@@ -148,6 +148,64 @@ impl WidgetEventStream {
             | escalations::presence::Event::ConversationMessageStatus(_)
             | escalations::presence::Event::SlaBreached(_) => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn completed_fallback_is_projected_once_only_to_its_conversation() {
+        let conversation_id = Uuid::now_v7();
+        let other_conversation_id = Uuid::now_v7();
+        let message_id = Uuid::now_v7();
+        let created_at = chrono::DateTime::parse_from_rfc3339("2026-12-30T16:22:00Z")
+            .expect("valid fixture timestamp")
+            .with_timezone(&chrono::Utc);
+        let event = escalations::presence::Event::ConversationAi(
+            escalations::model::ConversationAiEvent::Completed(
+                escalations::model::ConversationAiCompleted {
+                    conversation_id,
+                    generation_id: Uuid::now_v7(),
+                    message: serde_json::json!({
+                        "id": message_id,
+                        "kind": "system",
+                        "body": "I'm sorry — I'm having trouble responding right now. A team member will follow up shortly.",
+                        "createdAt": created_at,
+                    }),
+                },
+            ),
+        );
+        let own_stream = WidgetEventStream {
+            inner: BroadcastStream::new(tokio::sync::broadcast::channel(1).1),
+            conversation_id,
+            team_online: false,
+            seq: 0,
+        };
+        let other_stream = WidgetEventStream {
+            inner: BroadcastStream::new(tokio::sync::broadcast::channel(1).1),
+            conversation_id: other_conversation_id,
+            team_online: false,
+            seq: 0,
+        };
+
+        let (event_type, payload) = own_stream
+            .filter_and_map(&event)
+            .expect("own conversation receives persisted fallback");
+        assert_eq!(event_type, "message.created");
+        let value: serde_json::Value = serde_json::from_str(&payload).expect("valid JSON");
+        assert_eq!(value["message"]["id"], serde_json::json!(message_id));
+        assert_eq!(value["message"]["sender"], "system");
+        assert_eq!(value["message"]["createdAt"], serde_json::json!(created_at));
+        assert!(
+            other_stream.filter_and_map(&event).is_none(),
+            "other conversation receives no fallback"
+        );
+        assert!(
+            own_stream.filter_and_map(&event).is_some(),
+            "one completed event maps to one widget message event"
+        );
     }
 }
 
