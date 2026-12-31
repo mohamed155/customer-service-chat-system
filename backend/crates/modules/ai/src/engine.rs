@@ -1484,7 +1484,7 @@ pub async fn run_generation(
             let fallback_body = "I'm sorry — I'm having trouble responding right now. A team member will follow up shortly.";
             let last_category = Some(category.as_str().to_string());
 
-            let fallback_ok = match async {
+            let fallback_result = async {
                 let mut tx = db::UnitOfWork::begin_for_tenant(pool, tenant_id).await?;
                 ports.escalation.lock_routing(&mut tx, tenant_id).await?;
                 let state = conversations::queries::conversation_ai_state_in_tx(
@@ -1497,8 +1497,8 @@ pub async fn run_generation(
                     !matches!(status.as_str(), "resolved" | "closed")
                         && handling.as_deref() != Some("human")
                 });
-                if active {
-                    let fallback_mid = conversations::queries::insert_fallback_in_tx(
+                let fallback = if active {
+                    let (message_id, created_at) = conversations::queries::insert_fallback_in_tx(
                         &mut tx,
                         tenant_id,
                         conversation_id,
@@ -1510,7 +1510,7 @@ pub async fn run_generation(
                             &mut tx,
                             tenant_id,
                             conversation_id,
-                            fallback_mid,
+                            message_id,
                         )
                         .await?;
                     }
@@ -1576,7 +1576,10 @@ pub async fn run_generation(
                             crate::ports::AiRealtimeEvent::ToolRequestUpdated(updated_ev),
                         );
                     }
-                }
+                    Some((message_id, created_at))
+                } else {
+                    None
+                };
                 let acked: bool = sqlx::query_scalar("SELECT xtenant.outbox_ack($1)")
                     .bind(event_id)
                     .fetch_one(tx.conn())
@@ -1589,14 +1592,16 @@ pub async fn run_generation(
                 tx.commit().await.map_err(|e| {
                     tracing::error!(%e, "engine: fallback tx commit failed");
                     e
-                })
+                })?;
+                Ok::<_, sqlx::Error>(fallback)
             }
-            .await
-            {
-                Ok(()) => true,
+            .await;
+            let fallback_ok = fallback_result.is_ok();
+            let fallback = match fallback_result {
+                Ok(fallback) => fallback,
                 Err(e) => {
                     tracing::error!(%e, "engine: fallback insert itself failed");
-                    false
+                    None
                 }
             };
 
@@ -1641,6 +1646,22 @@ pub async fn run_generation(
                 return Err(sqlx::Error::Protocol(
                     "provider fallback transaction failed".into(),
                 ));
+            }
+
+            if let Some((message_id, created_at)) = fallback {
+                ports.realtime.publish(
+                    tenant_id,
+                    crate::ports::AiRealtimeEvent::Completed(crate::ports::GenerationCompleted {
+                        conversation_id,
+                        generation_id,
+                        message: serde_json::json!({
+                            "id": message_id,
+                            "kind": "system",
+                            "body": fallback_body,
+                            "createdAt": created_at,
+                        }),
+                    }),
+                );
             }
 
             ports.realtime.publish(

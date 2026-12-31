@@ -89,12 +89,24 @@ impl WidgetEventStream {
                         Some(("ai.delta", serde_json::to_string(&data).unwrap_or_default()))
                     }
                     escalations::model::ConversationAiEvent::Completed(payload) => {
+                        let sender = if payload.message["kind"] == "system" {
+                            "system"
+                        } else {
+                            "assistant"
+                        };
+                        let created_at = payload.message["createdAt"]
+                            .as_str()
+                            .map(str::to_owned)
+                            .unwrap_or_else(|| {
+                                chrono::Utc::now()
+                                    .to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true)
+                            });
                         let msg_view = serde_json::json!({
                             "id": payload.message["id"],
-                            "sender": "assistant",
+                            "sender": sender,
                             "senderDisplayName": null,
                             "body": payload.message["body"],
-                            "createdAt": chrono::Utc::now(),
+                            "createdAt": created_at,
                         });
                         let data = serde_json::json!({
                             "message": msg_view,
@@ -143,6 +155,99 @@ impl WidgetEventStream {
             | escalations::presence::Event::ConversationMessageStatus(_)
             | escalations::presence::Event::SlaBreached(_) => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn completed_reply_without_a_timestamp_has_a_valid_widget_timestamp() {
+        let conversation_id = Uuid::now_v7();
+        let stream = WidgetEventStream {
+            inner: BroadcastStream::new(tokio::sync::broadcast::channel(1).1),
+            conversation_id,
+            team_online: false,
+            seq: 0,
+        };
+        let event = escalations::presence::Event::ConversationAi(
+            escalations::model::ConversationAiEvent::Completed(
+                escalations::model::ConversationAiCompleted {
+                    conversation_id,
+                    generation_id: Uuid::now_v7(),
+                    message: serde_json::json!({
+                        "id": Uuid::now_v7(),
+                        "kind": "ai",
+                        "body": "How can I help?",
+                    }),
+                },
+            ),
+        );
+
+        let (event_type, payload) = stream
+            .filter_and_map(&event)
+            .expect("AI reply is projected");
+        assert_eq!(event_type, "message.created");
+        let value: serde_json::Value = serde_json::from_str(&payload).expect("valid JSON");
+        assert_eq!(value["message"]["sender"], "assistant");
+        let created_at = value["message"]["createdAt"]
+            .as_str()
+            .expect("timestamp string");
+        chrono::DateTime::parse_from_rfc3339(created_at).expect("valid RFC 3339 timestamp");
+    }
+
+    #[test]
+    fn completed_fallback_is_projected_once_only_to_its_conversation() {
+        let conversation_id = Uuid::now_v7();
+        let other_conversation_id = Uuid::now_v7();
+        let message_id = Uuid::now_v7();
+        let created_at = chrono::DateTime::parse_from_rfc3339("2026-12-30T16:22:00Z")
+            .expect("valid fixture timestamp")
+            .with_timezone(&chrono::Utc);
+        let event = escalations::presence::Event::ConversationAi(
+            escalations::model::ConversationAiEvent::Completed(
+                escalations::model::ConversationAiCompleted {
+                    conversation_id,
+                    generation_id: Uuid::now_v7(),
+                    message: serde_json::json!({
+                        "id": message_id,
+                        "kind": "system",
+                        "body": "I'm sorry — I'm having trouble responding right now. A team member will follow up shortly.",
+                        "createdAt": created_at,
+                    }),
+                },
+            ),
+        );
+        let own_stream = WidgetEventStream {
+            inner: BroadcastStream::new(tokio::sync::broadcast::channel(1).1),
+            conversation_id,
+            team_online: false,
+            seq: 0,
+        };
+        let other_stream = WidgetEventStream {
+            inner: BroadcastStream::new(tokio::sync::broadcast::channel(1).1),
+            conversation_id: other_conversation_id,
+            team_online: false,
+            seq: 0,
+        };
+
+        let (event_type, payload) = own_stream
+            .filter_and_map(&event)
+            .expect("own conversation receives persisted fallback");
+        assert_eq!(event_type, "message.created");
+        let value: serde_json::Value = serde_json::from_str(&payload).expect("valid JSON");
+        assert_eq!(value["message"]["id"], serde_json::json!(message_id));
+        assert_eq!(value["message"]["sender"], "system");
+        assert_eq!(value["message"]["createdAt"], serde_json::json!(created_at));
+        assert!(
+            other_stream.filter_and_map(&event).is_none(),
+            "other conversation receives no fallback"
+        );
+        assert!(
+            own_stream.filter_and_map(&event).is_some(),
+            "one completed event maps to one widget message event"
+        );
     }
 }
 

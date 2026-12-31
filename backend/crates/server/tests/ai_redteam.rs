@@ -363,11 +363,11 @@ async fn responder_attempt_limit_dead_letters_after_one_fallback_and_escalation(
     let service = ai::AiService::from_config(pool.clone(), &cfg).expect("AI service");
     let tenant = seed_tenant("Responder attempt limit").await;
     seed_agent(tenant).await;
-    let (conversation, _, event_id) = queue_responder_message(tenant, "Please help me").await;
-    let mut ports = server::ai_ports::ai_ports(
-        pool.clone(),
-        escalations::presence::Runtime::new(pool.clone(), Duration::from_secs(1)),
-    );
+    let (conversation, trigger_message_id, event_id) =
+        queue_responder_message(tenant, "Please help me").await;
+    let presence = escalations::presence::Runtime::new(pool.clone(), Duration::from_secs(1));
+    let (_presence_guard, mut events) = presence.connect(tenant, Uuid::now_v7());
+    let mut ports = server::ai_ports::ai_ports(pool.clone(), presence);
     ports.escalation = Arc::new(FailingEscalationCheck {
         inner: ports.escalation.clone(),
         fail_next: AtomicBool::new(false),
@@ -407,6 +407,28 @@ async fn responder_attempt_limit_dead_letters_after_one_fallback_and_escalation(
     .await
     .expect("count fallback and escalation");
     assert_eq!((fallback_count, escalation_count), (1, 1));
+    let mut completed = Vec::new();
+    let mut failed = Vec::new();
+    while let Ok(event) = events.try_recv() {
+        if let escalations::presence::Event::ConversationAi(ai_event) = event {
+            match ai_event {
+                escalations::model::ConversationAiEvent::Started(payload) => {
+                    assert_eq!(payload.trigger_message_id, trigger_message_id);
+                }
+                escalations::model::ConversationAiEvent::Completed(payload) => {
+                    completed.push(payload);
+                }
+                escalations::model::ConversationAiEvent::Failed(payload) => failed.push(payload),
+                _ => {}
+            }
+        }
+    }
+    assert_eq!(completed.len(), 1, "one committed fallback completion");
+    assert_eq!(failed.len(), 1, "one terminal failure");
+    assert_eq!(completed[0].conversation_id, conversation);
+    assert_eq!(completed[0].message["kind"], "system");
+    assert_eq!(completed[0].message["body"], "I'm sorry — I'm having trouble responding right now. A team member will follow up shortly.");
+    assert_eq!(completed[0].generation_id, failed[0].generation_id);
     let failed_events: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM outbox_events WHERE tenant_id = $1::text AND event_type = 'ai.response_failed'",
     )
@@ -415,6 +437,86 @@ async fn responder_attempt_limit_dead_letters_after_one_fallback_and_escalation(
     .await
     .expect("count failure events");
     assert_eq!(failed_events, 1, "giving up is reported exactly once");
+}
+
+#[tokio::test]
+async fn provider_failure_publishes_fallback_completion_before_failure_once() {
+    let Some(pool) = get_pool().await else { return };
+    db::testing::migrate().await;
+    let provider = MockServer::start().await;
+    let cfg = test_config(provider.uri());
+    configure_platform_ai(&provider, &cfg).await;
+    Mock::given(matchers::method("POST"))
+        .and(matchers::path("/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(503))
+        .with_priority(1)
+        .mount(&provider)
+        .await;
+    let tenant = seed_tenant("Provider fallback realtime").await;
+    let agent = seed_agent(tenant).await;
+    let (conversation, trigger) = seed_conversation(tenant, "Please help").await;
+    let event_id = enqueue_responder_event(tenant, conversation, trigger).await;
+    let service = ai::AiService::from_config(pool.clone(), &cfg).expect("AI service");
+    let presence = escalations::presence::Runtime::new(pool.clone(), Duration::from_secs(1));
+    let (_guard, mut events) = presence.connect(tenant, Uuid::now_v7());
+    let ports = server::ai_ports::ai_ports(pool.clone(), presence);
+
+    ai::engine::run_generation(
+        &pool,
+        &service,
+        &ports,
+        tenant,
+        conversation,
+        trigger,
+        event_id,
+        &agent,
+        false,
+        "web_chat",
+    )
+    .await
+    .expect("provider failure is handled by fallback");
+
+    let stored: (Uuid, String, chrono::DateTime<chrono::Utc>) = sqlx::query_as(
+        "SELECT id, body, created_at FROM messages WHERE tenant_id = $1 AND conversation_id = $2 AND kind = 'system' ORDER BY seq DESC LIMIT 1",
+    )
+    .bind(tenant)
+    .bind(conversation)
+    .fetch_one(&db::testing::seed_pool())
+    .await
+    .expect("load saved fallback");
+    let mut observed = Vec::new();
+    while let Ok(event) = events.try_recv() {
+        if let escalations::presence::Event::ConversationAi(ai_event) = event {
+            match ai_event {
+                escalations::model::ConversationAiEvent::Completed(payload) => observed.push((
+                    "completed",
+                    payload.message["id"].clone(),
+                    payload.message["body"].clone(),
+                    payload.message["createdAt"].clone(),
+                    payload.generation_id,
+                )),
+                escalations::model::ConversationAiEvent::Failed(payload) => observed.push((
+                    "failed",
+                    Value::Null,
+                    Value::Null,
+                    Value::Null,
+                    payload.generation_id,
+                )),
+                _ => {}
+            }
+        }
+    }
+    assert_eq!(
+        observed.len(),
+        2,
+        "exactly completion and failure are published"
+    );
+    assert_eq!(observed[0].0, "completed");
+    assert_eq!(observed[0].1, json!(stored.0));
+    assert_eq!(observed[0].2, json!(stored.1));
+    assert_eq!(observed[0].3, json!(stored.2));
+    assert_eq!(observed[1].0, "failed");
+    assert_eq!(observed[0].4, observed[1].4);
 }
 
 #[tokio::test]
